@@ -390,16 +390,18 @@ try {
         ];
     }
 
-    // Ambil daftar kontainer aktif di Yard untuk Stasiun Gate-Out (Tahap 7B: wajib SPPB + Lunas + Sudah Lift-On oleh Alat Berat)
+    // Ambil daftar kontainer Impor Isi & Empty Release di Yard untuk Stasiun Gate-Out (Ekspor Isi keluar via Siding Kereta/Manifest, BUKAN dijemput truk consignee!)
     $stmtOutC = $pdo->query("
         SELECT c.*,
-               COALESCE((SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1), CONCAT('B ', 9100 + (c.id % 800), ' KLR')) AS out_plate,
-               COALESCE((SELECT t.id FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1), 0) AS out_truck_id,
+               (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS out_plate,
+               COALESCE((SELECT t.id FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1), 0) AS out_truck_id,
                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
-               (SELECT COUNT(*) FROM yard_events ye WHERE ye.container_number = c.container_number AND ye.event_type IN ('LIFT_ON_OUTBOUND','PICKING_OUTBOUND')) AS lifton_done
+               ((SELECT COUNT(*) FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED') +
+                (SELECT COUNT(*) FROM yard_events ye WHERE ye.container_number = c.container_number AND ye.event_type IN ('LIFT_ON_OUTBOUND','PICKING_OUTBOUND'))) AS lifton_done
         FROM containers c
         WHERE c.status = 'in_yard'
-        ORDER BY (c.customs_status = 'SPPB_CLEARED' AND (SELECT COUNT(*) FROM billing_invoices b2 WHERE b2.container_number = c.container_number AND b2.payment_status <> 'PAID') = 0) DESC, c.id DESC
+          AND ((c.load_status = 'FULL' AND COALESCE(c.flow_direction, 'IMPORT_FULL') = 'IMPORT_FULL') OR c.load_status = 'EMPTY')
+        ORDER BY (c.lifecycle_state IN ('RELEASED','RESERVED')) DESC, c.id DESC
         LIMIT 15
     ");
     $outbound_ready_containers = $stmtOutC->fetchAll(PDO::FETCH_ASSOC);
@@ -1127,22 +1129,22 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         </div>
 
         <!-- ================================================================= -->
-        <!-- STASIUN TAHAP 6: ANTREAN PENGELUARAN KONTAINER (GATE-OUT)         -->
+        <!-- STASIUN PENJEMPUTAN & GATE-OUT (KHUSUS TRUK CHASSIS KOSONG BARU)  -->
         <!-- ================================================================= -->
         <div id="stasiunGateOut" class="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm space-y-4">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
                 <div>
                     <div class="flex items-center gap-2">
                         <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <i class="fa-solid fa-truck-fast mr-1"></i>Stasiun Tahap 6 &bull; Gate-Out Dual-Clearance
+                            <i class="fa-solid fa-truck-pickup mr-1"></i>Stasiun Penjemputan &amp; Gate-Out (Truk Berbeda dari Pengantar)
                         </span>
                     </div>
-                    <h3 class="text-base font-extrabold text-slate-900 mt-1">Antrean Rilis Keluar Kontainer (Tanpa Ketik Manual)</h3>
-                    <p class="text-xs text-slate-500">Palang keluar (OUT-01..04) hanya terbuka jika <strong>Syarat 1 (SPPB Bea Cukai)</strong> &amp; <strong>Syarat 2 (Tagihan Billing)</strong> sudah hijau.</p>
+                    <h3 class="text-base font-extrabold text-slate-900 mt-1">Antrean Penjemputan Kontainer Impor &amp; Empty Release</h3>
+                    <p class="text-xs text-slate-500">Truk pengantar awal <strong>sudah keluar kosong setelah Lift-Off</strong>. Untuk mengambil kontainer keluar: <strong>(1) Dokumen SPPB + D/O + Lunas</strong> &rarr; <strong>(2) Truk Penjemput masuk bawa Chassis Kosong</strong> &rarr; <strong>(3) Lift-On ke Chassis</strong> &rarr; <strong>(4) Gate-Out bawa kontainer</strong>.</p>
                 </div>
-                <div class="flex items-center gap-2 text-xs">
-                    <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-bold">4. Cek Bea Cukai</a>
-                    <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">5. Cek Tagihan</a>
+                <div class="flex items-center gap-2 text-xs shrink-0">
+                    <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-bold">Cek SPPB &amp; D/O</a>
+                    <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">Cek Tagihan</a>
                 </div>
             </div>
 
@@ -1150,38 +1152,48 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 <table class="w-full text-left text-xs border-collapse">
                     <thead>
                         <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
-                            <th class="py-2.5 px-3">Kontainer &amp; Truk Pengambil</th>
-                            <th class="py-2.5 px-3">Asal Slot</th>
-                            <th class="py-2.5 px-3">1. Bea Cukai</th>
+                            <th class="py-2.5 px-3">Kontainer &amp; Status Truk Penjemput</th>
+                            <th class="py-2.5 px-3">Slot di Yard</th>
+                            <th class="py-2.5 px-3">1. SPPB &amp; D/O</th>
                             <th class="py-2.5 px-3">2. Tagihan</th>
-                            <th class="py-2.5 px-3">3. Lift-On Alat</th>
-                            <th class="py-2.5 px-3 text-right">Pilih Lajur &amp; Rilis Gate-Out</th>
+                            <th class="py-2.5 px-3">3. Posisi Fisik</th>
+                            <th class="py-2.5 px-3 text-right">Tahap Fisik Berikutnya</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         <?php if (empty($outbound_ready_containers)): ?>
                         <tr>
-                            <td colspan="6" class="py-6 text-center text-slate-400">Belum ada kontainer di dalam blok yard yang menunggu pengeluaran.</td>
+                            <td colspan="6" class="py-6 text-center text-slate-400">Belum ada kontainer Impor Isi / Empty Release di dalam blok yard yang menunggu penjemputan truk.</td>
                         </tr>
                         <?php else: ?>
                         <?php foreach ($outbound_ready_containers as $oc):
-                            $ocSppb   = (($oc['customs_status'] ?? '') === 'SPPB_CLEARED');
-                            $ocPaid   = ((int)($oc['unpaid_cnt'] ?? 0) === 0);
+                            $ocIsFull = (($oc['load_status'] ?? 'FULL') === 'FULL');
+                            $ocSppb   = !$ocIsFull || (($oc['customs_status'] ?? '') === 'SPPB_CLEARED');
+                            $ocDo     = !$ocIsFull || (($oc['do_status'] ?? 'RELEASED') === 'RELEASED');
+                            $ocPaid   = !$ocIsFull || ((int)($oc['unpaid_cnt'] ?? 0) === 0);
+                            $ocEmpOk  = $ocIsFull || (in_array($oc['lifecycle_state'] ?? '', ['RESERVED','AVAILABLE'], true) && empty($oc['hold_flags']));
+                            $ocDocOk  = ($ocSppb && $ocDo && $ocPaid && $ocEmpOk);
+                            $ocPlate  = $oc['out_plate'] ?? null;
                             $ocLiftOn = ((int)($oc['lifton_done'] ?? 0) > 0);
-                            $ocReady  = ($ocSppb && $ocPaid && $ocLiftOn);
                             $ocLoc = 'Blok ' . htmlspecialchars($oc['block'] ?: 'A') . ' • B' . str_pad((string)($oc['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($oc['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($oc['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
                         ?>
                         <tr class="hover:bg-slate-50/80 transition">
                             <td class="py-2.5 px-3">
-                                <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($oc['container_number']) ?></div>
-                                <div class="text-[11px] font-mono text-slate-500">Truk: <strong class="text-slate-800"><?= htmlspecialchars($oc['out_plate']) ?></strong></div>
+                                <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($oc['container_number']) ?> <span class="text-[10px] font-sans font-bold text-slate-400">(<?= $ocIsFull ? 'IMPOR ISI' : 'EMPTY' ?>)</span></div>
+                                <?php if (!empty($ocPlate)): ?>
+                                    <div class="text-[11px] font-mono text-emerald-700 font-bold"><i class="fa-solid fa-truck-pickup mr-1"></i>Chassis Jemput: <?= htmlspecialchars($ocPlate) ?></div>
+                                <?php else: ?>
+                                    <div class="text-[10.5px] text-slate-400 italic">Belum ada Truk Penjemput masuk (Truk pengantar sudah keluar kosong)</div>
+                                <?php endif; ?>
                             </td>
                             <td class="py-2.5 px-3 font-mono font-bold text-slate-700"><?= $ocLoc ?></td>
                             <td class="py-2.5 px-3">
-                                <?php if ($ocSppb): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> SPPB Hijau</span>
+                                <?php if (!$ocIsFull): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10.5px]"><?= htmlspecialchars($oc['lifecycle_state'] ?: 'AVAILABLE') ?></span>
+                                <?php elseif ($ocSppb && $ocDo): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> SPPB + D/O OK</span>
                                 <?php else: ?>
-                                    <a href="dashboard.php?page=customs" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px]"><i class="fa-solid fa-lock"></i> Belum SPPB &rarr;</a>
+                                    <a href="dashboard.php?page=customs" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px]"><i class="fa-solid fa-lock"></i> <?= !$ocSppb ? 'Belum SPPB' : 'Belum D/O' ?> &rarr;</a>
                                 <?php endif; ?>
                             </td>
                             <td class="py-2.5 px-3">
@@ -1193,42 +1205,38 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                             </td>
                             <td class="py-2.5 px-3">
                                 <?php if ($ocLiftOn): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Sudah Lift-On</span>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Di Atas Truk Jemput</span>
+                                <?php elseif (!empty($ocPlate)): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10.5px]"><i class="fa-solid fa-truck-pickup"></i> Chassis Menunggu Lift-On</span>
                                 <?php else: ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 font-bold text-[10.5px]"><i class="fa-solid fa-dolly"></i> Di Blok</span>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 font-bold text-[10.5px]"><i class="fa-solid fa-cubes"></i> Tertumpuk di Yard</span>
                                 <?php endif; ?>
                             </td>
-                            <td class="py-2.5 px-3 text-right">
-                                <?php if ($ocReady): ?>
-                                <form method="POST" class="inline-flex items-center gap-1.5 justify-end" data-confirm="SPPB Hijau, Tagihan Lunas & Sudah Lift-On ke Truk. Buka palang Gate-Out untuk <?= htmlspecialchars($oc['container_number']) ?>?" data-confirm-title="Konfirmasi Rilis Gate-Out" data-confirm-tone="primary">
-                                    <input type="hidden" name="gate_action" value="release_gate_out">
-                                    <input type="hidden" name="truck_id" value="<?= (int)$oc['out_truck_id'] ?>">
-                                    <input type="hidden" name="license_plate" value="<?= htmlspecialchars($oc['out_plate']) ?>">
-                                    <input type="hidden" name="container_number" value="<?= htmlspecialchars($oc['container_number']) ?>">
-                                    <select name="lane_id" class="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-slate-800">
-                                        <?php foreach ($outbound_lanes_list as $ol): ?>
-                                            <option value="<?= htmlspecialchars($ol['code']) ?>"><?= htmlspecialchars($ol['code']) ?></option>
-                                        <?php endforeach; ?>
-                                    </select>
-                                    <button type="submit" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer flex items-center gap-1">
-                                        <i class="fa-solid fa-door-open"></i>
-                                        <span>Rilis Gate-Out</span>
+                            <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                                <?php if (!$ocDocOk): ?>
+                                    <div class="inline-flex items-center gap-1.5 justify-end">
+                                        <?php if (!$ocSppb || !$ocDo): ?>
+                                            <a href="dashboard.php?page=customs" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[10.5px]">Urus SPPB/D/O &rarr;</a>
+                                        <?php endif; ?>
+                                        <?php if (!$ocPaid): ?>
+                                            <a href="dashboard.php?page=billing" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px]">Lunasi Billing &rarr;</a>
+                                        <?php endif; ?>
+                                    </div>
+                                <?php elseif (empty($ocPlate) && !$ocLiftOn): ?>
+                                    <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($oc['container_number'], ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1">
+                                        <i class="fa-solid fa-truck-pickup"></i>
+                                        <span>1. Masuk Chassis Kosong</span>
                                     </button>
-                                </form>
-                                <?php elseif ($ocSppb && $ocPaid && !$ocLiftOn): ?>
-                                    <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] inline-flex items-center gap-1">
+                                <?php elseif (!$ocLiftOn): ?>
+                                    <a href="dashboard.php?page=alat&mode=lifton" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] inline-flex items-center gap-1">
                                         <i class="fa-solid fa-arrow-up-from-bracket"></i>
-                                        <span>7A. Lift-On di Alat Berat &rarr;</span>
+                                        <span>2. Lift-On ke Chassis &rarr;</span>
                                     </a>
                                 <?php else: ?>
-                                <div class="inline-flex items-center gap-1.5 justify-end">
-                                    <?php if (!$ocSppb): ?>
-                                        <a href="dashboard.php?page=customs" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[10.5px]">5. Urus SPPB &rarr;</a>
-                                    <?php endif; ?>
-                                    <?php if (!$ocPaid): ?>
-                                        <a href="dashboard.php?page=billing" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px]">6. Lunasi &rarr;</a>
-                                    <?php endif; ?>
-                                </div>
+                                    <button type="button" onclick="submitSmartGateOut('<?= htmlspecialchars($oc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$ocPlate, ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1">
+                                        <i class="fa-solid fa-door-open"></i>
+                                        <span>3. Gate-Out Bawa Box</span>
+                                    </button>
                                 <?php endif; ?>
                             </td>
                         </tr>
