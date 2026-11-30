@@ -31,6 +31,10 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $sb_badges['pending_inv'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM billing_invoices WHERE payment_status IN ('PENDING','OVERDUE','UNPAID')"
         )->fetchColumn();
+        $hasAiTable = $pdo->query("SHOW TABLES LIKE 'ai_agent_logs'")->fetchColumn();
+        $sb_badges['ai_hitl'] = $hasAiTable
+            ? (int)$pdo->query("SELECT COUNT(*) FROM ai_agent_logs WHERE status = 'HITL_PENDING'")->fetchColumn()
+            : 0;
     } catch (Throwable $e) {}
 }
 
@@ -84,6 +88,17 @@ $menu_status_badges = [
         'class' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
         'dot' => 'bg-emerald-500 animate-pulse',
     ],
+    'ai_agent' => ($sb_badges['ai_hitl'] ?? 0) > 0
+        ? [
+            'text' => ($sb_badges['ai_hitl'] ?? 0) . ' HITL',
+            'class' => 'bg-amber-50 text-amber-700 border-amber-200',
+            'dot' => 'bg-amber-500 animate-pulse',
+        ]
+        : [
+            'text' => 'AUTO',
+            'class' => 'bg-indigo-50 text-indigo-700 border-indigo-200',
+            'dot' => 'bg-indigo-500',
+        ],
     'gate' => $sb_badges['gate_trucks'] > 0 ? [
         'text' => $sb_badges['gate_trucks'] . ' Truk',
         'class' => 'bg-sky-50 text-[#0170b9] border-sky-200',

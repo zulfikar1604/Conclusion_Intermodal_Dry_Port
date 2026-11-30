@@ -351,8 +351,8 @@ $tanggal_sekarang = get_localized_date($current_lang);
         <main class="flex-1 overflow-x-hidden overflow-y-auto cdp-batik-canvas relative" style="container-type: inline-size; container-name: cidp-main;">
             <div class="p-3 sm:p-4 lg:p-5 xl:p-6 w-full space-y-3.5 sm:space-y-4">
 
-                <!-- Strip Status Eksekutif: "Apakah operasi sehat?" (tampil di semua halaman) -->
-                <?php include_once __DIR__ . '/components/exec_status.php'; ?>
+                <!-- Strip Status Eksekutif: "Apakah operasi sehat?" (khusus halaman operasional; AI Agent tampil clean chat) -->
+                <?php if ($page !== 'ai_agent') { include_once __DIR__ . '/components/exec_status.php'; } ?>
 
                 <?php if ($page === 'beranda'): ?>
                     <?php include_once __DIR__ . '/pages/beranda.php'; ?>
@@ -360,6 +360,8 @@ $tanggal_sekarang = get_localized_date($current_lang);
                     <?php include_once __DIR__ . '/pages/digital_twin.php'; ?>
                 <?php elseif ($page === 'integration'): ?>
                     <?php include_once __DIR__ . '/pages/integration.php'; ?>
+                <?php elseif ($page === 'ai_agent'): ?>
+                    <?php include_once __DIR__ . '/pages/ai_agent.php'; ?>
                 <?php elseif ($page === 'kontainer'): ?>
                     <?php include_once __DIR__ . '/pages/kontainer.php'; ?>
                 <?php elseif ($page === 'trucking'): ?>

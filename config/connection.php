@@ -1,35 +1,59 @@
 <?php
 // =============================================================================
 // FILE: config/connection.php
-// FUNGSI: Menghubungkan aplikasi PHP ke database MySQL di XAMPP
+// FUNGSI: Auto-Switch Koneksi MySQL (XAMPP Lokal vs Hosting InfinityFree)
 // =============================================================================
 
-$host = 'localhost';
-$user = 'root';
-$pass = '';
-$db   = 'cidp_yms'; // Menggunakan database cidp_yms sesuai di phpMyAdmin
+$httpHost = $_SERVER['HTTP_HOST'] ?? 'localhost';
+$isLocalhost = (PHP_SAPI === 'cli')
+    || in_array($httpHost, ['localhost', '127.0.0.1', '::1'], true)
+    || str_starts_with($httpHost, 'localhost:')
+    || str_starts_with($httpHost, '127.0.0.1:')
+    || str_starts_with($httpHost, '192.168.')
+    || str_starts_with($httpHost, '10.');
+
+if ($isLocalhost) {
+    // 1. MODE LOKAL / LAN HOTSPOT (XAMPP)
+    $host = 'localhost';
+    $user = 'root';
+    $pass = '';
+    $db   = 'cidp_yms';
+} else {
+    // 2. MODE HOSTING ONLINE (INFINITYFREE) — Akun if0_43561793
+    $host = getenv('CIDP_DB_HOST') ?: 'sql107.infinityfree.com';
+    $user = getenv('CIDP_DB_USER') ?: 'if0_43561793';
+    $pass = getenv('CIDP_DB_PASS') ?: 'zulfikar160403';
+    $db   = getenv('CIDP_DB_NAME') ?: 'if0_43561793_cidp_yms';
+}
 
 try {
-    // Coba koneksi ke database cidp_yms
+    // Koneksi utama PDO
     $pdo = new PDO("mysql:host=$host;dbname=$db;charset=utf8mb4", $user, $pass, [
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
     ]);
 } catch (PDOException $e) {
-    // Fallback jika database bernama cidp
-    try {
-        $pdo = new PDO("mysql:host=$host;dbname=cidp;charset=utf8mb4", $user, $pass, [
-            PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
-            PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
-        ]);
-    } catch (PDOException $e2) {
+    if ($isLocalhost) {
+        // Fallback jika di XAMPP lokal database bernama 'cidp'
+        try {
+            $pdo = new PDO("mysql:host=$host;dbname=cidp;charset=utf8mb4", $user, $pass, [
+                PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
+                PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
+            ]);
+            $db = 'cidp';
+        } catch (PDOException $e2) {
+            $e = $e2;
+        }
+    }
+
+    if (!isset($pdo)) {
         if (defined('CIDP_SILENT_DB_FALLBACK') && CIDP_SILENT_DB_FALLBACK === true) {
             $pdo = null;
         } else {
             die("<div style='font-family:sans-serif; padding:20px; color:#b91c1c; background:#fee2e2; border-radius:8px; margin:20px;'>
                 <strong>Koneksi Database Gagal!</strong><br>
-                Pastikan MySQL di XAMPP sudah aktif dan database <code>cidp_yms</code> tersedia di phpMyAdmin.<br>
-                <small style='color:#666;'>Detail Error: " . htmlspecialchars($e2->getMessage()) . "</small>
+                Periksa kembali <code>\$host</code>, <code>\$user</code>, <code>\$pass</code>, dan <code>\$db</code> pada <code>config/connection.php</code>.<br>
+                <small style='color:#666;'>Detail Error: " . htmlspecialchars($e->getMessage()) . "</small>
             </div>");
         }
     }
@@ -39,7 +63,7 @@ try {
 if (!isset($conn) || !$conn) {
     try {
         $conn = @mysqli_connect($host, $user, $pass, $db);
-        if (!$conn) {
+        if (!$conn && $isLocalhost) {
             $conn = @mysqli_connect($host, $user, $pass, 'cidp');
         }
         if ($conn) {

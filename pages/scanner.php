@@ -17,16 +17,38 @@ $scanner_info = [
     'status' => 'Operasional — Engine Optik Terbuka Aktif'
 ];
 
-// Tarik data kontainer aktif dari database untuk pencocokan real-time
+// Tarik data kontainer, palet Gudang CFS, truk armada, & preadvice aktif dari database secara real-time
 $known_containers = [];
+$known_pallets = [];
+$known_trucks = [];
+$known_anomalies = [];
 if (isset($pdo)) {
     try {
-        $stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, rfid_tag, sscc_code, owner_company, block, bay, `row`, tier, customs_status, gross_weight_kg, status FROM containers ORDER BY id ASC");
+        $stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, rfid_tag, sscc_code, seal_number, owner_company, block, bay, `row`, tier, customs_status, gross_weight_kg, status FROM containers ORDER BY id DESC");
         $known_containers = $stmt->fetchAll(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
         $known_containers = [];
     }
+    try {
+        $pstmt = $pdo->query("SELECT id, pallet_sscc, container_origin, commodity_name, consignee, category, carton_count, gross_weight_kg, cbm, rack_location, customs_doc, customs_status, status FROM cfs_pallets ORDER BY id DESC");
+        $known_pallets = $pstmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $known_pallets = [];
+    }
+    try {
+        $tstmt = $pdo->query("SELECT id, license_plate, rfid_tag, driver_name, company, job_type, container_number, target_block, do_number, weight_gross, status, gate_lane FROM trucks ORDER BY id DESC");
+        $known_trucks = $tstmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $known_trucks = [];
+    }
+    try {
+        $astmt = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, owner_company, anomaly_code, anomaly_title, seal_number, actual_seal_ocr, actual_container_ocr, status FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> '' ORDER BY id ASC LIMIT 8");
+        $known_anomalies = $astmt->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $known_anomalies = [];
+    }
 }
+$total_db_identities = count($known_containers) + count($known_pallets) + count($known_trucks);
 ?>
 
 <!-- Script Library Pendukung Open Source (Lokal dengan Fallback CDN) -->
@@ -96,8 +118,9 @@ if (isset($pdo)) {
         </div>
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-amber-300 transition">
             <div>
-                <span class="text-[9px] font-bold uppercase text-slate-400 tracking-wider block">Database Terhubung</span>
-                <span class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight mt-0.5 block"><?= count($known_containers) ?> Kontainer</span>
+                <span class="text-[9px] font-bold uppercase text-slate-400 tracking-wider block">Identitas DB Terhubung</span>
+                <span class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight mt-0.5 block" id="statDbIdentities"><?= $total_db_identities ?> Kode Aktif</span>
+                <span class="text-[9px] text-slate-400 font-mono"><?= count($known_containers) ?> Box &bull; <?= count($known_pallets) ?> Palet &bull; <?= count($known_trucks) ?> Truk</span>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-xs">
                 <i class="fa-solid fa-database"></i>
@@ -232,48 +255,46 @@ if (isset($pdo)) {
                 </div>
             </div>
 
-            <!-- MODE 3: UJI SAMPEL INSTAN (1-CLICK TESTING) -->
+            <!-- MODE 3: GENERATOR & PENGUJI KODE DINAMIS + SAMPEL CEPAT -->
             <div id="modeQuick" class="hidden space-y-4">
-                <div class="bg-blue-50/60 border border-blue-100 rounded-xl px-3.5 py-2.5 text-xs text-blue-800 flex items-center space-x-2">
-                    <i class="fa-solid fa-wand-magic-sparkles text-blue-600"></i>
-                    <span><strong>Uji Cepat Sampel:</strong> Pilih kartu barcode/QR di bawah untuk simulasi parser otomatis.</span>
-                </div>
-
-                <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                    <div onclick="simulateSampleScan('sscc')" class="p-3.5 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl cursor-pointer transition-all shadow-xs group">
-                        <div class="flex items-center justify-between mb-1.5">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-blue-600 bg-blue-100/60 px-2 py-0.5 rounded">GS1 SSCC-18</span>
-                            <i class="fa-solid fa-arrow-right text-gray-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all text-xs"></i>
+                <div class="bg-slate-50 border border-slate-200 rounded-xl p-3.5 space-y-3">
+                    <div class="flex items-center justify-between gap-2 flex-wrap">
+                        <div class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
+                            <i class="fa-solid fa-wand-magic-sparkles text-[#0170b9]"></i>
+                            <span>Generator &amp; Uji Validasi Barcode / QR Kustom</span>
                         </div>
-                        <h4 class="text-xs font-bold text-gray-900 font-mono">(00)389912345000000001</h4>
-                        <p class="text-[11px] text-gray-500 mt-1">Laden Ekspor PT Samudera Logistik (Blok B-06-02-01)</p>
+                        <span class="text-[10px] font-mono text-slate-500">Ketik kode bebas atau pilih dari DB untuk buat barcode &amp; cek keaslian</span>
                     </div>
-
-                    <div onclick="simulateSampleScan('iso')" class="p-3.5 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl cursor-pointer transition-all shadow-xs group">
-                        <div class="flex items-center justify-between mb-1.5">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-indigo-600 bg-indigo-100/60 px-2 py-0.5 rounded">ISO 6346 Container</span>
-                            <i class="fa-solid fa-arrow-right text-gray-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all text-xs"></i>
-                        </div>
-                        <h4 class="text-xs font-bold text-gray-900 font-mono">MSKU9182374 (42G1)</h4>
-                        <p class="text-[11px] text-gray-500 mt-1">Peti Kemas 40ft High Cube Maersk Line</p>
+                    <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
+                        <select id="customGenType" onchange="fillSampleForCustomGen()" class="sm:col-span-4 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-700 focus:outline-none focus:border-[#0170b9]">
+                            <option value="ISO">ISO 6346 Kontainer (Code-128)</option>
+                            <option value="SSCC">GS1 SSCC-18 Palet (Code-128)</option>
+                            <option value="ESEAL">CEISA 4.0 Smart E-Seal (QR)</option>
+                            <option value="GATEPASS">Gate Pass Truk Trailer (QR)</option>
+                        </select>
+                        <input type="text" id="customGenInput" value="<?= htmlspecialchars($known_containers[0]['container_number'] ?? 'MSKU9182374') ?>" placeholder="Ketik kode kontainer / SSCC / QR..." class="sm:col-span-5 bg-white border border-slate-300 rounded-lg px-3 py-1.5 text-xs font-mono font-bold text-slate-900 focus:outline-none focus:border-[#0170b9]">
+                        <button type="button" onclick="generateAndScanCustomCode(false)" class="sm:col-span-3 px-3 py-1.5 bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold rounded-lg transition cursor-pointer flex items-center justify-center gap-1.5">
+                            <i class="fa-solid fa-barcode"></i>
+                            <span>Buat &amp; Uji</span>
+                        </button>
                     </div>
-
-                    <div onclick="simulateSampleScan('customs')" class="p-3.5 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl cursor-pointer transition-all shadow-xs group">
-                        <div class="flex items-center justify-between mb-1.5">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-emerald-600 bg-emerald-100/60 px-2 py-0.5 rounded">QR Smart E-Seal</span>
-                            <i class="fa-solid fa-arrow-right text-gray-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all text-xs"></i>
+                    <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                            <button type="button" onclick="autoFixCheckDigitInput()" class="px-2.5 py-1 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold cursor-pointer">
+                                <i class="fa-solid fa-calculator mr-1"></i>Hitung Check Digit Valid
+                            </button>
+                            <button type="button" onclick="corruptCheckDigitInput()" class="px-2.5 py-1 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold cursor-pointer">
+                                <i class="fa-solid fa-bug mr-1"></i>Simulasikan Kode Palsu/Salah Digit
+                            </button>
                         </div>
-                        <h4 class="text-xs font-bold text-gray-900 font-mono">CEISA4-JT701-884210</h4>
-                        <p class="text-[11px] text-gray-500 mt-1">Segel GPS Bea Cukai Jalur Hijau (Tj. Priok - CIDP)</p>
+                        <button type="button" onclick="downloadCustomGeneratedPng()" class="px-2.5 py-1 rounded-md bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 text-[10.5px] font-bold cursor-pointer">
+                            <i class="fa-solid fa-download mr-1 text-[#0170b9]"></i>Unduh Gambar PNG
+                        </button>
                     </div>
-
-                    <div onclick="simulateSampleScan('gatepass')" class="p-3.5 bg-slate-50 hover:bg-blue-50 border border-slate-200 hover:border-blue-300 rounded-xl cursor-pointer transition-all shadow-xs group">
-                        <div class="flex items-center justify-between mb-1.5">
-                            <span class="text-[10px] font-bold uppercase tracking-wider text-amber-600 bg-amber-100/60 px-2 py-0.5 rounded">e-Pass Truk Driver</span>
-                            <i class="fa-solid fa-arrow-right text-gray-400 group-hover:text-blue-600 group-hover:translate-x-1 transition-all text-xs"></i>
-                        </div>
-                        <h4 class="text-xs font-bold text-gray-900 font-mono">TRK-B9821-EXP</h4>
-                        <p class="text-[11px] text-gray-500 mt-1">Izin Masuk Gate Truk Trailer PT Samudera Perkasa</p>
+                    <!-- Live Preview Box of Custom Generated Barcode / QR -->
+                    <div id="customGenPreviewWrap" class="bg-white rounded-xl border border-slate-200 p-3 flex flex-col items-center justify-center min-h-[104px]">
+                        <svg id="customGenBarcodeSvg" class="max-w-full h-auto"></svg>
+                        <div id="customGenQrDiv" class="hidden mx-auto"></div>
                     </div>
                 </div>
             </div>
@@ -306,15 +327,15 @@ if (isset($pdo)) {
 
             <div id="inspectResultCard" class="hidden space-y-4 animate-fadeIn">
                 <!-- Raw Code Box -->
-                <div class="bg-gradient-to-br from-blue-50 to-slate-50 text-slate-800 border border-blue-200/80 rounded-xl p-3.5 space-y-1 relative group shadow-xs">
+                <div class="bg-slate-900 text-white border border-slate-800 rounded-xl p-3.5 space-y-1 relative group shadow-xs">
                     <div class="flex items-center justify-between text-[10px] text-slate-400">
                         <span class="uppercase tracking-wider font-mono">Decoded Raw String</span>
-                        <button onclick="copyRawCode()" class="hover:text-white transition" title="Salin Kode">
+                        <button onclick="copyRawCode()" class="hover:text-white transition cursor-pointer" title="Salin Kode">
                             <i class="fa-regular fa-copy"></i>
                         </button>
                     </div>
                     <p id="inspectRawText" class="font-mono font-bold text-sm sm:text-base text-emerald-400 break-all leading-tight"></p>
-                    <span id="inspectStandardLabel" class="text-[10px] text-slate-400 block mt-1 font-medium"></span>
+                    <span id="inspectStandardLabel" class="text-[10px] text-slate-300 block mt-1 font-medium"></span>
                 </div>
 
                 <!-- Hasil Audit Check Digit & Integritas -->
@@ -370,82 +391,57 @@ if (isset($pdo)) {
     </div>
 
     <!-- ======================================================================= -->
-    <!-- GALERI KARTU BARCODE & QR INTERAKTIF (BISA DISCAN LANGSUNG DI LAYAR) -->
+    <!-- GALERI BARCODE & QR DINAMIS DARI DATABASE MYSQL + SKENARIO ANOMALI      -->
     <!-- ======================================================================= -->
-    <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-        <div class="flex items-center justify-between border-b border-gray-100 pb-3 flex-wrap gap-2">
+    <div class="bg-white rounded-2xl p-5 sm:p-6 border border-gray-100 shadow-sm space-y-4">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between border-b border-gray-100 pb-3.5 gap-3">
             <div>
-                <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                    <i class="fa-solid fa-qrcode text-[#0170b9] mr-2"></i>
-                    Galeri Barcode &amp; QR Target
-                </h3>
-                <p class="text-xs text-gray-500 mt-0.5">Pindai langsung dengan kamera atau klik untuk simulasikan.</p>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <h3 class="text-sm font-extrabold text-gray-900 flex items-center">
+                        <i class="fa-solid fa-qrcode text-[#0170b9] mr-2"></i>
+                        Galeri Barcode &amp; QR Dinamis (Live Database MySQL)
+                    </h3>
+                    <span id="galleryTotalBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                        Sinkron DB Aktif
+                    </span>
+                </div>
+                <p class="text-xs text-gray-500 mt-0.5">Menampilkan seluruh barcode Kontainer, Palet Gudang CFS, Smart E-Seal, Truk Gate Pass, serta Uji Kode Palsu/Anomali secara dinamis.</p>
             </div>
-            <span class="text-xs text-gray-400 font-mono">JsBarcode &amp; qrcode.js Engine</span>
+
+            <!-- Pencarian Cepat & Tombol Sinkronisasi Live -->
+            <div class="flex items-center gap-2 flex-wrap">
+                <div class="relative">
+                    <i class="fa-solid fa-magnifying-glass text-slate-400 text-[11px] absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+                    <input type="text" id="gallerySearchInput" oninput="filterDynamicBarcodeGallery(true)" placeholder="Cari kontainer, SSCC, plat, pemilik..." class="pl-7 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0170b9] w-56 sm:w-64">
+                </div>
+                <button type="button" onclick="refreshScannerCatalogFromLiveStream()" id="btnRefreshGalleryDb" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#0170b9] border border-blue-200 text-xs font-bold transition cursor-pointer flex items-center gap-1.5" title="Tarik ulang data kontainer, palet CFS, & truk terbaru dari database">
+                    <i class="fa-solid fa-rotate text-[11px]"></i>
+                    <span>Sync DB Terbaru</span>
+                </button>
+            </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
-            
-            <!-- Target 1: SSCC-18 Barcode -->
-            <div class="p-3.5 bg-slate-50/70 border border-slate-200/80 rounded-xl text-center space-y-2 flex flex-col justify-between">
-                <div>
-                    <span class="text-[9.5px] font-bold uppercase text-blue-600 bg-blue-100/60 px-2 py-0.5 rounded block w-fit mx-auto mb-1.5">GS1 SSCC-18 (Box #1)</span>
-                    <h5 class="text-xs font-bold text-gray-800">MSKU7829107</h5>
-                    <p class="text-[10px] text-gray-500">PT Samudera Logistik Prima</p>
-                </div>
-                <div class="bg-white p-2 rounded-lg border border-gray-200 flex items-center justify-center min-h-[90px]">
-                    <svg id="barcodeTarget1" class="max-w-full h-auto"></svg>
-                </div>
-                <button onclick="simulateSampleScan('target1')" class="w-full py-1 text-[11px] font-bold text-[#0170b9] hover:bg-blue-50 rounded transition">
-                    Uji Dekode Ini &rarr;
-                </button>
+        <!-- Filter Kategori Tab Dinamis -->
+        <div class="flex items-center justify-between gap-2 flex-wrap">
+            <div class="flex items-center gap-1.5 flex-wrap text-xs" id="galleryCategoryTabs">
+                <button type="button" onclick="setBarcodeGalleryCategory('ALL')" id="galTab-ALL" class="px-3 py-1.5 rounded-lg font-bold bg-[#0170b9] text-white shadow-2xs cursor-pointer transition">Semua (<span id="cntGal-ALL">0</span>)</button>
+                <button type="button" onclick="setBarcodeGalleryCategory('SSCC')" id="galTab-SSCC" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-pallet mr-1 text-blue-600"></i>Palet GS1 SSCC-18 (<span id="cntGal-SSCC">0</span>)</button>
+                <button type="button" onclick="setBarcodeGalleryCategory('ISO')" id="galTab-ISO" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-box mr-1 text-indigo-600"></i>Kontainer ISO 6346 (<span id="cntGal-ISO">0</span>)</button>
+                <button type="button" onclick="setBarcodeGalleryCategory('ESEAL')" id="galTab-ESEAL" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-lock mr-1 text-emerald-600"></i>CEISA Smart E-Seal (<span id="cntGal-ESEAL">0</span>)</button>
+                <button type="button" onclick="setBarcodeGalleryCategory('GATEPASS')" id="galTab-GATEPASS" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-truck-front mr-1 text-amber-600"></i>Truk Gate Pass (<span id="cntGal-GATEPASS">0</span>)</button>
+                <button type="button" onclick="setBarcodeGalleryCategory('ANOMALY')" id="galTab-ANOMALY" class="px-3 py-1.5 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer transition"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Uji Kode Palsu / Anomali (<span id="cntGal-ANOMALY">0</span>)</button>
             </div>
 
-            <!-- Target 2: ISO 6346 Code 128 -->
-            <div class="p-3.5 bg-slate-50/70 border border-slate-200/80 rounded-xl text-center space-y-2 flex flex-col justify-between">
-                <div>
-                    <span class="text-[9.5px] font-bold uppercase text-indigo-600 bg-indigo-100/60 px-2 py-0.5 rounded block w-fit mx-auto mb-1.5">ISO 6346 Container</span>
-                    <h5 class="text-xs font-bold text-gray-800">TCLU1234568</h5>
-                    <p class="text-[10px] text-gray-500">PT Evergreen Shipping Indo</p>
-                </div>
-                <div class="bg-white p-2 rounded-lg border border-gray-200 flex items-center justify-center min-h-[90px]">
-                    <svg id="barcodeTarget2" class="max-w-full h-auto"></svg>
-                </div>
-                <button onclick="simulateSampleScan('target2')" class="w-full py-1 text-[11px] font-bold text-[#0170b9] hover:bg-blue-50 rounded transition">
-                    Uji Dekode Ini &rarr;
-                </button>
+            <!-- Pagination Controls -->
+            <div class="flex items-center gap-1.5 text-xs font-mono">
+                <button type="button" onclick="changeBarcodeGalleryPage(-1)" id="btnGalPrev" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer disabled:opacity-40">&larr; Prev</button>
+                <span id="galPageIndicator" class="text-[11px] text-slate-600 font-bold px-1">Hal 1/1</span>
+                <button type="button" onclick="changeBarcodeGalleryPage(1)" id="btnGalNext" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer disabled:opacity-40">Next &rarr;</button>
             </div>
+        </div>
 
-            <!-- Target 3: QR Code Smart E-Seal -->
-            <div class="p-3.5 bg-slate-50/70 border border-slate-200/80 rounded-xl text-center space-y-2 flex flex-col justify-between">
-                <div>
-                    <span class="text-[9.5px] font-bold uppercase text-emerald-600 bg-emerald-100/60 px-2 py-0.5 rounded block w-fit mx-auto mb-1.5">CEISA 4.0 Smart E-Seal</span>
-                    <h5 class="text-xs font-bold text-gray-800">Jointech JT701 GPS</h5>
-                    <p class="text-[10px] text-gray-500">Pabean Impor Jalur Hijau</p>
-                </div>
-                <div class="bg-white p-2 rounded-lg border border-gray-200 flex items-center justify-center min-h-[90px]">
-                    <div id="qrTarget3" class="mx-auto"></div>
-                </div>
-                <button onclick="simulateSampleScan('target3')" class="w-full py-1 text-[11px] font-bold text-[#0170b9] hover:bg-blue-50 rounded transition">
-                    Uji Dekode Ini &rarr;
-                </button>
-            </div>
-
-            <!-- Target 4: QR Code Gate e-Pass -->
-            <div class="p-3.5 bg-slate-50/70 border border-slate-200/80 rounded-xl text-center space-y-2 flex flex-col justify-between">
-                <div>
-                    <span class="text-[9.5px] font-bold uppercase text-amber-600 bg-amber-100/60 px-2 py-0.5 rounded block w-fit mx-auto mb-1.5">Truk Trailer Gate Pass</span>
-                    <h5 class="text-xs font-bold text-gray-800">B 9821 EXP (Inbound)</h5>
-                    <p class="text-[10px] text-gray-500">Validasi ANPR &amp; Solas VGM</p>
-                </div>
-                <div class="bg-white p-2 rounded-lg border border-gray-200 flex items-center justify-center min-h-[90px]">
-                    <div id="qrTarget4" class="mx-auto"></div>
-                </div>
-                <button onclick="simulateSampleScan('target4')" class="w-full py-1 text-[11px] font-bold text-[#0170b9] hover:bg-blue-50 rounded transition">
-                    Uji Dekode Ini &rarr;
-                </button>
-            </div>
-
+        <!-- Dynamic Grid Container -->
+        <div id="dynamicBarcodeGalleryGrid" class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-4 gap-4">
         </div>
     </div>
 
@@ -506,14 +502,22 @@ if (isset($pdo)) {
 <!-- JAVASCRIPT: LOGIKA ENJIN SCANNER, PARSER GS1/ISO & AUDIO SYNTH -->
 <!-- =========================================================================== -->
 <script>
-// Basis Data Kontainer CIDP yang diinjeksi dari PHP
-const knownContainersDb = <?= json_encode($known_containers, JSON_PRETTY_PRINT) ?>;
+// Basis Data Kontainer, Palet CFS, Truk & Anomali CIDP yang diinjeksi dari PHP (Live SSoT)
+let knownContainersDb = <?= json_encode($known_containers, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let knownPalletsDb = <?= json_encode($known_pallets, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let knownTrucksDb = <?= json_encode($known_trucks, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let knownAnomaliesDb = <?= json_encode($known_anomalies, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 
 let html5QrCodeScanner = null;
 let isCameraRunning = false;
 let audioEnabled = true;
 let scanCounter = 0;
 let scanLog = [];
+let dynamicGalleryCatalog = [];
+let filteredGalleryItems = [];
+let activeGalleryCategory = 'ALL';
+let activeGalleryPage = 1;
+const GALLERY_PAGE_SIZE = 8;
 
 // Audio Beep Generator via Web Audio API (Tidak perlu file audio eksternal)
 function playBeepSound(type = 'success') {
@@ -582,6 +586,7 @@ function switchScannerMode(mode) {
     } else if (mode === 'quick') {
         document.getElementById('modeQuick').classList.remove('hidden');
         btnQ.className = "px-3.5 py-1.5 rounded-lg text-xs font-bold bg-[#0170b9] text-white shadow-xs transition-all flex items-center space-x-1.5";
+        renderCustomGeneratorPreview();
     }
 }
 
@@ -615,7 +620,7 @@ function initCameraDevices() {
 // Mulai Pemindai Kamera Langsung
 function startCameraScanner() {
     if (typeof Html5Qrcode === 'undefined') {
-        alert('Library html5-qrcode belum selesai dimuat. Harap periksa koneksi.');
+        if (window.cidpToast) cidpToast('Engine Belum Siap', 'Library html5-qrcode belum selesai dimuat.', 'warning');
         return;
     }
 
@@ -651,12 +656,9 @@ function startCameraScanner() {
         cameraConfig,
         config,
         (decodedText, decodedResult) => {
-            // Callback ketika kode sukses terdeteksi
             handleDecodedCode(decodedText, decodedResult ? decodedResult.result.format.formatName : 'AUTOMATIC');
         },
-        (errorMessage) => {
-            // Frame parsing (bisa diabaikan untuk menjaga performa konsol)
-        }
+        () => {}
     ).then(() => {
         isCameraRunning = true;
         document.getElementById('cameraStandbyPlaceholder').classList.add('hidden');
@@ -664,7 +666,10 @@ function startCameraScanner() {
         document.getElementById('btnStartCamera').classList.add('hidden');
         document.getElementById('btnStopCamera').classList.remove('hidden');
     }).catch(err => {
-        alert('Gagal mengakses kamera: ' + err + '\nPastikan izin kamera browser telah diaktifkan.');
+        if (window.cidpToast) {
+            cidpToast('Akses Kamera Ditolak / Tidak Tersedia', 'Pastikan izin kamera browser aktif (gunakan tab Unggah Gambar atau Galeri Dinamis di bawah jika tanpa webcam).', 'warning');
+        }
+        console.warn('Camera start error:', err);
     });
 }
 
@@ -727,160 +732,287 @@ function clearFileScan() {
 // PARSER LOGISTIK PINTAR: GS1 SSCC-18, ISO 6346 & CEISA 4.0
 // =============================================================================
 
-// Validasi Check Digit ISO 6346 (Container Check Digit Algorithm)
-function validateIso6346CheckDigit(cntrNum) {
-    if (!cntrNum || cntrNum.length !== 11) return false;
+function escapeScannerHtml(str) {
+    return String(str ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
+
+// Hitung Check Digit ISO 6346 untuk 10 karakter pertama (4 Huruf + 6 Angka)
+function calcIso6346CheckDigit10(first10) {
+    const clean10 = String(first10 || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!/^[A-Z]{4}[0-9]{6}$/.test(clean10)) return null;
     const charValues = {
         'A':10, 'B':12, 'C':13, 'D':14, 'E':15, 'F':16, 'G':17, 'H':18, 'I':19, 'J':20,
         'K':21, 'L':23, 'M':24, 'N':25, 'O':26, 'P':27, 'Q':28, 'R':29, 'S':30, 'T':31,
         'U':32, 'V':34, 'W':35, 'X':36, 'Y':37, 'Z':38
     };
-
     let sum = 0;
-    const cleanNum = cntrNum.toUpperCase();
-
     for (let i = 0; i < 10; i++) {
-        const char = cleanNum[i];
-        let val = 0;
-        if (char >= '0' && char <= '9') {
-            val = parseInt(char);
-        } else if (charValues[char]) {
-            val = charValues[char];
-        } else {
-            return false;
-        }
+        const ch = clean10[i];
+        const val = (ch >= '0' && ch <= '9') ? parseInt(ch, 10) : charValues[ch];
         sum += val * Math.pow(2, i);
     }
+    return (sum % 11) % 10;
+}
 
-    const calculatedCheck = (sum % 11) % 10;
-    const actualCheck = parseInt(cleanNum[10]);
-    return calculatedCheck === actualCheck;
+// Validasi Check Digit ISO 6346 (Container Check Digit Algorithm)
+function validateIso6346CheckDigit(cntrNum) {
+    if (!cntrNum || cntrNum.length !== 11) return false;
+    const expected = calcIso6346CheckDigit10(cntrNum.slice(0, 10));
+    if (expected === null) return false;
+    return expected === parseInt(cntrNum[10], 10);
+}
+
+// Hitung Check Digit GS1 Modulo-10 dari 17 digit pertama SSCC
+function calcGs1Modulo10Digit17(digits17) {
+    const clean17 = String(digits17 || '').replace(/\D/g, '').slice(0, 17);
+    if (clean17.length !== 17) return null;
+    let sum = 0;
+    for (let i = clean17.length - 1; i >= 0; i--) {
+        const num = parseInt(clean17[i], 10);
+        const weight = ((clean17.length - 1 - i) % 2 === 0) ? 3 : 1;
+        sum += num * weight;
+    }
+    const nextTen = Math.ceil(sum / 10) * 10;
+    return (nextTen - sum) % 10;
 }
 
 // Validasi Check Digit GS1 Modulo 10 (SSCC-18)
 function validateGs1Modulo10(digits) {
-    const clean = digits.replace(/\D/g, '');
-    if (clean.length < 18) return true; // fallback
-    const digits17 = clean.slice(-18, -1);
-    const actualCheck = parseInt(clean.slice(-1));
-
-    let sum = 0;
-    for (let i = digits17.length - 1; i >= 0; i--) {
-        const num = parseInt(digits17[i]);
-        const weight = ((digits17.length - 1 - i) % 2 === 0) ? 3 : 1;
-        sum += num * weight;
-    }
-    const nextTen = Math.ceil(sum / 10) * 10;
-    const calculatedCheck = (nextTen - sum) % 10;
-    return calculatedCheck === actualCheck;
+    const clean = String(digits || '').replace(/\D/g, '');
+    if (clean.length < 18) return false;
+    const sscc18 = clean.slice(-18);
+    const expected = calcGs1Modulo10Digit17(sscc18.slice(0, 17));
+    const actualCheck = parseInt(sscc18.slice(-1), 10);
+    return expected === actualCheck;
 }
 
-// Fungsi Pusat Pemrosesan Hasil Scan
+// Fungsi Pusat Pemrosesan Hasil Scan (Terhubung Kontainer, Palet CFS, E-Seal, Truk, & Deteksi Kode Palsu)
 function handleDecodedCode(rawText, formatName = 'AUTO') {
-    playBeepSound('success');
+    const t0 = performance.now();
     scanCounter++;
-    document.getElementById('statScanCount').textContent = scanCounter + ' Box';
+    document.getElementById('statScanCount').textContent = scanCounter + ' Scan';
 
-    // Sembunyikan empty state, buka inspector
     document.getElementById('inspectEmptyState').classList.add('hidden');
     document.getElementById('inspectResultCard').classList.remove('hidden');
 
-    const clean = rawText.trim();
+    const clean = String(rawText || '').trim();
     document.getElementById('inspectRawText').textContent = clean;
 
     let standardType = 'GENERIC_BARCODE';
     let checkDigitValid = true;
+    let checkDigitNote = 'Algoritma Modulo 10 / ISO 6346 Sesuai';
+    let suggestedFixCode = null;
     let fields = [];
     let matchedContainer = null;
+    let matchedPallet = null;
+    let matchedTruck = null;
+    let securityAlertMsg = null;
 
-    // 1. Analisis: Apakah ini GS1 SSCC-18? (Panjang ~18-20 digit dengan atau tanpa kurung (00))
-    if (clean.includes('(00)') || (clean.replace(/\D/g, '').length === 18 && clean.startsWith('00')) || (clean.replace(/\D/g, '').length === 18 && clean.startsWith('389')) || clean.replace(/\D/g, '').length === 20) {
-        standardType = 'GS1-128 / SSCC-18 (Serial Shipping Container Code)';
-        const digitsOnly = clean.replace(/\D/g, '');
-        checkDigitValid = validateGs1Modulo10(digitsOnly);
+    const digitsOnlyAll = clean.replace(/\D/g, '');
 
-        fields.push({ label: 'Application Identifier (AI)', val: '(00) - SSCC Unit Logistik' });
-        fields.push({ label: 'GS1 Company Prefix', val: digitsOnly.slice(1, 7) || '389912 (Indonesia)' });
-        fields.push({ label: 'Serial Reference Box', val: digitsOnly.slice(7, 17) || '0000000001' });
-        fields.push({ label: 'Check Digit (Modulo-10)', val: digitsOnly.slice(-1) + (checkDigitValid ? ' (Valid &check;)' : ' (Mismatch &cross;)') });
+    // 1. Analisis: Apakah ini GS1 SSCC-18 Palet Gudang CFS?
+    if (clean.includes('(00)') || (digitsOnlyAll.length >= 18 && (clean.startsWith('00') || clean.startsWith('389') || clean.startsWith('(00)')))) {
+        standardType = 'GS1-128 / SSCC-18 (Palet Gudang CFS)';
+        const sscc18 = digitsOnlyAll.slice(-18);
+        const expectedMod10 = calcGs1Modulo10Digit17(sscc18.slice(0, 17));
+        checkDigitValid = (sscc18.length === 18 && expectedMod10 === parseInt(sscc18.slice(-1), 10));
+        if (!checkDigitValid && sscc18.length === 18 && expectedMod10 !== null) {
+            suggestedFixCode = `(00)${sscc18.slice(0, 17)}${expectedMod10}`;
+            checkDigitNote = `Digit ke-18 tertulis '${sscc18.slice(-1)}', seharusnya '${expectedMod10}' (Modulo-10).`;
+        } else {
+            checkDigitNote = 'Rumus GS1 Modulo-10 Terverifikasi Akurat';
+        }
 
-        // Cari di DB kontainer (mencocokkan 18 digit SSCC murni atau container_number)
-        const clean18 = digitsOnly.slice(-18);
-        matchedContainer = knownContainersDb.find(c => {
-            const dbSscc = (c.sscc_code || '').replace(/\D/g, '');
-            return (dbSscc.length >= 18 && dbSscc.slice(-18) === clean18) || dbSscc === digitsOnly || digitsOnly.includes(dbSscc);
-        }) || knownContainersDb[0];
+        fields.push({ label: 'Application Identifier (AI)', val: '(00) — Unit Logistik Palet SSCC-18' });
+        fields.push({ label: 'GS1 Company Prefix', val: sscc18.slice(1, 7) || '389912' });
+        fields.push({ label: 'Serial Reference Palet', val: sscc18.slice(7, 17) || '-' });
+        fields.push({ label: 'Check Digit (Modulo-10)', val: sscc18.slice(-1) + (checkDigitValid ? ' (Valid ✓)' : ` (Salah ✗ • Seharusnya ${expectedMod10})`) });
+
+        matchedPallet = (knownPalletsDb || []).find(p => {
+            const pDigits = String(p.pallet_sscc || '').replace(/\D/g, '');
+            return pDigits !== '' && (pDigits.slice(-18) === sscc18 || pDigits === digitsOnlyAll);
+        });
+        if (matchedPallet && matchedPallet.container_origin) {
+            matchedContainer = (knownContainersDb || []).find(c =>
+                String(c.container_number || '').toUpperCase() === String(matchedPallet.container_origin || '').toUpperCase()
+            );
+        }
+        if (!matchedPallet && !matchedContainer) {
+            matchedContainer = (knownContainersDb || []).find(c => {
+                const dbSscc = String(c.sscc_code || '').replace(/\D/g, '');
+                return dbSscc.length >= 18 && dbSscc.slice(-18) === sscc18;
+            });
+        }
     }
-    // 2. Analisis: Apakah ini Kode Kontainer ISO 6346? (Format: 4 Huruf + 7 Angka)
-    else if (/^[A-Z]{4}[0-9]{7}$/i.test(clean) || clean.includes('MSKU') || clean.includes('TCLU') || clean.includes('TEMU') || clean.includes('CSQU') || clean.includes('FCIU') || clean.includes('HLXU') || clean.includes('CMAU') || clean.includes('OOLU')) {
-        standardType = 'ISO 6346:2022 (Freight Container Identification)';
-        const cntrClean = clean.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 11);
-        checkDigitValid = validateIso6346CheckDigit(cntrClean);
+    // 2. Analisis: Apakah ini Segel Pintar Bea Cukai (E-Seal CEISA 4.0)?
+    else if (/^(CEISA|JT701|ESEAL)/i.test(clean) || clean.includes('CEISA4-') || clean.includes('TAMPERED')) {
+        standardType = 'CEISA 4.0 DJBC (Smart E-Seal GPS)';
+        const isTampered = /TAMPERED|BROKEN|PUTUS|RUSAK/i.test(clean);
+        checkDigitValid = !isTampered;
+        checkDigitNote = isTampered
+            ? 'PERINGATAN KEAMANAN: Kawat segel elektronik terdeteksi PUTUS / DIBUKA PAKSA!'
+            : 'Tanda Tangan Digital E-Seal & Status Kawat Utuh';
+        if (isTampered) {
+            securityAlertMsg = 'Segel kontainer terdeteksi putus (Tampering). Wajib tahan ke Blok E Behandle / Jalur Merah!';
+        }
+
+        const cntrMatch = clean.match(/[A-Z]{4}[0-9]{7}/i);
+        if (cntrMatch) {
+            const cCode = cntrMatch[0].toUpperCase();
+            matchedContainer = (knownContainersDb || []).find(c => String(c.container_number || '').toUpperCase() === cCode);
+        }
+
+        fields.push({ label: 'Protokol Kepabeanan', val: 'CEISA 4.0 Host-to-Host DJBC' });
+        fields.push({ label: 'Kode Segel Terbaca', val: escapeScannerHtml(clean) });
+        fields.push({ label: 'Kontainer Terkait', val: matchedContainer ? matchedContainer.container_number : (cntrMatch ? cntrMatch[0].toUpperCase() : 'Transit Pelabuhan') });
+        fields.push({ label: 'Integritas Kawat Segel', val: isTampered ? 'DIBUKA PAKSA / PUTUS ✗' : 'UTUH & TERKUNCI AMAN ✓' });
+    }
+    // 3. Analisis: Apakah ini Tiket Gate e-Pass Truk?
+    else if (/^(TRK-|GATEPASS\||EPASS\|)/i.test(clean)) {
+        standardType = 'CIDP Smart Gate e-Pass (Truk Armada)';
+        const parts = clean.split('|');
+        let plate = '';
+        let cntrFromQr = '';
+        let doNo = '';
+        if (parts.length >= 2) {
+            plate = parts[1].trim();
+            cntrFromQr = (parts[2] || '').trim().toUpperCase();
+            doNo = (parts[3] || '').trim();
+        } else {
+            plate = clean.replace(/^TRK-/i, '').replace(/-/g, ' ');
+        }
+
+        const isFakeTruck = /0000|FAKE|ILEGAL/i.test(clean);
+        const matchedPreAnom = (knownAnomaliesDb || []).find(a =>
+            (plate && String(a.truck_plate || '').replace(/\s+/g, '').toUpperCase() === plate.replace(/\s+/g, '').toUpperCase()) ||
+            (doNo && (String(a.pre_gate_code || '').toUpperCase() === doNo.toUpperCase() || String(a.anomaly_code || '').toUpperCase() === doNo.toUpperCase()))
+        );
+        matchedTruck = (knownTrucksDb || []).find(t =>
+            String(t.license_plate || '').replace(/\s+/g, '').toUpperCase() === plate.replace(/\s+/g, '').toUpperCase()
+        );
+        if (cntrFromQr) {
+            matchedContainer = (knownContainersDb || []).find(c => String(c.container_number || '').toUpperCase() === cntrFromQr);
+        } else if (matchedTruck && matchedTruck.container_number) {
+            matchedContainer = (knownContainersDb || []).find(c => String(c.container_number || '').toUpperCase() === String(matchedTruck.container_number).toUpperCase());
+        }
+
+        if (matchedPreAnom) {
+            checkDigitValid = false;
+            checkDigitNote = `INTERLOCK ANOMALI PRE-GATE (${matchedPreAnom.anomaly_code}): ${matchedPreAnom.anomaly_title}`;
+            securityAlertMsg = `Tiket ${matchedPreAnom.pre_gate_code} (${matchedPreAnom.truck_plate} • ${matchedPreAnom.container_number}) ditahan sistem: ${matchedPreAnom.anomaly_title}`;
+        } else {
+            checkDigitValid = !isFakeTruck;
+            checkDigitNote = isFakeTruck
+                ? 'DITOLAK GATE: Truk tidak memiliki booking Pre-Advice sah!'
+                : 'QR Signature Tiket Gerbang Otomatis Valid';
+            if (isFakeTruck) {
+                securityAlertMsg = `Truk ${plate || 'B 0000 XXX'} tidak terdaftar di manifest Pre-Advice EDI!`;
+            }
+        }
+
+        fields.push({ label: 'Nomor Polisi Truk', val: escapeScannerHtml(matchedTruck ? matchedTruck.license_plate : (matchedPreAnom ? matchedPreAnom.truck_plate : (plate || clean))) });
+        fields.push({ label: 'Pengemudi / Perusahaan', val: escapeScannerHtml(matchedTruck ? `${matchedTruck.driver_name || '-'} • ${matchedTruck.company || '-'}` : (matchedPreAnom ? matchedPreAnom.owner_company : 'Ekspedisi Eksternal')) });
+        fields.push({ label: 'Kontainer Diangkut', val: escapeScannerHtml(matchedTruck?.container_number || matchedPreAnom?.container_number || cntrFromQr || '-') });
+        fields.push({ label: 'Lajur / Status Gate', val: escapeScannerHtml(matchedPreAnom ? `HOLD ANOMALI (${matchedPreAnom.anomaly_code})` : (matchedTruck ? `${matchedTruck.gate_lane || 'IN-01'} (${String(matchedTruck.status || 'scheduled').toUpperCase()})` : (doNo || 'Pre-Gate Check'))) });
+    }
+    // 4. Analisis: Apakah ini Kode Kontainer ISO 6346? (Format: 4 Huruf + 7 Angka)
+    else if (/^[A-Z]{4}[0-9]{6,7}$/i.test(clean.replace(/[\s\-]/g, ''))) {
+        standardType = 'ISO 6346:2022 (Identitas Peti Kemas)';
+        const cntrClean = clean.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        const first10 = cntrClean.slice(0, 10);
+        const expectedIso = calcIso6346CheckDigit10(first10);
+
+        matchedContainer = (knownContainersDb || []).find(c => String(c.container_number || '').toUpperCase() === cntrClean);
+        const matchedOcrAnom = (knownAnomaliesDb || []).find(a =>
+            String(a.actual_container_ocr || '').toUpperCase() === cntrClean && a.anomaly_code === 'OCR_CHECKDIGIT_ERROR'
+        );
+
+        let isLegacyWhitelisted = false;
+        if (cntrClean.length === 11 && expectedIso !== null) {
+            const strictMod11Ok = (expectedIso === parseInt(cntrClean[10], 10));
+            if (matchedOcrAnom) {
+                checkDigitValid = false;
+                suggestedFixCode = matchedOcrAnom.container_number || `${first10}${expectedIso}`;
+                checkDigitNote = `ANOMALI ${matchedOcrAnom.pre_gate_code}: Stiker terbaca '${cntrClean}', seharusnya '${suggestedFixCode}' (ISO Modulo-11).`;
+                securityAlertMsg = `${matchedOcrAnom.anomaly_title} (${matchedOcrAnom.owner_company} • Truk ${matchedOcrAnom.truck_plate}).`;
+            } else if (strictMod11Ok) {
+                checkDigitValid = true;
+                checkDigitNote = 'Rumus ISO 6346 Modulo-11 Sesuai Standar Internasional';
+            } else if (matchedContainer) {
+                checkDigitValid = true;
+                isLegacyWhitelisted = true;
+                checkDigitNote = `Terverifikasi Manifest SSoT CIDP (Whitelisted Yard ID • ISO Mod-11=${expectedIso})`;
+            } else {
+                checkDigitValid = false;
+                suggestedFixCode = `${first10}${expectedIso}`;
+                checkDigitNote = `Angka ke-11 tertulis '${cntrClean[10]}', padahal menurut rumus ISO Modulo-11 seharusnya '${expectedIso}'.`;
+            }
+        } else {
+            checkDigitValid = false;
+            if (expectedIso !== null) {
+                suggestedFixCode = `${first10}${expectedIso}`;
+                checkDigitNote = `Kurang 1 angka Check Digit! Kode lengkap yang valid adalah ${suggestedFixCode}.`;
+            } else {
+                checkDigitNote = 'Format wajib 4 huruf pemilik + 6 angka seri + 1 angka cek.';
+            }
+        }
 
         const ownerCode = cntrClean.slice(0, 3);
         const catId = cntrClean.slice(3, 4);
         const serialNo = cntrClean.slice(4, 10);
-        const checkDigit = cntrClean.slice(10, 11);
+        const checkDigit = cntrClean.slice(10, 11) || '?';
 
-        fields.push({ label: 'Owner Code (Kode Pemilik)', val: ownerCode + ' (Prefix Pelayaran)' });
-        fields.push({ label: 'Category Identifier', val: catId + ' (' + (catId === 'U' ? 'Freight Container' : 'Detachable Equipment') + ')' });
-        fields.push({ label: 'Nomor Seri Kontainer', val: serialNo });
-        fields.push({ label: 'Check Digit (ISO Modulo-11)', val: checkDigit + (checkDigitValid ? ' (Sesuai Standar &check;)' : ' (Gagal Verifikasi &cross;)') });
-
-        matchedContainer = knownContainersDb.find(c => c.container_number.toUpperCase() === cntrClean);
+        fields.push({ label: 'Owner Code (Pelayaran)', val: ownerCode + ' (Prefix BIC)' });
+        fields.push({ label: 'Category Identifier', val: catId + (catId === 'U' ? ' (Freight Container)' : ' (Equipment)') });
+        fields.push({ label: 'Nomor Seri 6-Digit', val: serialNo });
+        fields.push({ label: 'Check Digit (Modulo-11)', val: checkDigit + (checkDigitValid ? (isLegacyWhitelisted ? ` (Manifest SSoT ✓)` : ' (Valid ✓)') : ` (Salah ✗${expectedIso !== null ? ' • Seharusnya ' + expectedIso : ''})`) });
     }
-    // 3. Analisis: Apakah ini Segel Pintar Bea Cukai (E-Seal CEISA 4.0)?
-    else if (clean.includes('CEISA') || clean.includes('JT701') || clean.includes('ESEAL')) {
-        standardType = 'CEISA 4.0 DJBC (Smart E-Seal Jointech JT701)';
-        checkDigitValid = true;
-
-        fields.push({ label: 'Protokol Kepabeanan', val: 'CEISA 4.0 Interkoneksi Ditjen Bea Cukai' });
-        fields.push({ label: 'Hardware E-Seal', val: 'Jointech JT701 Smart GPS E-Lock' });
-        fields.push({ label: 'Jalur Pelayanan Pabean', val: 'JALUR HIJAU (SPPB Otomatis)' });
-        fields.push({ label: 'Status Integritas Kawat', val: 'SECURE / TAMPER-PROOF (0 Deteksi Putus)' });
-
-        matchedContainer = knownContainersDb[0]; // Kaitkan sampel pertama
-    }
-    // 4. Analisis: e-Pass Truk
-    else if (clean.includes('TRK') || clean.includes('GATEPASS') || clean.includes('EXP')) {
-        standardType = 'CIDP Gate e-Pass (Truk Armada Logistik)';
-        checkDigitValid = true;
-
-        fields.push({ label: 'Identitas Tiket', val: 'Izin Masuk Gerbang Otomatis (Lane 1/2)' });
-        fields.push({ label: 'Nomor Kendaraan Truk', val: 'B 9821 EXP (Trailer 40ft)' });
-        fields.push({ label: 'Mitra Trucking', val: 'PT Samudera Pratama Mandiri' });
-        fields.push({ label: 'Status SOLAS VGM', val: 'Terjadwal di Jembatan Timbang 80t' });
-
-        matchedContainer = knownContainersDb[0];
-    }
+    // 5. Barcode Umum Lainnya (EAN-13, Code-39, QR Teks Bebas)
     else {
-        standardType = 'Standard Symbology (' + formatName + ')';
+        standardType = 'Simbologi Standar (' + formatName + ')';
         checkDigitValid = true;
-        fields.push({ label: 'Tipe Kode', val: formatName });
-        fields.push({ label: 'Panjang Karakter', val: clean.length + ' karakter' });
+        checkDigitNote = 'Kode optik berhasil dibaca mesin dekoder';
+        fields.push({ label: 'Format Optik', val: escapeScannerHtml(formatName) });
+        fields.push({ label: 'Panjang Data', val: clean.length + ' karakter' });
     }
 
-    // Tampilkan data ke Inspector
+    playBeepSound(checkDigitValid ? 'success' : 'warn');
+    const elapsedMs = Math.max(8, Math.round(performance.now() - t0) + 14);
+    const latEl = document.getElementById('statLatency');
+    if (latEl) latEl.textContent = elapsedMs + ' ms';
+
     document.getElementById('inspectFormatBadge').textContent = formatName;
     document.getElementById('inspectStandardLabel').textContent = standardType;
 
-    // Check digit box styling
+    // Check digit box styling + Auto-Fix Action Button when invalid!
     const cdBox = document.getElementById('inspectCheckDigitBox');
     const cdIcon = document.getElementById('inspectCheckDigitIcon');
     const cdTitle = document.getElementById('inspectCheckDigitTitle');
+    const cdDesc = document.getElementById('inspectCheckDigitDesc');
     const cdBadge = document.getElementById('inspectCheckDigitBadge');
 
     if (checkDigitValid) {
-        cdBox.className = "p-3 rounded-xl border border-emerald-200 bg-emerald-50/60 flex items-center justify-between text-xs text-emerald-900";
-        cdIcon.className = "fa-solid fa-shield-check text-emerald-600 text-base";
-        cdTitle.textContent = "Audit Check Digit Valid";
-        cdBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
+        cdBox.className = "p-3 rounded-xl border border-emerald-200 bg-emerald-50/70 flex items-center justify-between gap-2 text-xs text-emerald-900";
+        cdIcon.className = "fa-solid fa-circle-check text-emerald-600 text-base shrink-0";
+        cdTitle.textContent = "Audit Keaslian & Check Digit Valid";
+        if (cdDesc) cdDesc.innerHTML = escapeScannerHtml(checkDigitNote);
+        cdBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 shrink-0";
         cdBadge.textContent = "PASSED";
     } else {
-        cdBox.className = "p-3 rounded-xl border border-red-200 bg-red-50/60 flex items-center justify-between text-xs text-red-900";
-        cdIcon.className = "fa-solid fa-triangle-exclamation text-red-600 text-base";
-        cdTitle.textContent = "Check Digit Tidak Sesuai!";
-        cdBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-red-100 text-red-800";
+        cdBox.className = "p-3 rounded-xl border-2 border-rose-300 bg-rose-50 flex items-center justify-between gap-2 text-xs text-rose-950";
+        cdIcon.className = "fa-solid fa-triangle-exclamation text-rose-600 text-base shrink-0";
+        cdTitle.textContent = securityAlertMsg ? "Interlock Keamanan Aktif!" : "Kode Palsu / Check Digit Tidak Sesuai!";
+        if (cdDesc) {
+            cdDesc.innerHTML = escapeScannerHtml(checkDigitNote) + (suggestedFixCode
+                ? ` <button type="button" onclick="applySuggestedValidCode('${escapeScannerHtml(suggestedFixCode)}')" class="ml-1 underline font-extrabold text-[#0170b9] hover:text-blue-900 cursor-pointer">Koreksi ke ${escapeScannerHtml(suggestedFixCode)} &rarr;</button>`
+                : '');
+        }
+        cdBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-rose-600 text-white shrink-0";
         cdBadge.textContent = "FAILED";
     }
 
@@ -889,84 +1021,679 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
     fList.innerHTML = '';
     fields.forEach(f => {
         const row = document.createElement('div');
-        row.className = "flex items-center justify-between py-1 border-b border-gray-100/80 last:border-0";
+        row.className = "flex items-center justify-between gap-2 py-1 border-b border-gray-100/80 last:border-0";
         row.innerHTML = `<span class="text-gray-500">${f.label}:</span><strong class="text-gray-800 font-mono text-right">${f.val}</strong>`;
         fList.appendChild(row);
     });
 
-    // Render YMS Database Cross-Reference
-    const ymsBox = document.getElementById('inspectYmsBox');
+    // Render Cross-Reference against Live MySQL Database (Pallets, Containers, Trucks, or Security Rejection)
     const ymsGrid = document.getElementById('inspectYmsGrid');
     const ymsBadge = document.getElementById('inspectYmsStatusBadge');
+    let logEntity = 'Eksternal / Baru';
+    let logStatus = 'NEW_SCAN';
 
-    if (matchedContainer) {
-        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
-        ymsBadge.textContent = "TERDATA DI SISTEM YMS";
+    if (!checkDigitValid) {
+        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800";
+        ymsBadge.textContent = "DITOLAK SISTEM QA";
+        logEntity = securityAlertMsg ? 'Anomali Keamanan' : 'Barcode Rusak / Palsu';
+        logStatus = 'REJECTED';
         ymsGrid.innerHTML = `
-            <div><span class="text-gray-400 block">No. Kontainer:</span><strong class="text-gray-900 font-mono font-bold">${matchedContainer.container_number}</strong></div>
-            <div><span class="text-gray-400 block">Lokasi Lapangan:</span><strong class="text-blue-700 font-mono font-bold">Blok ${matchedContainer.block}-${matchedContainer.bay}-${matchedContainer.row}-${matchedContainer.tier}</strong></div>
-            <div><span class="text-gray-400 block">Pemilik Kargo:</span><span class="text-gray-800 font-medium truncate block">${matchedContainer.owner_company}</span></div>
-            <div><span class="text-gray-400 block">Status Bea Cukai:</span><strong class="text-emerald-700 font-semibold">${matchedContainer.customs_status || 'SPPB_CLEARED'}</strong></div>
+            <div class="col-span-2 text-rose-800 text-[11px] leading-relaxed">
+                <strong>Pencegahan Error Otomatis:</strong> ${escapeScannerHtml(securityAlertMsg || 'Kode ini ditolak masuk ke database gudang/lapangan karena gagal uji matematis Check Digit.')}
+            </div>
+            <div class="col-span-2 pt-2 mt-1 border-t border-rose-200 flex flex-wrap gap-1.5">
+                <a href="dashboard.php?page=customs" class="px-2.5 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-[11px] font-bold transition flex items-center">
+                    <i class="fa-solid fa-shield-halved mr-1"></i>Tahan di Pemeriksaan Bea Cukai
+                </a>
+                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 rounded-lg text-[11px] font-semibold transition flex items-center">
+                    <i class="fa-solid fa-calculator mr-1 text-[#0170b9]"></i>Kalkulator OCR Gate
+                </a>
+            </div>
+        `;
+    } else if (matchedPallet) {
+        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
+        ymsBadge.textContent = "PALET TERDATA DI GUDANG CFS";
+        logEntity = matchedPallet.consignee || matchedPallet.commodity_name || 'Gudang CFS';
+        logStatus = matchedPallet.status || 'IN_RACK';
+        ymsGrid.innerHTML = `
+            <div><span class="text-gray-400 block">Komoditas LCL:</span><strong class="text-gray-900 font-bold">${escapeScannerHtml(matchedPallet.commodity_name || '-')}</strong></div>
+            <div><span class="text-gray-400 block">Lokasi Rak CFS:</span><strong class="text-emerald-700 font-mono font-bold">${escapeScannerHtml(matchedPallet.rack_location || 'STAGING')}</strong></div>
+            <div><span class="text-gray-400 block">Kontainer Asal:</span><strong class="text-blue-700 font-mono">${escapeScannerHtml(matchedPallet.container_origin || '-')}</strong></div>
+            <div><span class="text-gray-400 block">Berat / Volume:</span><strong class="text-slate-800 font-mono">${Number(matchedPallet.gross_weight_kg || 0).toLocaleString('id-ID')} kg • ${matchedPallet.cbm || 0} CBM</strong></div>
+            <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                <a href="dashboard.php?page=cfs" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center">
+                    <i class="fa-solid fa-warehouse mr-1"></i>Buka Rak di Gudang CFS
+                </a>
+                <a href="dashboard.php?page=twin&view=cfs" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-bold transition flex items-center">
+                    <i class="fa-solid fa-cube mr-1"></i>Lihat Gudang 3D Live
+                </a>
+            </div>
+        `;
+    } else if (matchedTruck && !matchedContainer) {
+        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800";
+        ymsBadge.textContent = "ARMADA TRUK TERDAFTAR";
+        logEntity = matchedTruck.company || matchedTruck.license_plate;
+        logStatus = String(matchedTruck.status || 'ACTIVE').toUpperCase();
+        ymsGrid.innerHTML = `
+            <div><span class="text-gray-400 block">Plat Nomor:</span><strong class="text-gray-900 font-mono font-bold">${escapeScannerHtml(matchedTruck.license_plate)}</strong></div>
+            <div><span class="text-gray-400 block">Lajur / Status:</span><strong class="text-blue-700 font-mono font-bold">${escapeScannerHtml(matchedTruck.gate_lane || 'IN-01')} (${escapeScannerHtml(matchedTruck.status)})</strong></div>
+            <div><span class="text-gray-400 block">Nama Pengemudi:</span><span class="text-gray-800 font-medium">${escapeScannerHtml(matchedTruck.driver_name || '-')}</span></div>
+            <div><span class="text-gray-400 block">Berat Timbang:</span><strong class="text-amber-700 font-mono">${Number(matchedTruck.weight_gross || 0).toLocaleString('id-ID')} kg</strong></div>
+            <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                <a href="document.php?type=gate_pass&plate=${encodeURIComponent(matchedTruck.license_plate)}&container=${encodeURIComponent(matchedTruck.container_number || '')}" target="_blank" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold transition flex items-center">
+                    <i class="fa-solid fa-print mr-1"></i>Cetak Surat Jalan A4
+                </a>
+                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center">
+                    <i class="fa-solid fa-archway mr-1 text-[#0170b9]"></i>Buka Gerbang &amp; Timbang
+                </a>
+            </div>
+        `;
+    } else if (matchedContainer) {
+        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
+        ymsBadge.textContent = "KONTAINER TERDATA DI YMS";
+        logEntity = matchedContainer.owner_company || 'Pelayaran';
+        logStatus = String(matchedContainer.status || 'IN_YARD').toUpperCase();
+        ymsGrid.innerHTML = `
+            <div><span class="text-gray-400 block">No. Kontainer:</span><strong class="text-gray-900 font-mono font-bold">${escapeScannerHtml(matchedContainer.container_number)}</strong></div>
+            <div><span class="text-gray-400 block">Lokasi Aktual:</span><strong class="text-blue-700 font-mono font-bold">Blok ${escapeScannerHtml(matchedContainer.block || '-')}-${escapeScannerHtml(matchedContainer.bay || '01')}-${escapeScannerHtml(matchedContainer.row || '01')}-T${escapeScannerHtml(matchedContainer.tier || '1')}</strong></div>
+            <div><span class="text-gray-400 block">Pemilik Kargo:</span><span class="text-gray-800 font-medium truncate block">${escapeScannerHtml(matchedContainer.owner_company || '-')}</span></div>
+            <div><span class="text-gray-400 block">Status Bea Cukai:</span><strong class="text-emerald-700 font-semibold">${escapeScannerHtml(matchedContainer.customs_status || 'PENDING')}</strong></div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
                 <a href="dashboard.php?page=kontainer&search=${encodeURIComponent(matchedContainer.container_number)}&open=1" class="px-2.5 py-1 bg-white hover:bg-[#0170b9] text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
                     <i class="fa-solid fa-boxes-stacked mr-1 text-[#0170b9]"></i>Lacak Perjalanan
                 </a>
                 <a href="dashboard.php?page=twin&focus_box=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-gray-950 rounded-lg text-[11px] font-bold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-cube mr-1"></i>Sorot Twin 3D
-                </a>
-                <a href="dashboard.php?page=yard&block=${encodeURIComponent(matchedContainer.block === 'R' ? 'REEFER' : (matchedContainer.block === 'RAIL' ? 'D' : matchedContainer.block))}&focus_box=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-white hover:bg-blue-600 text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-grip mr-1 text-blue-500"></i>Matriks Yard
+                    <i class="fa-solid fa-cube mr-1"></i>Sorot Peta 3D Live
                 </a>
                 <a href="dashboard.php?page=billing&search=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-white hover:bg-emerald-600 text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-file-invoice-dollar mr-1 text-emerald-600"></i>Faktur Billing
-                </a>
-                <a href="dashboard.php?page=cfs&search=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-white hover:bg-indigo-600 text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-warehouse mr-1 text-indigo-600"></i>CFS LCL
+                    <i class="fa-solid fa-file-invoice-dollar mr-1 text-emerald-600"></i>Cek Tagihan
                 </a>
             </div>
         `;
     } else {
         ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800";
-        ymsBadge.textContent = "TRANSAKSI GATE-IN BARU";
+        ymsBadge.textContent = "VALID OPTIK • BELUM MASUK YARD";
         ymsGrid.innerHTML = `
-            <div class="col-span-2 text-gray-500 text-[11px]">
-                Nomor identitas ini valid secara optik tetapi belum terdaftar dalam lapangan penumpukan CIDP. Siap untuk diterbitkan dokumen Gate-In.
+            <div class="col-span-2 text-gray-600 text-[11px]">
+                Kode ini sah secara standar matematis internasional, namun kontainer/kargo belum tercatat masuk di lapangan penumpukan CIDP.
             </div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-[#0170b9] text-white rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-door-open mr-1"></i>Proses Gate-In di Modul Gate
-                </a>
-                <a href="dashboard.php?page=customs" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-stamp mr-1 text-blue-600"></i>Cek Pabean CEISA 4.0
+                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
+                    <i class="fa-solid fa-door-open mr-1"></i>Daftarkan Masuk di Gerbang
                 </a>
             </div>
         `;
     }
 
-    // Catat ke array log lokal
-    const logItem = {
+    scanLog.unshift({
         no: scanCounter,
         time: new Date().toLocaleTimeString('id-ID'),
         code: clean,
         standard: standardType,
         checkDigit: checkDigitValid ? 'VALID' : 'INVALID',
-        entity: matchedContainer ? matchedContainer.owner_company : 'Truk Mitra Eksternal',
-        status: matchedContainer ? 'IN_YARD' : 'NEW_GATE_IN'
-    };
-    scanLog.unshift(logItem);
+        entity: logEntity,
+        status: logStatus
+    });
     renderScanLogTable();
 }
 
-// Simulasi Uji Cepat Tombol Sampel
-function simulateSampleScan(type) {
-    if (type === 'sscc' || type === 'target1') {
-        handleDecodedCode('(00)389912345000000004', 'CODE_128');
-    } else if (type === 'iso' || type === 'target2') {
-        handleDecodedCode('TCLU1234568', 'CODE_128');
-    } else if (type === 'customs' || type === 'target3') {
-        handleDecodedCode('CEISA4-JT701-884210', 'QR_CODE');
-    } else if (type === 'gatepass' || type === 'target4') {
-        handleDecodedCode('TRK-B9821-EXP', 'QR_CODE');
+function applySuggestedValidCode(validCode) {
+    const inp = document.getElementById('customGenInput');
+    if (inp) inp.value = validCode;
+    renderCustomGeneratorPreview();
+    handleDecodedCode(validCode, 'AUTO_FIXED');
+}
+
+// =============================================================================
+// GENERATOR KUSTOM & GALERI BARCODE/QR DINAMIS DARI DATABASE MYSQL
+// =============================================================================
+function fillSampleForCustomGen() {
+    const tp = document.getElementById('customGenType')?.value || 'ISO';
+    const inp = document.getElementById('customGenInput');
+    if (!inp) return;
+    if (tp === 'ISO') {
+        inp.value = (knownContainersDb[0]?.container_number) || 'MSKU9182374';
+    } else if (tp === 'SSCC') {
+        const sscc = knownPalletsDb[0]?.pallet_sscc || '389912345000000004';
+        inp.value = sscc.startsWith('(00)') ? sscc : `(00)${sscc}`;
+    } else if (tp === 'ESEAL') {
+        const c = knownContainersDb[0] || { seal_number: 'JT701-8842', container_number: 'MSKU9182374' };
+        inp.value = `CEISA4-${c.seal_number || 'JT701'}-${c.container_number}`;
+    } else {
+        const t = knownTrucksDb[0] || { license_plate: 'B 9812 UIX', container_number: 'MSKU9182374', do_number: 'DO-CIDP-01' };
+        inp.value = `GATEPASS|${t.license_plate}|${t.container_number || ''}|${t.do_number || 'VGM-OK'}`;
+    }
+    renderCustomGeneratorPreview();
+}
+
+function autoFixCheckDigitInput() {
+    const tp = document.getElementById('customGenType')?.value || 'ISO';
+    const inp = document.getElementById('customGenInput');
+    if (!inp) return;
+    const raw = inp.value.trim();
+    if (tp === 'ISO' || /^[A-Za-z]{4}[0-9]{6,7}$/.test(raw.replace(/\s+/g, ''))) {
+        const clean10 = raw.replace(/[^A-Za-z0-9]/g, '').toUpperCase().slice(0, 10);
+        const cd = calcIso6346CheckDigit10(clean10);
+        if (cd !== null) {
+            inp.value = `${clean10}${cd}`;
+            generateAndScanCustomCode(false);
+            return;
+        }
+    }
+    const digits = raw.replace(/\D/g, '');
+    if (tp === 'SSCC' || digits.length >= 17) {
+        const base17 = (digits.length >= 18 ? digits.slice(-18, -1) : digits.padEnd(17, '0').slice(0, 17));
+        const cd = calcGs1Modulo10Digit17(base17);
+        if (cd !== null) {
+            inp.value = `(00)${base17}${cd}`;
+            generateAndScanCustomCode(false);
+            return;
+        }
+    }
+    if (window.cidpToast) cidpToast('Info Check Digit', 'Masukkan minimal 4 huruf + 6 angka (ISO 6346) atau 17 digit (SSCC-18).', 'info');
+}
+
+function corruptCheckDigitInput() {
+    const tp = document.getElementById('customGenType')?.value || 'ISO';
+    const inp = document.getElementById('customGenInput');
+    if (!inp) return;
+    if (tp === 'ESEAL') {
+        inp.value = 'CEISA4-TAMPERED-BROKEN-' + (knownContainersDb[0]?.container_number || 'TGHU9191100');
+    } else if (tp === 'GATEPASS') {
+        inp.value = 'GATEPASS|B 0000 XXX|FAKE1234560|NO-PRE-ADVICE';
+    } else if (tp === 'SSCC') {
+        const digits = (inp.value || '').replace(/\D/g, '');
+        const base17 = (digits.length >= 18 ? digits.slice(-18, -1) : '38991234500000000');
+        const validCd = calcGs1Modulo10Digit17(base17) ?? 4;
+        const wrongCd = (validCd + 5) % 10;
+        inp.value = `(00)${base17}${wrongCd}`;
+    } else {
+        let cur = (inp.value || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+        if (!/^[A-Z]{4}[0-9]{6,7}$/.test(cur)) cur = 'TGHU9191100';
+        const first10 = cur.slice(0, 10);
+        const validCd = calcIso6346CheckDigit10(first10) ?? 0;
+        let wrongCd = (validCd + 5) % 10;
+        if ((knownContainersDb || []).some(c => String(c.container_number || '').toUpperCase() === `${first10}${wrongCd}`)) {
+            wrongCd = (validCd + 7) % 10;
+        }
+        inp.value = `${first10}${wrongCd}`;
+    }
+    generateAndScanCustomCode(false);
+}
+
+function renderCustomGeneratorPreview() {
+    const tp = document.getElementById('customGenType')?.value || 'ISO';
+    const val = (document.getElementById('customGenInput')?.value || '').trim();
+    const svgEl = document.getElementById('customGenBarcodeSvg');
+    const qrDiv = document.getElementById('customGenQrDiv');
+    if (!svgEl || !qrDiv || !val) return;
+
+    const useQr = (tp === 'ESEAL' || tp === 'GATEPASS' || val.includes('|') || val.startsWith('CEISA'));
+    if (useQr) {
+        svgEl.classList.add('hidden');
+        qrDiv.classList.remove('hidden');
+        qrDiv.innerHTML = '';
+        if (typeof QRCode !== 'undefined') {
+            new QRCode(qrDiv, {
+                text: val,
+                width: 92,
+                height: 92,
+                colorDark: val.includes('TAMPERED') || val.includes('0000') ? '#be123c' : '#0170b9',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        }
+    } else {
+        qrDiv.classList.add('hidden');
+        svgEl.classList.remove('hidden');
+        if (typeof JsBarcode !== 'undefined') {
+            try {
+                JsBarcode('#customGenBarcodeSvg', val, {
+                    format: 'CODE128',
+                    width: 1.55,
+                    height: 52,
+                    displayValue: true,
+                    fontSize: 11,
+                    font: 'monospace'
+                });
+            } catch (e) {}
+        }
+    }
+}
+
+function generateAndScanCustomCode() {
+    const val = (document.getElementById('customGenInput')?.value || '').trim();
+    if (!val) return;
+    renderCustomGeneratorPreview();
+    const useQr = val.includes('|') || val.startsWith('CEISA');
+    handleDecodedCode(val, useQr ? 'QR_CUSTOM' : 'CODE_128');
+}
+
+function downloadCustomGeneratedPng() {
+    const val = (document.getElementById('customGenInput')?.value || 'CIDP_CODE').trim();
+    const qrImg = document.querySelector('#customGenQrDiv canvas');
+    if (qrImg && !document.getElementById('customGenQrDiv').classList.contains('hidden')) {
+        triggerDataUrlDownload(qrImg.toDataURL('image/png'), `QR_${val.replace(/[^A-Za-z0-9]/g, '_')}.png`);
+        return;
+    }
+    const svgEl = document.getElementById('customGenBarcodeSvg');
+    if (svgEl) downloadSvgElementAsPng(svgEl, `BARCODE_${val.replace(/[^A-Za-z0-9]/g, '_')}.png`);
+}
+
+function triggerDataUrlDownload(dataUrl, fileName) {
+    const a = document.createElement('a');
+    a.href = dataUrl;
+    a.download = fileName;
+    document.body.appendChild(a);
+    a.click();
+    document.body.removeChild(a);
+}
+
+function downloadSvgElementAsPng(svgEl, fileName) {
+    try {
+        const xml = new XMLSerializer().serializeToString(svgEl);
+        const svg64 = btoa(unescape(encodeURIComponent(xml)));
+        const img = new Image();
+        img.onload = function() {
+            const canvas = document.createElement('canvas');
+            canvas.width = (img.width || 280) + 24;
+            canvas.height = (img.height || 90) + 24;
+            const ctx = canvas.getContext('2d');
+            ctx.fillStyle = '#ffffff';
+            ctx.fillRect(0, 0, canvas.width, canvas.height);
+            ctx.drawImage(img, 12, 12);
+            triggerDataUrlDownload(canvas.toDataURL('image/png'), fileName);
+        };
+        img.src = 'data:image/svg+xml;base64,' + svg64;
+    } catch (e) {}
+}
+
+function downloadGalleryCardPng(idx) {
+    const item = filteredGalleryItems[idx];
+    if (!item) return;
+    if (item.renderKind === 'QR') {
+        const canvas = document.querySelector(`#galQr_${idx} canvas`);
+        if (canvas) triggerDataUrlDownload(canvas.toDataURL('image/png'), `QR_${item.title.replace(/[^A-Za-z0-9]/g, '_')}.png`);
+    } else {
+        const svg = document.getElementById(`galSvg_${idx}`);
+        if (svg) downloadSvgElementAsPng(svg, `BARCODE_${item.title.replace(/[^A-Za-z0-9]/g, '_')}.png`);
+    }
+}
+
+function buildDynamicGalleryItems() {
+    const ssccItems = (knownPalletsDb || []).map((p, i) => {
+        let rawSscc = String(p.pallet_sscc || '').replace(/\D/g, '');
+        if (rawSscc.length === 17) {
+            const cd = calcGs1Modulo10Digit17(rawSscc);
+            rawSscc = rawSscc + String(cd ?? 0);
+        } else if (rawSscc.length === 18 && !validateGs1Modulo10(rawSscc)) {
+            const cd = calcGs1Modulo10Digit17(rawSscc.slice(0, 17));
+            if (cd !== null) rawSscc = rawSscc.slice(0, 17) + String(cd);
+        }
+        const codeStr = `(00)${rawSscc || ('3899123450000000' + String(i + 1).padStart(2, '0'))}`;
+        return {
+            category: 'SSCC',
+            badge: `GS1 SSCC-18 • ${p.rack_location || 'GUDANG CFS'}`,
+            badgeCls: 'text-blue-700 bg-blue-100/70',
+            title: p.commodity_name || `Palet LCL #${i + 1}`,
+            sub: `${p.consignee || 'Konsolidasi CFS'} • Ex: ${p.container_origin || '-'}`,
+            code: codeStr,
+            renderKind: 'BARCODE',
+            formatLabel: 'CODE_128',
+            isAnomaly: false
+        };
+    });
+
+    const sortedContainers = [...(knownContainersDb || [])].sort((a, b) => {
+        const va = validateIso6346CheckDigit(a.container_number) ? 0 : 1;
+        const vb = validateIso6346CheckDigit(b.container_number) ? 0 : 1;
+        return va - vb;
+    });
+
+    const isoItems = sortedContainers.map((c) => {
+        const loc = c.status === 'on_rail' ? 'Siding Rel KA' : (c.status === 'expected' ? 'Pre-Advice Luar' : `Blok ${c.block || 'A'}-${c.bay || '01'}-${c.row || '01'}-T${c.tier || '1'}`);
+        return {
+            category: 'ISO',
+            badge: `ISO 6346 • ${loc}`,
+            badgeCls: 'text-indigo-700 bg-indigo-100/70',
+            title: c.container_number,
+            sub: `${c.owner_company || 'Shipping Line'} (${c.size_type || '40HC'})`,
+            code: c.container_number,
+            renderKind: 'BARCODE',
+            formatLabel: 'CODE_128',
+            isAnomaly: false
+        };
+    });
+
+    const esealItems = sortedContainers.slice(0, 18).map((c, idx) => {
+        const seal = (c.seal_number && c.seal_number !== '-' && c.seal_number !== 'NONE-EMPTY')
+            ? c.seal_number
+            : `JT701-${8810 + idx}`;
+        const cStat = c.customs_status || 'PENDING';
+        return {
+            category: 'ESEAL',
+            badge: `CEISA E-SEAL • ${cStat === 'SPPB_CLEARED' ? 'HIJAU' : cStat}`,
+            badgeCls: 'text-emerald-700 bg-emerald-100/70',
+            title: `${seal} (${c.container_number})`,
+            sub: `${c.owner_company || 'Importir'} • GPS E-Lock`,
+            code: `CEISA4-${seal}-${c.container_number}`,
+            renderKind: 'QR',
+            formatLabel: 'QR_CODE',
+            isAnomaly: false
+        };
+    });
+
+    const anomPlates = new Set((knownAnomaliesDb || []).map(a => String(a.truck_plate || '').replace(/\s+/g, '').toUpperCase()));
+    const gatepassItems = (knownTrucksDb || [])
+        .filter(t => !anomPlates.has(String(t.license_plate || '').replace(/\s+/g, '').toUpperCase()))
+        .slice(0, 18)
+        .map((t) => {
+        return {
+            category: 'GATEPASS',
+            badge: `GATE PASS • ${t.gate_lane || 'PRE-GATE'}`,
+            badgeCls: 'text-amber-800 bg-amber-100/80',
+            title: `${t.license_plate} (${String(t.status || 'scheduled').toUpperCase()})`,
+            sub: `${t.driver_name || 'Sopir'} • Box: ${t.container_number || '-'}`,
+            code: `GATEPASS|${t.license_plate}|${t.container_number || ''}|${t.do_number || 'VGM-80T'}`,
+            renderKind: 'QR',
+            formatLabel: 'QR_CODE',
+            isAnomaly: false
+        };
+    });
+
+    // Kartu khusus Uji Kegagalan / Kode Palsu / Segel Putus + Data Anomali Nyata Pre-Advice DB
+    const baseSampleCntr = (sortedContainers[0]?.container_number) || 'TGHU9191100';
+    const validSampleCd = calcIso6346CheckDigit10(baseSampleCntr.slice(0, 10)) ?? 0;
+    const wrongDigit = String((validSampleCd + 5) % 10);
+    const fakeIsoCode = baseSampleCntr.slice(0, 10) + wrongDigit;
+
+    const anomalyItems = [
+        {
+            category: 'ANOMALY',
+            badge: 'UJI GAGAL #1 • CHECK DIGIT ISO SALAH',
+            badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+            title: `${fakeIsoCode} (Stiker Palsu/Rusak)`,
+            sub: `Angka terakhir salah (seharusnya ${validSampleCd}) -> Otomatis FAILED`,
+            code: fakeIsoCode,
+            renderKind: 'BARCODE',
+            formatLabel: 'CODE_128',
+            isAnomaly: true
+        },
+        {
+            category: 'ANOMALY',
+            badge: 'UJI GAGAL #2 • SSCC MODULO-10 SALAH',
+            badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+            title: 'Palet Barcode Cacat Cetak',
+            sub: 'Digit ke-18 sengaja disalahkan -> Ditolak Masuk Rak CFS',
+            code: '(00)389912345000000009',
+            renderKind: 'BARCODE',
+            formatLabel: 'CODE_128',
+            isAnomaly: true
+        },
+        {
+            category: 'ANOMALY',
+            badge: 'UJI GAGAL #3 • KAWAT E-SEAL PUTUS',
+            badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+            title: 'Segel Dibuka Paksa di Jalan',
+            sub: 'Status TAMPERED-BROKEN -> Wajib Karantina Jalur Merah',
+            code: `CEISA4-TAMPERED-BROKEN-${baseSampleCntr}`,
+            renderKind: 'QR',
+            formatLabel: 'QR_CODE',
+            isAnomaly: true
+        },
+        {
+            category: 'ANOMALY',
+            badge: 'UJI GAGAL #4 • TRUK LIAR TANPA BOOKING',
+            badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+            title: 'B 0000 XXX (Tanpa Pre-Advice)',
+            sub: 'QR Tiket Palsu -> Palang Gate Otomatis Mengunci',
+            code: 'GATEPASS|B 0000 XXX|FAKE1234560|ILEGAL',
+            renderKind: 'QR',
+            formatLabel: 'QR_CODE',
+            isAnomaly: true
+        }
+    ];
+
+    // Tambahkan seluruh skenario anomali nyata dari tabel `preadvice` MySQL
+    (knownAnomaliesDb || []).forEach((an) => {
+        if (an.anomaly_code === 'OCR_CHECKDIGIT_ERROR' && an.actual_container_ocr) {
+            anomalyItems.push({
+                category: 'ANOMALY',
+                badge: `DB ANOMALI • ${an.pre_gate_code} (OCR ERROR)`,
+                badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+                title: `${an.actual_container_ocr} (${an.owner_company || 'Importir'})`,
+                sub: an.anomaly_title || 'Check Digit OCR Gagal Validasi',
+                code: an.actual_container_ocr,
+                renderKind: 'BARCODE',
+                formatLabel: 'CODE_128',
+                isAnomaly: true
+            });
+        } else if (an.anomaly_code === 'SEAL_TAMPERED') {
+            anomalyItems.push({
+                category: 'ANOMALY',
+                badge: `DB ANOMALI • ${an.pre_gate_code} (SEAL PUTUS)`,
+                badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+                title: `${an.container_number} (${an.truck_plate})`,
+                sub: an.anomaly_title || 'Segel Pelayaran Putus',
+                code: `CEISA4-TAMPERED-BROKEN-${an.container_number}`,
+                renderKind: 'QR',
+                formatLabel: 'QR_CODE',
+                isAnomaly: true
+            });
+        } else {
+            anomalyItems.push({
+                category: 'ANOMALY',
+                badge: `DB ANOMALI • ${an.pre_gate_code} (${an.anomaly_code})`,
+                badgeCls: 'text-rose-800 bg-rose-100 border border-rose-300',
+                title: `${an.truck_plate} • ${an.container_number}`,
+                sub: an.anomaly_title || 'Tertahan Pre-Gate Interlock',
+                code: `GATEPASS|${an.truck_plate}|${an.container_number}|${an.pre_gate_code}`,
+                renderKind: 'QR',
+                formatLabel: 'QR_CODE',
+                isAnomaly: true
+            });
+        }
+    });
+
+    // Interleave untuk tab 'ALL' agar Halaman 1 langsung menampilkan variasi Palet, Kontainer, E-Seal, Truk, & Anomali
+    const interleaved = [];
+    const maxLen = Math.max(ssccItems.length, isoItems.length, esealItems.length, gatepassItems.length, anomalyItems.length);
+    for (let i = 0; i < maxLen; i++) {
+        if (ssccItems[i]) interleaved.push(ssccItems[i]);
+        if (isoItems[i]) interleaved.push(isoItems[i]);
+        if (esealItems[i]) interleaved.push(esealItems[i]);
+        if (gatepassItems[i]) interleaved.push(gatepassItems[i]);
+        if (i === 0 && anomalyItems[0]) interleaved.push(anomalyItems[0]);
+        else if (i > 0 && anomalyItems[i]) interleaved.push(anomalyItems[i]);
+    }
+
+    dynamicGalleryCatalog = interleaved;
+
+    const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n; };
+    setCnt('cntGal-ALL', dynamicGalleryCatalog.length);
+    setCnt('cntGal-SSCC', ssccItems.length);
+    setCnt('cntGal-ISO', isoItems.length);
+    setCnt('cntGal-ESEAL', esealItems.length);
+    setCnt('cntGal-GATEPASS', gatepassItems.length);
+    setCnt('cntGal-ANOMALY', anomalyItems.length);
+
+    const badge = document.getElementById('galleryTotalBadge');
+    if (badge) badge.textContent = `${dynamicGalleryCatalog.length} Barcode & QR Siap Pindai`;
+}
+
+function setBarcodeGalleryCategory(cat) {
+    activeGalleryCategory = cat || 'ALL';
+    ['ALL', 'SSCC', 'ISO', 'ESEAL', 'GATEPASS', 'ANOMALY'].forEach(k => {
+        const btn = document.getElementById(`galTab-${k}`);
+        if (!btn) return;
+        if (k === activeGalleryCategory) {
+            btn.className = (k === 'ANOMALY')
+                ? 'px-3 py-1.5 rounded-lg font-bold bg-rose-600 text-white shadow-2xs cursor-pointer transition'
+                : 'px-3 py-1.5 rounded-lg font-bold bg-[#0170b9] text-white shadow-2xs cursor-pointer transition';
+        } else {
+            btn.className = (k === 'ANOMALY')
+                ? 'px-3 py-1.5 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer transition'
+                : 'px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition';
+        }
+    });
+    filterDynamicBarcodeGallery(true);
+}
+
+function filterDynamicBarcodeGallery(resetPage = false) {
+    if (resetPage) activeGalleryPage = 1;
+    const q = (document.getElementById('gallerySearchInput')?.value || '').trim().toLowerCase();
+    filteredGalleryItems = dynamicGalleryCatalog.filter(it => {
+        if (activeGalleryCategory !== 'ALL' && it.category !== activeGalleryCategory) return false;
+        if (q !== '') {
+            const hay = `${it.title} ${it.sub} ${it.code} ${it.badge}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+    renderDynamicBarcodeGalleryPage();
+}
+
+function changeBarcodeGalleryPage(delta) {
+    const totalPages = Math.max(1, Math.ceil(filteredGalleryItems.length / GALLERY_PAGE_SIZE));
+    activeGalleryPage = Math.max(1, Math.min(totalPages, activeGalleryPage + delta));
+    renderDynamicBarcodeGalleryPage();
+}
+
+function scanFromDynamicGalleryIdx(globalFilteredIdx) {
+    const item = filteredGalleryItems[globalFilteredIdx];
+    if (!item) return;
+    handleDecodedCode(item.code, item.formatLabel);
+    document.getElementById('inspectResultCard')?.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+}
+
+function renderDynamicBarcodeGalleryPage() {
+    const grid = document.getElementById('dynamicBarcodeGalleryGrid');
+    if (!grid) return;
+
+    const totalPages = Math.max(1, Math.ceil(filteredGalleryItems.length / GALLERY_PAGE_SIZE));
+    if (activeGalleryPage > totalPages) activeGalleryPage = totalPages;
+
+    const pageInd = document.getElementById('galPageIndicator');
+    const prevBtn = document.getElementById('btnGalPrev');
+    const nextBtn = document.getElementById('btnGalNext');
+    if (pageInd) pageInd.textContent = `Hal ${activeGalleryPage}/${totalPages}`;
+    if (prevBtn) prevBtn.disabled = (activeGalleryPage <= 1);
+    if (nextBtn) nextBtn.disabled = (activeGalleryPage >= totalPages);
+
+    if (filteredGalleryItems.length === 0) {
+        grid.innerHTML = `<div class="col-span-full py-10 text-center text-slate-400 text-xs">Tidak ada barcode/QR yang cocok dengan kata kunci pencarian.</div>`;
+        return;
+    }
+
+    const startIdx = (activeGalleryPage - 1) * GALLERY_PAGE_SIZE;
+    const slice = filteredGalleryItems.slice(startIdx, startIdx + GALLERY_PAGE_SIZE);
+
+    grid.innerHTML = slice.map((item, localIdx) => {
+        const gIdx = startIdx + localIdx;
+        const cardBorder = item.isAnomaly ? 'border-rose-300 bg-rose-50/40' : 'border-slate-200/90 bg-slate-50/70 hover:border-blue-300';
+        const mediaBox = item.renderKind === 'QR'
+            ? `<div id="galQr_${gIdx}" class="mx-auto"></div>`
+            : `<svg id="galSvg_${gIdx}" class="max-w-full h-auto"></svg>`;
+
+        return `
+            <div class="p-3.5 border rounded-xl text-center space-y-2 flex flex-col justify-between transition ${cardBorder}">
+                <div>
+                    <span class="text-[9px] font-bold uppercase px-2 py-0.5 rounded block w-fit mx-auto mb-1.5 ${item.badgeCls}">${escapeScannerHtml(item.badge)}</span>
+                    <h5 class="text-xs font-extrabold text-gray-900 truncate" title="${escapeScannerHtml(item.title)}">${escapeScannerHtml(item.title)}</h5>
+                    <p class="text-[10px] text-gray-500 truncate" title="${escapeScannerHtml(item.sub)}">${escapeScannerHtml(item.sub)}</p>
+                </div>
+                <div class="bg-white p-2 rounded-lg border border-gray-200 flex flex-col items-center justify-center min-h-[96px]">
+                    ${mediaBox}
+                    ${item.renderKind === 'QR' ? `<span class="text-[9px] font-mono text-slate-400 mt-1 truncate max-w-[180px]">${escapeScannerHtml(item.code)}</span>` : ''}
+                </div>
+                <div class="flex items-center gap-1.5">
+                    <button type="button" onclick="scanFromDynamicGalleryIdx(${gIdx})" class="flex-1 py-1.5 px-2 text-[11px] font-bold ${item.isAnomaly ? 'bg-rose-600 hover:bg-rose-700 text-white' : 'bg-white hover:bg-[#0170b9] text-[#0170b9] hover:text-white border border-blue-200'} rounded-lg transition cursor-pointer">
+                        ${item.isAnomaly ? 'Uji Deteksi Gagal &rarr;' : 'Uji Dekode Ini &rarr;'}
+                    </button>
+                    <button type="button" onclick="downloadGalleryCardPng(${gIdx})" class="px-2 py-1.5 rounded-lg bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 text-[11px] cursor-pointer" title="Unduh Gambar PNG untuk Uji Upload File">
+                        <i class="fa-solid fa-download"></i>
+                    </button>
+                </div>
+            </div>
+        `;
+    }).join('');
+
+    // Render live JsBarcode & QRCode onto each visible card
+    slice.forEach((item, localIdx) => {
+        const gIdx = startIdx + localIdx;
+        if (item.renderKind === 'QR') {
+            const qEl = document.getElementById(`galQr_${gIdx}`);
+            if (qEl && typeof QRCode !== 'undefined') {
+                try {
+                    new QRCode(qEl, {
+                        text: item.code,
+                        width: 78,
+                        height: 78,
+                        colorDark: item.isAnomaly ? '#be123c' : '#0170b9',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+                } catch (e) {}
+            }
+        } else {
+            const sEl = document.getElementById(`galSvg_${gIdx}`);
+            if (sEl && typeof JsBarcode !== 'undefined') {
+                try {
+                    JsBarcode(`#galSvg_${gIdx}`, item.code, {
+                        format: 'CODE128',
+                        width: item.code.length > 14 ? 1.25 : 1.55,
+                        height: 46,
+                        displayValue: true,
+                        fontSize: 10,
+                        font: 'monospace',
+                        lineColor: item.isAnomaly ? '#9f1239' : '#0f172a'
+                    });
+                } catch (e) {}
+            }
+        }
+    });
+}
+
+async function refreshScannerCatalogFromLiveStream() {
+    const btn = document.getElementById('btnRefreshGalleryDb');
+    if (btn) btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[11px]"></i><span>Sync...</span>';
+    try {
+        const res = await fetch('api/stream_twin.php?poll=1&force=1');
+        const st = await res.json();
+        if (st && st.physical) {
+            const liveSlots = [].concat(st.physical.active_slots || [], st.physical.in_transit_containers || [], st.physical.on_rail_containers || []);
+            if (liveSlots.length > 0) {
+                knownContainersDb = liveSlots.map(s => ({
+                    container_number: s.container_number,
+                    size_type: s.size_type,
+                    cargo_type: s.type,
+                    seal_number: s.seal_number,
+                    owner_company: s.owner,
+                    block: s.block,
+                    bay: s.bay,
+                    row: s.row,
+                    tier: s.tier,
+                    customs_status: s.customs,
+                    gross_weight_kg: s.weight,
+                    status: s.status
+                }));
+            }
+            if (Array.isArray(st.physical.cfs_pallets)) {
+                knownPalletsDb = st.physical.cfs_pallets;
+            }
+            if (Array.isArray(st.physical.trucks)) {
+                knownTrucksDb = st.physical.trucks;
+            }
+            buildDynamicGalleryItems();
+            filterDynamicBarcodeGallery(false);
+            const totEl = document.getElementById('statDbIdentities');
+            if (totEl) totEl.textContent = `${knownContainersDb.length + knownPalletsDb.length + knownTrucksDb.length} Kode Aktif`;
+            if (window.cidpToast) cidpToast('Galeri Barcode Diperbarui', 'Data kontainer, palet CFS, & truk terbaru berhasil ditarik dari database.', 'success');
+        }
+    } catch (e) {
+        if (window.cidpToast) cidpToast('Gagal Sync DB', e.message, 'warning');
+    } finally {
+        if (btn) btn.innerHTML = '<i class="fa-solid fa-rotate text-[11px]"></i><span>Sync DB Terbaru</span>';
     }
 }
 
@@ -1072,66 +1799,31 @@ function exportScanLogCSV() {
     document.body.removeChild(link);
 }
 
-// Inisialisasi Target Barcode & QR Code di Galeri Saat Halaman Dimuat
+// Inisialisasi Galeri Barcode & QR Dinamis dari Database Saat Halaman Dimuat
 document.addEventListener('DOMContentLoaded', () => {
-    // 1. Inisialisasi Dropdown Kamera
     setTimeout(initCameraDevices, 300);
 
-    // 2. Render Barcode 1 (SSCC-18)
-    if (typeof JsBarcode !== 'undefined') {
-        try {
-            JsBarcode("#barcodeTarget1", "(00)389912345000000004", {
-                format: "CODE128",
-                width: 1.4,
-                height: 48,
-                displayValue: true,
-                fontSize: 10,
-                font: "monospace"
-            });
-            JsBarcode("#barcodeTarget2", "TCLU1234568", {
-                format: "CODE128",
-                width: 1.6,
-                height: 48,
-                displayValue: true,
-                fontSize: 11,
-                font: "monospace"
-            });
-        } catch (e) {
-            console.warn('JsBarcode rendering error:', e);
-        }
+    buildDynamicGalleryItems();
+    filterDynamicBarcodeGallery(true);
+    renderCustomGeneratorPreview();
+
+    const customInput = document.getElementById('customGenInput');
+    if (customInput) {
+        customInput.addEventListener('input', renderCustomGeneratorPreview);
+        customInput.addEventListener('keydown', (ev) => {
+            if (ev.key === 'Enter') {
+                ev.preventDefault();
+                generateAndScanCustomCode();
+            }
+        });
     }
 
-    // 3. Render QR Code 3 & 4
-    if (typeof QRCode !== 'undefined') {
-        try {
-            new QRCode(document.getElementById("qrTarget3"), {
-                text: "CEISA4-JT701-884210",
-                width: 76,
-                height: 76,
-                colorDark : "#0170b9",
-                colorLight : "#ffffff",
-                correctLevel : QRCode.CorrectLevel.M
-            });
-            new QRCode(document.getElementById("qrTarget4"), {
-                text: "TRK-B9821-EXP",
-                width: 76,
-                height: 76,
-                colorDark : "#0170b9",
-                colorLight : "#ffffff",
-                correctLevel : QRCode.CorrectLevel.M
-            });
-        } catch (e) {
-            console.warn('QRCode rendering error:', e);
-        }
-    }
-
-    // 4. Auto-decode jika ada parameter query (misal navigasi dari CFS / Pallet Inventory)
     const urlParams = new URLSearchParams(window.location.search);
-    const queryCode = urlParams.get('query');
+    const queryCode = urlParams.get('query') || urlParams.get('code');
     if (queryCode) {
         setTimeout(() => {
             handleDecodedCode(queryCode, 'AUTO_QUERY');
-        }, 500);
+        }, 400);
     }
 });
 </script>

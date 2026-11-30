@@ -60,6 +60,20 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     z-index: 10;
     box-shadow: 0 2px 6px rgba(15, 23, 42, 0.35);
 }
+@keyframes twinSlotFlash {
+    0%, 100% { box-shadow: 0 0 0 0 rgba(16, 185, 129, 0.65); }
+    50% { box-shadow: 0 0 0 4px rgba(6, 182, 212, 0.45); }
+}
+.twin-slot-live-flash {
+    animation: twinSlotFlash 1.2s ease-in-out infinite;
+}
+.twin-blueprint-grid-bg {
+    background-color: #f8fafc;
+    background-image:
+        linear-gradient(to right, rgba(148, 163, 184, 0.14) 1px, transparent 1px),
+        linear-gradient(to bottom, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
+    background-size: 16px 16px;
+}
 </style>
 
 <div class="space-y-4 font-sans text-slate-800 animate-fadeIn">
@@ -381,10 +395,10 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     <!-- =================================================================== -->
     <!-- 2. MAIN SPLIT-VIEW CONSOLE: 3D TERMINAL (KIRI) & TOS PLAN (KANAN)   -->
     <!-- =================================================================== -->
-    <div class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
+    <div id="twinMainSplitGrid" class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         
         <!-- KOLOM KIRI (XL:COL-7): KANVAS 3D WEBGL THREE.JS -->
-        <div class="xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]">
+        <div id="twinLeft3DCol" class="xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]">
             
             <!-- Canvas Toolbar: Camera Presets, Color Mode, Coordinates, Lighting -->
             <div class="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 flex-wrap gap-2 text-xs">
@@ -453,34 +467,104 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <div id="inspBody" class="space-y-1 text-[10.5px] text-slate-300"></div>
                 </div>
 
-                <!-- Bottom-Left Hint Strip -->
-                <div class="absolute bottom-2.5 right-2.5 pointer-events-none bg-white/85 backdrop-blur-sm border border-slate-300 rounded-lg px-2.5 py-1 text-[10px] font-mono text-slate-700 z-10 hidden sm:flex items-center gap-2 shadow-xs">
+                <!-- Bottom-Right Hint Strip -->
+                <div class="absolute bottom-2.5 right-2.5 pointer-events-none bg-white/90 backdrop-blur-sm border border-slate-300 rounded-lg px-2.5 py-1 text-[10px] font-mono text-slate-700 z-10 hidden sm:flex items-center gap-2 shadow-xs">
                     <span><i class="fa-solid fa-computer-mouse text-[#0170b9] mr-1"></i>Drag: Putar</span>
                     <span>&bull;</span>
                     <span>Scroll: Zoom</span>
                     <span>&bull;</span>
-                    <span>Klik Objek: Detail</span>
+                    <span class="font-bold text-[#0170b9]">Klik Zona 3D (Yard/Gudang/Gate/Rel): Buka Desain Slot</span>
                 </div>
             </div>
 
-            <!-- Canvas Bottom Legend -->
-            <div class="mt-2.5 pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between text-[11px] text-slate-500 gap-2">
-                <div class="flex items-center gap-2.5 flex-wrap">
-                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span> Unload In</span>
-                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span> Load Out</span>
-                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span> Stored / Transit</span>
-                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span> Hold / Alarm</span>
-                    <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-cyan-500 inline-block"></span> 15 MHE &amp; CFS Live</span>
+            <!-- Interactive Quick Zone Blueprint Trigger Bar (Klik langsung buka desain Kosong/Terisi) -->
+            <div class="mt-2.5 pt-2 border-t border-slate-100 space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
+                        <i class="fa-solid fa-compass-drafting text-[#0170b9]"></i>
+                        <span>Inspeksi Desain Slot Live (Kosong vs Terisi):</span>
+                    </span>
+                    <div class="flex items-center gap-1 flex-wrap text-[10px] font-bold">
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'A')" class="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer">Yard A</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'B')" class="px-2 py-0.5 rounded-md bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 transition cursor-pointer">Yard B</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'C')" class="px-2 py-0.5 rounded-md bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 transition cursor-pointer">Yard C</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'D')" class="px-2 py-0.5 rounded-md bg-violet-50 hover:bg-violet-100 text-violet-800 border border-violet-200 transition cursor-pointer">Yard D</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'REEFER')" class="px-2 py-0.5 rounded-md bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 transition cursor-pointer"><i class="fa-solid fa-snowflake mr-0.5"></i>Reefer</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'E')" class="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 transition cursor-pointer">Blok E/DG</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'EMPTY')" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition cursor-pointer">Empty</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('CFS', 'CFS')" class="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition cursor-pointer"><i class="fa-solid fa-warehouse mr-0.5"></i>Gudang CFS</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('GATE', 'GATE')" class="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"><i class="fa-solid fa-torii-gate mr-0.5"></i>Gate 10 Lajur</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('RAIL', 'RAIL')" class="px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 transition cursor-pointer"><i class="fa-solid fa-train mr-0.5"></i>Rel KA</button>
+                    </div>
                 </div>
-                <div class="text-[10.5px] font-mono text-slate-400">
-                    <span class="text-[#0170b9] font-bold">Three.js WebGL</span> + SSE SSoT
+                <div class="flex flex-wrap items-center justify-between text-[10.5px] text-slate-500 gap-2 pt-1 border-t border-slate-100/80">
+                    <div class="flex items-center gap-2.5 flex-wrap">
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span> Unload In</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span> Load Out</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span> Stored</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span> Hold</span>
+                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs border border-emerald-500 bg-emerald-50 inline-block"></span> Slot Kosong (3D Ghost)</span>
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-400">
+                        <span class="text-[#0170b9] font-bold">Multi-Device Sync</span> + Live Blueprint
+                    </div>
                 </div>
             </div>
 
         </div>
 
-        <!-- KOLOM KANAN (XL:COL-5): EQUIPMENT WORK QUEUES & BAY PLAN MATRIX ALA TOS -->
-        <div class="xl:col-span-5 flex flex-col gap-4">
+        <!-- KOLOM KANAN (XL:COL-5 ATAU XL:COL-12 SAAT WIDE): BLUEPRINT ZONA INTERAKTIF / TOS OVERVIEW -->
+        <div id="twinRightPlanCol" class="xl:col-span-5 flex flex-col gap-4">
+
+            <!-- PANEL DESAIN ARSITEKTUR ZONA REAL-TIME (MUNCUL SAAT KLIK YARD / GUDANG / GATE / REL KA) -->
+            <div id="twinZoneBlueprintCard" class="hidden bg-white rounded-2xl p-3.5 sm:p-4 shadow-sm border-2 border-[#0170b9]/35 flex-1 flex flex-col justify-between gap-3 relative overflow-hidden">
+                <!-- Header Blueprint & Navigasi Cepat Antar Zona -->
+                <div class="space-y-2 border-b border-slate-200 pb-2.5">
+                    <div class="flex items-start justify-between gap-2">
+                        <div class="flex items-center gap-2.5 min-w-0">
+                            <span id="zbHeaderIcon" class="w-8 h-8 rounded-xl bg-[#0170b9] text-white flex items-center justify-center text-sm shrink-0 shadow-2xs">
+                                <i class="fa-solid fa-compass-drafting"></i>
+                            </span>
+                            <div class="min-w-0">
+                                <div class="flex items-center gap-1.5 flex-wrap">
+                                    <span class="px-1.5 py-0.2 rounded text-[9px] font-mono font-extrabold uppercase bg-blue-50 text-[#0170b9] border border-blue-200">DESAIN SLOT LIVE</span>
+                                    <span id="zbLiveSyncPill" class="inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
+                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>REAL-TIME DB
+                                    </span>
+                                </div>
+                                <h3 id="zbHeaderTitle" class="text-sm font-black text-slate-900 truncate mt-0.5">Desain Arsitektur Blok Yard</h3>
+                                <p id="zbHeaderSubtitle" class="text-[10.5px] text-slate-500 truncate">Pemetaan Slot Kosong vs Terisi secara real-time</p>
+                            </div>
+                        </div>
+                        <div class="flex items-center gap-1 shrink-0">
+                            <button type="button" onclick="toggleZoneBlueprintWide()" id="btnZbWide" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold transition cursor-pointer flex items-center gap-1" title="Perlebar / Kembalikan Ukuran Panel Desain">
+                                <i class="fa-solid fa-expand text-[10px]"></i><span class="hidden sm:inline">Perlebar</span>
+                            </button>
+                            <button type="button" onclick="closeTwinZoneBlueprint()" class="px-2 py-1 rounded-lg bg-slate-900 hover:bg-slate-700 text-white text-[10px] font-bold transition cursor-pointer flex items-center gap-1" title="Kembali ke Work Queues &amp; Bay Plan">
+                                <i class="fa-solid fa-arrow-left text-[10px]"></i><span>Ringkasan</span>
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Switcher Tab Zona Cepat di Dalam Blueprint -->
+                    <div id="zbZoneTabs" class="flex items-center gap-1 overflow-x-auto tos-scroll pb-0.5 text-[10px] font-bold"></div>
+
+                    <!-- KPI Ringkasan Kapasitas: Total vs Terisi vs Kosong -->
+                    <div id="zbKpiStrip" class="grid grid-cols-4 gap-1.5 text-center font-mono"></div>
+                </div>
+
+                <!-- Kanvas Utama Desain Arsitektur (Yard Grid / Gudang Rak & Rampa / Gate 10 Lajur / Rel Gerbong) -->
+                <div id="zbBlueprintViewport" class="twin-blueprint-grid-bg rounded-xl border border-slate-200/90 p-2.5 sm:p-3 flex-1 overflow-y-auto max-h-[455px] tos-scroll space-y-3 text-xs">
+                </div>
+
+                <!-- Bar Detail Slot / Rak / Lajur Terpilih di Bawah Blueprint -->
+                <div id="zbSelectedDetailBar" class="rounded-xl bg-slate-900 text-white p-2.5 font-mono text-[10.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
+                    <div class="text-slate-300"><i class="fa-solid fa-hand-pointer text-cyan-400 mr-1.5"></i>Klik kotak <strong class="text-emerald-400">KOSONG</strong> atau <strong class="text-amber-300">TERISI</strong> di atas untuk rincian posisi &amp; muatan.</div>
+                </div>
+            </div>
+
+            <!-- STACK DEFAULT RINGKASAN KANAN: WORK QUEUES + BAY PLAN -->
+            <div id="tosDefaultRightStack" class="flex flex-col gap-4 flex-1">
 
             <!-- PANEL KANAN ATAS: EQUIPMENT WORK QUEUES (ANTREAN LOADING / UNLOADING) -->
             <div class="bg-white rounded-2xl p-3.5 sm:p-4 shadow-xs border border-slate-200/90 flex flex-col">
@@ -539,9 +623,11 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-rose-600 inline-block"></span> Hold / Alarm</span>
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-white border border-slate-300 inline-block"></span> Empty Slot</span>
                     </div>
-                    <span class="text-[9.5px] text-slate-400 italic">Hover kotak = detail &bull; Klik = zoom 3D</span>
+                    <span class="text-[9.5px] text-slate-400 italic">Klik judul blok / kotak = Desain Slot &amp; 3D</span>
                 </div>
             </div>
+
+            </div><!-- /#tosDefaultRightStack -->
 
         </div>
 
@@ -873,6 +959,8 @@ let showTwin3DLabels = true;
 let twinColorMode = 'flow'; // 'flow' (TOS Unload/Load/Stored/Hold) | 'cargo'
 let twinBayPlanFilter = 'all';
 let twinYardSlotsGroup = null;
+let twinEmptySlotsGroup = null;
+let twinPulseRingsGroup = null;
 let twinCfsPalletsGroup = null;
 let twinCfsDockBoxesGroup = null;
 let twinTransitTrucksGroup = null;
@@ -880,38 +968,161 @@ let twinGateTrucksGroup = null;
 let twinRailWagonsGroup = null;
 let twinEnvMeshes = { ground: null, grid: null, pads: [] };
 let containerCorrugationTex = null;
+let containerDoorTex = null;
+const yardPadTexCache = {};
+const containerMatCache = {};
 const gateBarrierPivots = {};
 const gateOcrLaserMeshes = {};
 const gateLaneLedMaterials = {};
 let lastActiveEquipId = 'RS-02';
+let lastKnownDbSignature = <?= json_encode($twin_initial['system']['db_signature'] ?? '') ?>;
+let hybridDeltaTimer = null;
+let prevLiveSnapshotMap = null;
+const recentChangedKeys = new Map(); // key -> timestamp ms
 
-// Cached procedural corrugated steel texture for ultra-realistic ISO containers
+// Cached procedural corrugated steel texture for realistic ISO containers
 function getContainerCorrugationTexture() {
     if (containerCorrugationTex || typeof document === 'undefined') return containerCorrugationTex;
     const canvas = document.createElement('canvas');
-    canvas.width = 256;
-    canvas.height = 128;
+    canvas.width = 512;
+    canvas.height = 256;
     const ctx = canvas.getContext('2d');
-    ctx.fillStyle = '#e5e7eb';
-    ctx.fillRect(0, 0, 256, 128);
-    // Vertical ISO corrugation ribs
-    for (let x = 0; x < 256; x += 8) {
-        ctx.fillStyle = 'rgba(15, 23, 42, 0.16)';
-        ctx.fillRect(x, 6, 3, 116);
-        ctx.fillStyle = 'rgba(255, 255, 255, 0.22)';
-        ctx.fillRect(x + 3, 6, 2, 116);
+    ctx.fillStyle = '#e2e8f0';
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Subtle steel plate weathering gradient
+    const grad = ctx.createLinearGradient(0, 0, 0, 256);
+    grad.addColorStop(0, 'rgba(255,255,255,0.18)');
+    grad.addColorStop(0.5, 'rgba(255,255,255,0.0)');
+    grad.addColorStop(1, 'rgba(15,23,42,0.16)');
+    ctx.fillStyle = grad;
+    ctx.fillRect(0, 0, 512, 256);
+
+    // Vertical ISO corrugation ribs with shadow & highlight bevel
+    for (let x = 10; x < 502; x += 12) {
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.22)';
+        ctx.fillRect(x, 12, 4, 232);
+        ctx.fillStyle = 'rgba(255, 255, 255, 0.28)';
+        ctx.fillRect(x + 4, 12, 3, 232);
     }
-    // Top and bottom corner rail bars
-    ctx.fillStyle = 'rgba(15, 23, 42, 0.28)';
-    ctx.fillRect(0, 0, 256, 6);
-    ctx.fillRect(0, 122, 256, 6);
-    ctx.fillRect(0, 0, 6, 128);
-    ctx.fillRect(250, 0, 6, 128);
+
+    // Heavy top/bottom side rails & corner posts
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.34)';
+    ctx.fillRect(0, 0, 512, 12);
+    ctx.fillRect(0, 244, 512, 12);
+    ctx.fillRect(0, 0, 12, 256);
+    ctx.fillRect(500, 0, 12, 256);
+
+    // ISO corner casting pockets & white logistics data stencil patch
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.72)';
+    ctx.fillRect(392, 32, 78, 22);
+    ctx.fillStyle = 'rgba(250, 204, 21, 0.85)';
+    ctx.fillRect(476, 32, 14, 28);
 
     containerCorrugationTex = new THREE.CanvasTexture(canvas);
     containerCorrugationTex.wrapS = THREE.RepeatWrapping;
     containerCorrugationTex.wrapT = THREE.ClampToEdgeWrapping;
     return containerCorrugationTex;
+}
+
+// Cached procedural ISO container double-door texture with steel locking bars
+function getContainerDoorTexture() {
+    if (containerDoorTex || typeof document === 'undefined') return containerDoorTex;
+    const canvas = document.createElement('canvas');
+    canvas.width = 256;
+    canvas.height = 256;
+    const ctx = canvas.getContext('2d');
+    ctx.fillStyle = '#cbd5e1';
+    ctx.fillRect(0, 0, 256, 256);
+
+    // Black EPDM door gasket split
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.65)';
+    ctx.lineWidth = 6;
+    ctx.strokeRect(10, 10, 236, 236);
+    ctx.beginPath();
+    ctx.moveTo(128, 10);
+    ctx.lineTo(128, 246);
+    ctx.stroke();
+
+    // 4 Vertical galvanized steel locking rods + cam handles
+    [52, 98, 158, 204].forEach(rx => {
+        ctx.fillStyle = 'rgba(226, 232, 240, 0.92)';
+        ctx.fillRect(rx - 4, 14, 8, 228);
+        ctx.fillStyle = 'rgba(15, 23, 42, 0.45)';
+        ctx.fillRect(rx + 4, 14, 3, 228);
+        ctx.fillStyle = '#facc15';
+        ctx.fillRect(rx - 9, 136, 18, 8);
+    });
+
+    // CSC Safety Approval Plate
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.75)';
+    ctx.fillRect(28, 172, 62, 38);
+    ctx.fillStyle = '#f8fafc';
+    ctx.fillRect(156, 52, 68, 24);
+
+    containerDoorTex = new THREE.CanvasTexture(canvas);
+    return containerDoorTex;
+}
+
+// Procedural Concrete Yard Pad Texture with Painted Slot Grid & Block Stencil
+function getYardPadConcreteTexture(blockId, blockLabel, hexColor) {
+    const key = `${blockId}_${hexColor}`;
+    if (yardPadTexCache[key]) return yardPadTexCache[key];
+    const c = document.createElement('canvas');
+    c.width = 512;
+    c.height = 512;
+    const ctx = c.getContext('2d');
+
+    // Industrial brushed concrete base
+    ctx.fillStyle = '#64748b';
+    ctx.fillRect(0, 0, 512, 512);
+
+    // Concrete slab expansion joints
+    ctx.strokeStyle = 'rgba(15, 23, 42, 0.24)';
+    ctx.lineWidth = 2;
+    for (let i = 64; i < 512; i += 64) {
+        ctx.beginPath(); ctx.moveTo(i, 0); ctx.lineTo(i, 512); ctx.stroke();
+        ctx.beginPath(); ctx.moveTo(0, i); ctx.lineTo(512, i); ctx.stroke();
+    }
+
+    // Yellow safety perimeter line
+    ctx.strokeStyle = 'rgba(250, 204, 21, 0.78)';
+    ctx.lineWidth = 8;
+    ctx.strokeRect(14, 14, 484, 484);
+
+    // Painted 3 Bays x 4 Rows container ground slot boxes
+    ctx.strokeStyle = 'rgba(248, 250, 252, 0.55)';
+    ctx.lineWidth = 3;
+    for (let col = 0; col < 3; col++) {
+        for (let row = 0; row < 4; row++) {
+            const sx = 34 + col * 154;
+            const sy = 56 + row * 98;
+            ctx.strokeRect(sx, sy, 136, 74);
+            // Corner L-markers in safety yellow
+            ctx.fillStyle = '#facc15';
+            ctx.fillRect(sx - 2, sy - 2, 14, 5);
+            ctx.fillRect(sx - 2, sy - 2, 5, 14);
+            ctx.fillRect(sx + 124, sy + 71, 14, 5);
+            ctx.fillRect(sx + 133, sy + 62, 5, 14);
+
+            ctx.fillStyle = 'rgba(226, 232, 240, 0.55)';
+            ctx.font = 'bold 15px monospace';
+            ctx.textAlign = 'center';
+            ctx.fillText(`B0${col + 1}-R0${row + 1}`, sx + 68, sy + 43);
+        }
+    }
+
+    // Stenciled Block Header Banner on Apron Edge
+    ctx.fillStyle = 'rgba(15, 23, 42, 0.78)';
+    ctx.fillRect(22, 452, 468, 42);
+    ctx.fillStyle = '#f8fafc';
+    ctx.font = 'bold 24px monospace';
+    ctx.textAlign = 'center';
+    ctx.fillText(`${blockLabel} • KLIK DESAIN SLOT`, 256, 480);
+
+    const tex = new THREE.CanvasTexture(c);
+    yardPadTexCache[key] = tex;
+    return tex;
 }
 
 // 3D Dynamic Equipment Objects (15 MHE + 1 Truck)
@@ -926,10 +1137,12 @@ const twin3DUnits = {
 // 3D HTML Floating Labels Map
 const twin3DLabels = {};
 
-// Raycaster for 3D Object Inspection
+// Raycaster for 3D Object & Zone Blueprint Inspection
 let twinRaycaster, twinMouse;
 let twinInteractableMeshes = [];
 let twinDynamicSlotMeshes = [];
+let twinZoneHitMeshes = [];
+let twinPointerDownPos = { x: 0, y: 0 };
 
 // =========================================================================
 // 1. INISIALISASI ENGINE THREE.JS WEBGL (REALISTIC DAYLIGHT TOS DEFAULT)
@@ -943,8 +1156,8 @@ function initTwinWebGL() {
     const height = container.clientHeight || 540;
 
     twinScene = new THREE.Scene();
-    twinScene.background = new THREE.Color(0xcfdbe6);
-    twinScene.fog = new THREE.FogExp2(0xcfdbe6, 0.0011);
+    twinScene.background = new THREE.Color(0xcbd9e6);
+    twinScene.fog = new THREE.FogExp2(0xcbd9e6, 0.00095);
 
     twinCamera = new THREE.PerspectiveCamera(42, width / height, 1, 1500);
     twinCamera.position.set(0, 195, 278);
@@ -954,6 +1167,10 @@ function initTwinWebGL() {
     twinRenderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
     twinRenderer.shadowMap.enabled = true;
     twinRenderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    if (THREE.ACESFilmicToneMapping !== undefined) {
+        twinRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+        twinRenderer.toneMappingExposure = 1.05;
+    }
 
     twinControls = new THREE.OrbitControls(twinCamera, twinRenderer.domElement);
     twinControls.enableDamping = true;
@@ -963,13 +1180,13 @@ function initTwinWebGL() {
     twinControls.maxDistance = 520;
     twinControls.target.set(0, 0, -24);
 
-    // Bright Daylight Lighting (Crisp Architectural Shadows)
-    twinHemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, 0.92);
-    twinHemiLight.position.set(0, 120, 0);
+    // Realistic Daylight Lighting (Warm Sun Key + Sky Hemisphere + Subtle Rim Fill)
+    twinHemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, 0.94);
+    twinHemiLight.position.set(0, 140, 0);
     twinScene.add(twinHemiLight);
 
-    twinDirLight = new THREE.DirectionalLight(0xfffdf5, 1.28);
-    twinDirLight.position.set(110, 185, 85);
+    twinDirLight = new THREE.DirectionalLight(0xfffbeb, 1.32);
+    twinDirLight.position.set(115, 190, 92);
     twinDirLight.castShadow = true;
     twinDirLight.shadow.mapSize.width = 2048;
     twinDirLight.shadow.mapSize.height = 2048;
@@ -980,16 +1197,24 @@ function initTwinWebGL() {
     twinDirLight.shadow.camera.right = d;
     twinDirLight.shadow.camera.top = d;
     twinDirLight.shadow.camera.bottom = -d;
+    twinDirLight.shadow.bias = -0.0004;
     twinScene.add(twinDirLight);
+
+    const rimLight = new THREE.DirectionalLight(0xbae6fd, 0.35);
+    rimLight.position.set(-130, 95, -110);
+    twinScene.add(rimLight);
 
     // Build Complete 35 Ha Terminal in 3D
     buildTwin3DTerminalEnvironment();
     buildTwin3DDynamicEquipment();
     createTwin3DFloatingLabels();
 
-    // Setup Raycaster for clicking 3D objects
+    // Setup Raycaster for clicking 3D objects & zones (distinguishes orbit drag vs click)
     twinRaycaster = new THREE.Raycaster();
     twinMouse = new THREE.Vector2();
+    canvas.addEventListener('pointerdown', function(ev) {
+        twinPointerDownPos = { x: ev.clientX, y: ev.clientY };
+    });
     canvas.addEventListener('click', onTwinCanvasClick);
     canvas.addEventListener('mousemove', onTwinCanvasHover);
     window.addEventListener('resize', onTwinWindowResize);
@@ -1199,13 +1424,17 @@ function buildTwin3DTerminalEnvironment() {
     );
     plazaDeck.position.set(0, 0.065, -2);
     plazaDeck.receiveShadow = true;
+    plazaDeck.userData = { zoneType: 'GATE', zoneId: 'GATE', zoneLabel: 'Plaza Gerbang 10 Lajur (6 IN • 4 OUT)' };
+    twinZoneHitMeshes.push(plazaDeck);
     gateGroup.add(plazaDeck);
 
     // Kanopi Baja Utama Plaza Gate (114m x 19m, bentang 10 Lajur)
-    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35, metalness: 0.35 });
+    const canopyMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.32, metalness: 0.42 });
     const canopy = new THREE.Mesh(new THREE.BoxGeometry(114, 1.3, 19), canopyMat);
     canopy.position.set(0, 8.8, 0);
     canopy.castShadow = true;
+    canopy.userData = { zoneType: 'GATE', zoneId: 'GATE', zoneLabel: 'Plaza Gerbang 10 Lajur (6 IN • 4 OUT)' };
+    twinZoneHitMeshes.push(canopy);
     gateGroup.add(canopy);
 
     // Fascia Strip Oranye PT MTI di Sisi Selatan & Utara Kanopi
@@ -1270,6 +1499,8 @@ function buildTwin3DTerminalEnvironment() {
         );
         paveMesh.rotation.x = -Math.PI / 2;
         paveMesh.position.set(lx, 0.15, isInbound ? -14.0 : 14.0);
+        paveMesh.userData = { zoneType: 'GATE', zoneId: lane.code, zoneLabel: `Lajur Gerbang ${lane.code}` };
+        twinZoneHitMeshes.push(paveMesh);
         gateGroup.add(paveMesh);
 
         // 2. Pulau Gardu Tol / Kiosk RFID di sisi kiri lajur
@@ -1345,35 +1576,51 @@ function buildTwin3DTerminalEnvironment() {
 
     blockDefs.forEach(b => {
         const pos = svgTo3D(b.svgX, b.svgY);
+        const padTex = getYardPadConcreteTexture(b.id, b.label, b.color);
         const pad = new THREE.Mesh(
-            new THREE.BoxGeometry(50, 0.22, 50),
-            new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 })
+            new THREE.BoxGeometry(50, 0.24, 50),
+            new THREE.MeshStandardMaterial({
+                color: 0xffffff,
+                map: padTex,
+                roughness: 0.86,
+                metalness: 0.05
+            })
         );
-        pad.position.set(pos.x, 0.11, pos.z);
+        pad.position.set(pos.x, 0.12, pos.z);
         pad.receiveShadow = true;
+        pad.userData = { zoneType: 'YARD_BLOCK', zoneId: b.id, zoneLabel: b.label };
         twinScene.add(pad);
         twinEnvMeshes.pads.push(pad);
+        twinZoneHitMeshes.push(pad);
 
         // Garis Outline Warna Blok & Painted Slot Bays
-        const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(50.2, 0.26, 50.2));
+        const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(50.3, 0.28, 50.3));
         const line = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: b.color }));
-        line.position.set(pos.x, 0.16, pos.z);
+        line.position.set(pos.x, 0.17, pos.z);
         twinScene.add(line);
 
-        // Jika Reefer Hub, tambahkan rak Gantry Listrik 380V
+        // Jika Reefer Hub, tambahkan rak Gantry Listrik 380V & Catwalk Inspeksi
         if (b.id === 'REEFER') {
-            const rackMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, metalness: 0.5 });
+            const rackMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, metalness: 0.55, roughness: 0.35 });
             for (let rz = -16; rz <= 16; rz += 16) {
-                const rack = new THREE.Mesh(new THREE.BoxGeometry(44, 3.2, 0.6), rackMat);
+                const rack = new THREE.Mesh(new THREE.BoxGeometry(44, 3.2, 0.65), rackMat);
                 rack.position.set(pos.x, 1.6, pos.z + rz - 4.5);
+                rack.userData = { zoneType: 'YARD_BLOCK', zoneId: 'REEFER', zoneLabel: b.label };
+                twinZoneHitMeshes.push(rack);
                 twinScene.add(rack);
             }
         }
     });
 
-    // Grup Dinamis untuk Boks Kontainer di Yard
+    // Grup Dinamis untuk Outline Slot Kosong (Ghost Pads), Boks Kontainer Yard, & Pulse Rings Real-Time
+    twinEmptySlotsGroup = new THREE.Group();
+    twinScene.add(twinEmptySlotsGroup);
+
     twinYardSlotsGroup = new THREE.Group();
     twinScene.add(twinYardSlotsGroup);
+
+    twinPulseRingsGroup = new THREE.Group();
+    twinScene.add(twinPulseRingsGroup);
 
     // E. ZONA 3: GEDUNG KANTOR UTAMA, GUDANG CFS CUTAWAY 3D, & WORKSHOP KALMAR
     // 1. Gedung Kantor Utama & CEISA 4.0 (Utara Barat Plaza Gate: SVG 355, -58)
@@ -1406,14 +1653,25 @@ function buildTwin3DTerminalEnvironment() {
     const cfsGroup = new THREE.Group();
     cfsGroup.position.set(cfsPos.x, 0, cfsPos.z);
 
-    // Lantai Epoxy Hijau Tua Gudang CFS (30m x 64m)
+    // Lantai Epoxy Hijau Tua Gudang CFS (30m x 64m) + Marka Jalur Forklift Kuning
     const cfsFloor = new THREE.Mesh(
         new THREE.BoxGeometry(30, 0.28, 64),
-        new THREE.MeshStandardMaterial({ color: 0x062c24, roughness: 0.65, metalness: 0.15 })
+        new THREE.MeshStandardMaterial({ color: 0x06382e, roughness: 0.52, metalness: 0.18 })
     );
     cfsFloor.position.y = 0.14;
     cfsFloor.receiveShadow = true;
+    cfsFloor.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang Konsolidasi CFS (Rak Palet & Rampa D1-D5)' };
+    twinZoneHitMeshes.push(cfsFloor);
     cfsGroup.add(cfsFloor);
+
+    // Marka Kuning Jalur Keselamatan Forklift di Lantai Gudang CFS
+    const cfsStripeMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.7 });
+    [3.8, 10.6].forEach(fx => {
+        const fLine = new THREE.Mesh(new THREE.PlaneGeometry(0.28, 58), cfsStripeMat);
+        fLine.rotation.x = -Math.PI / 2;
+        fLine.position.set(fx, 0.30, 0);
+        cfsGroup.add(fLine);
+    });
 
     const cfsFloorEdge = new THREE.LineSegments(
         new THREE.EdgesGeometry(new THREE.BoxGeometry(30.2, 0.32, 64.2)),
@@ -1435,12 +1693,14 @@ function buildTwin3DTerminalEnvironment() {
         cfsGroup.add(roofBeam);
     }
 
-    // Atap Skylight & Dinding Kaca Cutaway (Transparan 18% agar seluruh Rak & Forklift terlihat)
+    // Atap Skylight & Dinding Kaca Cutaway (Transparan 18% agar seluruh Rak & Forklift terlihat + bisa diklik)
     const cfsCutawayWall = new THREE.Mesh(
         new THREE.BoxGeometry(29.6, 8.8, 63.6),
-        new THREE.MeshStandardMaterial({ color: 0x0f172a, transparent: true, opacity: 0.18, roughness: 0.2, depthWrite: false })
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, transparent: true, opacity: 0.16, roughness: 0.18, depthWrite: false })
     );
     cfsCutawayWall.position.y = 4.6;
+    cfsCutawayWall.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang Konsolidasi CFS (Rak Palet & Rampa D1-D5)' };
+    twinZoneHitMeshes.push(cfsCutawayWall);
     cfsGroup.add(cfsCutawayWall);
 
     const cfsWireShell = new THREE.LineSegments(
@@ -1524,19 +1784,30 @@ function buildTwin3DTerminalEnvironment() {
     const railGroup = new THREE.Group();
     railGroup.position.set(railPos.x, 0, railPos.z);
 
-    // Ballast Batu Kricak Rel
+    // Ballast Batu Kricak Rel + Bantalan Beton Kereta Api
     const ballast = new THREE.Mesh(
         new THREE.BoxGeometry(272, 0.35, 14),
         new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 })
     );
     ballast.position.y = 0.18;
+    ballast.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: 'Intermodal Rail Siding Pasoso (Gerbong KA)' };
+    twinZoneHitMeshes.push(ballast);
     railGroup.add(ballast);
 
+    const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
+    for (let sx = -130; sx <= 130; sx += 3.2) {
+        [-2.2, 2.2].forEach(sz => {
+            const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 2.8), sleeperMat);
+            sleeper.position.set(sx, 0.36, sz);
+            railGroup.add(sleeper);
+        });
+    }
+
     // Batang Rel Baja Ganda
-    const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.8, roughness: 0.2 });
+    const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.82, roughness: 0.2 });
     [-3.2, -1.2, 1.2, 3.2].forEach(rz => {
         const railBar = new THREE.Mesh(new THREE.BoxGeometry(268, 0.22, 0.18), railSteelMat);
-        railBar.position.set(0, 0.42, rz);
+        railBar.position.set(0, 0.44, rz);
         railGroup.add(railBar);
     });
 
@@ -1545,10 +1816,12 @@ function buildTwin3DTerminalEnvironment() {
     locoGroup.position.set(-95, 0.5, -2.2);
     const locoBody = new THREE.Mesh(
         new THREE.BoxGeometry(16, 3.8, 3.1),
-        new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.35 })
+        new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.32, metalness: 0.25 })
     );
     locoBody.position.y = 2.1;
     locoBody.castShadow = true;
+    locoBody.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: 'Lokomotif CC 206 • Rail Siding Pasoso' };
+    twinZoneHitMeshes.push(locoBody);
     const locoStripe = new THREE.Mesh(
         new THREE.BoxGeometry(16.1, 0.7, 3.15),
         new THREE.MeshStandardMaterial({ color: 0xffffff })
@@ -1589,32 +1862,59 @@ function buildTwin3DTerminalEnvironment() {
     twinScene.add(twinRailWagonsGroup);
 }
 
-// Helper Pembuat Boks Kontainer 3D Bertekstur Corrugated Steel Realistis
+// Helper Pembuat Boks Kontainer 3D Bertekstur Corrugated Steel + Pintu ISO Locking Rods Realistis
 function createTwin3DContainerBox(length, height, width, colorHex, isCleared = false, isReefer = false, isHold = false) {
     const group = new THREE.Group();
-    const tex = getContainerCorrugationTexture();
-    const mat = new THREE.MeshStandardMaterial({
-        color: colorHex,
-        map: tex || null,
-        roughness: 0.42,
-        metalness: 0.25
-    });
-    const mainBox = new THREE.Mesh(new THREE.BoxGeometry(length, height, width), mat);
+    const corrTex = getContainerCorrugationTexture();
+    const doorTex = getContainerDoorTexture();
+
+    const matKey = `side_${colorHex}`;
+    if (!containerMatCache[matKey]) {
+        containerMatCache[matKey] = new THREE.MeshStandardMaterial({
+            color: colorHex,
+            map: corrTex || null,
+            roughness: 0.40,
+            metalness: 0.28
+        });
+    }
+    const doorKey = `door_${colorHex}`;
+    if (!containerMatCache[doorKey]) {
+        containerMatCache[doorKey] = new THREE.MeshStandardMaterial({
+            color: colorHex,
+            map: doorTex || null,
+            roughness: 0.36,
+            metalness: 0.34
+        });
+    }
+
+    const sideMat = containerMatCache[matKey];
+    const endMat = containerMatCache[doorKey];
+    const isLongX = (length >= width);
+    const materials = isLongX
+        ? [endMat, sideMat, sideMat, sideMat, sideMat, sideMat]
+        : [sideMat, sideMat, sideMat, sideMat, endMat, sideMat];
+
+    const mainBox = new THREE.Mesh(new THREE.BoxGeometry(length, height, width), materials);
     mainBox.castShadow = true;
     mainBox.receiveShadow = true;
     group.add(mainBox);
 
+    const edgeColor = isHold ? 0xfef08a : (isCleared ? 0x10b981 : 0x0f172a);
+    const edgeKey = `edge_${edgeColor}`;
+    if (!containerMatCache[edgeKey]) {
+        containerMatCache[edgeKey] = new THREE.LineBasicMaterial({ color: edgeColor });
+    }
     const edges = new THREE.EdgesGeometry(new THREE.BoxGeometry(length + 0.04, height + 0.04, width + 0.04));
-    const edgeColor = isHold ? 0xfef08a : (isCleared ? 0x059669 : 0x1e293b);
-    const wire = new THREE.LineSegments(edges, new THREE.LineBasicMaterial({ color: edgeColor }));
+    const wire = new THREE.LineSegments(edges, containerMatCache[edgeKey]);
     group.add(wire);
 
     if (isReefer) {
         const cooler = new THREE.Mesh(
-            new THREE.BoxGeometry(0.42, height * 0.82, width * 0.85),
-            new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.3 })
+            new THREE.BoxGeometry(isLongX ? 0.46 : width * 0.85, height * 0.84, isLongX ? width * 0.85 : 0.46),
+            new THREE.MeshStandardMaterial({ color: 0xf8fafc, roughness: 0.28, metalness: 0.25 })
         );
-        cooler.position.set(length / 2 + 0.16, 0, 0);
+        if (isLongX) cooler.position.set(-length / 2 - 0.18, 0, 0);
+        else cooler.position.set(0, 0, -width / 2 - 0.18);
         group.add(cooler);
     }
 
@@ -2158,11 +2458,100 @@ function toggleTwinColorMode() {
     }
 }
 
+// Helper Pembuat Truk Kontainer Kompak Realistis (Kabin + Kaca + Lampu + Roda + Sasis)
+function createCompactRealisticTruck3D(cabColorHex = 0x0284c7) {
+    const g = new THREE.Group();
+    const chassis = new THREE.Mesh(
+        new THREE.BoxGeometry(13.6, 0.46, 2.45),
+        new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.65 })
+    );
+    chassis.position.set(-0.4, 1.02, 0);
+    chassis.castShadow = true;
+
+    const cab = new THREE.Mesh(
+        new THREE.BoxGeometry(3.15, 2.75, 2.42),
+        new THREE.MeshStandardMaterial({ color: cabColorHex, roughness: 0.32, metalness: 0.22 })
+    );
+    cab.position.set(5.75, 2.12, 0);
+    cab.castShadow = true;
+
+    const windshield = new THREE.Mesh(
+        new THREE.BoxGeometry(0.18, 1.05, 2.18),
+        new THREE.MeshStandardMaterial({ color: 0xbae6fd, roughness: 0.12, metalness: 0.82 })
+    );
+    windshield.position.set(7.28, 2.55, 0);
+
+    const grille = new THREE.Mesh(
+        new THREE.BoxGeometry(0.16, 0.95, 1.85),
+        new THREE.MeshStandardMaterial({ color: 0x0f172a, metalness: 0.5 })
+    );
+    grille.position.set(7.30, 1.48, 0);
+
+    const hlMat = new THREE.MeshBasicMaterial({ color: 0xfef9c3 });
+    [-0.92, 0.92].forEach(hz => {
+        const hl = new THREE.Mesh(new THREE.BoxGeometry(0.14, 0.24, 0.36), hlMat);
+        hl.position.set(7.33, 1.26, hz);
+        g.add(hl);
+    });
+
+    const wheelGeo = new THREE.CylinderGeometry(0.50, 0.50, 0.40, 12);
+    wheelGeo.rotateX(Math.PI / 2);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.88 });
+    [-5.2, -3.3, 2.2, 5.9].forEach(wx => {
+        [-1.22, 1.22].forEach(wz => {
+            const w = new THREE.Mesh(wheelGeo, wheelMat);
+            w.position.set(wx, 0.50, wz);
+            g.add(w);
+        });
+    });
+
+    g.add(chassis, cab, windshield, grille);
+    return g;
+}
+
+// Efek Gelombang Cincin Cahaya 3D (Pulse Beacon) di Titik Pergerakan Barang Real-Time
+function spawn3DPulseRing(worldX, worldZ, colorHex = 0x06b6d4) {
+    if (!twinPulseRingsGroup || typeof THREE === 'undefined') return;
+    const ringGeo = new THREE.RingGeometry(1.4, 2.5, 28);
+    const ringMat = new THREE.MeshBasicMaterial({
+        color: colorHex,
+        side: THREE.DoubleSide,
+        transparent: true,
+        opacity: 0.92
+    });
+    const ring = new THREE.Mesh(ringGeo, ringMat);
+    ring.rotation.x = -Math.PI / 2;
+    ring.position.set(worldX, 0.36, worldZ);
+    twinPulseRingsGroup.add(ring);
+
+    if (typeof TWEEN !== 'undefined') {
+        new TWEEN.Tween(ring.scale)
+            .to({ x: 5.2, y: 5.2, z: 1 }, 1350)
+            .easing(TWEEN.Easing.Cubic.Out)
+            .start();
+        new TWEEN.Tween(ringMat)
+            .to({ opacity: 0.0 }, 1350)
+            .onComplete(() => {
+                if (ring.parent) ring.parent.remove(ring);
+                ringGeo.dispose();
+                ringMat.dispose();
+            })
+            .start();
+    } else {
+        setTimeout(() => { if (ring.parent) ring.parent.remove(ring); }, 1200);
+    }
+}
+
 function render3DBlockSlots(slots) {
     if (!twinYardSlotsGroup) return;
 
     while (twinYardSlotsGroup.children.length > 0) {
         twinYardSlotsGroup.remove(twinYardSlotsGroup.children[0]);
+    }
+    if (twinEmptySlotsGroup) {
+        while (twinEmptySlotsGroup.children.length > 0) {
+            twinEmptySlotsGroup.remove(twinEmptySlotsGroup.children[0]);
+        }
     }
     twinDynamicSlotMeshes = [];
 
@@ -2177,6 +2566,9 @@ function render3DBlockSlots(slots) {
         'EMPTY': { x: 1005, y: 250 }
     };
 
+    // Track occupied ground-level (colIdx, rowIdx) cells per block so empty cells show 3D ghost slot pads
+    const occupiedGroundFootprints = new Set();
+
     slots.forEach((slot) => {
         const blkKey = slot.block ? slot.block.toUpperCase() : 'A';
         if (blkKey === 'CFS') return; // Ditangani oleh renderCfsWarehouseState di dock Rampa D1-D5
@@ -2190,6 +2582,9 @@ function render3DBlockSlots(slots) {
 
         const colIdx = (bay - 1) % 3;
         const rowIdx = ((row - 1) % 4);
+        const padBlk = (blkKey === 'DG') ? 'E' : blkKey;
+        occupiedGroundFootprints.add(`${padBlk}_${colIdx}_${rowIdx}`);
+
         const offsetX = (colIdx - 1) * 14.5;
         const offsetZ = (rowIdx - 1.5) * 9.5;
         const posY = 1.48 + (tier - 1) * 2.68;
@@ -2201,13 +2596,71 @@ function render3DBlockSlots(slots) {
 
         const box3D = createTwin3DContainerBox(12.2, 2.55, 2.5, colorHex, isCleared, isReefer, isHold);
         box3D.position.set(center3D.x + offsetX, posY, center3D.z + offsetZ);
+
+        // Animate newly arrived/relocated container smoothly
+        const changeKey = `CNT:${slot.container_number}`;
+        if (recentChangedKeys.has(changeKey) && (Date.now() - recentChangedKeys.get(changeKey)) < 2500 && typeof TWEEN !== 'undefined') {
+            box3D.scale.set(0.85, 0.85, 0.85);
+            new TWEEN.Tween(box3D.scale).to({ x: 1, y: 1, z: 1 }, 520).easing(TWEEN.Easing.Back.Out).start();
+        }
+
         box3D.children.forEach(ch => {
-            ch.userData = { slotData: slot };
+            ch.userData = { slotData: slot, zoneType: 'YARD_BLOCK', zoneId: blkKey };
             twinDynamicSlotMeshes.push(ch);
         });
 
         twinYardSlotsGroup.add(box3D);
     });
+
+    // Render 3D Empty Ground-Slot Ghost Outlines ("KOSONG") on unoccupied cells across all 7 Yard Pads
+    if (twinEmptySlotsGroup) {
+        const padCenters = {
+            'A': { x: 270, y: 250 }, 'B': { x: 490, y: 250 },
+            'C': { x: 270, y: 470 }, 'D': { x: 490, y: 470 },
+            'REEFER': { x: 770, y: 250 }, 'E': { x: 770, y: 470 }, 'EMPTY': { x: 1005, y: 250 }
+        };
+        if (!containerMatCache.emptyGhostFill) {
+            containerMatCache.emptyGhostFill = new THREE.MeshBasicMaterial({
+                color: 0x10b981,
+                transparent: true,
+                opacity: 0.13,
+                depthWrite: false
+            });
+            containerMatCache.emptyGhostWire = new THREE.LineBasicMaterial({
+                color: 0x34d399,
+                transparent: true,
+                opacity: 0.45
+            });
+            containerMatCache.emptyGhostGeo = new THREE.PlaneGeometry(11.8, 2.45);
+            containerMatCache.emptyGhostEdgeGeo = new THREE.EdgesGeometry(new THREE.BoxGeometry(11.8, 0.18, 2.45));
+        }
+
+        Object.entries(padCenters).forEach(([blkId, svgPt]) => {
+            const c3d = svgTo3D(svgPt.x, svgPt.y);
+            for (let col = 0; col < 3; col++) {
+                for (let row = 0; row < 4; row++) {
+                    if (occupiedGroundFootprints.has(`${blkId}_${col}_${row}`)) continue;
+                    const ox = (col - 1) * 14.5;
+                    const oz = (row - 1.5) * 9.5;
+
+                    const ghostPlane = new THREE.Mesh(containerMatCache.emptyGhostGeo, containerMatCache.emptyGhostFill);
+                    ghostPlane.rotation.x = -Math.PI / 2;
+                    ghostPlane.position.set(c3d.x + ox, 0.27, c3d.z + oz);
+                    ghostPlane.userData = {
+                        zoneType: 'YARD_BLOCK',
+                        zoneId: blkId,
+                        emptySlotAddr: `Blok ${blkId} • Bay 0${col + 1} • Row 0${row + 1} • Tier 1 (KOSONG)`
+                    };
+                    twinDynamicSlotMeshes.push(ghostPlane);
+                    twinEmptySlotsGroup.add(ghostPlane);
+
+                    const ghostEdge = new THREE.LineSegments(containerMatCache.emptyGhostEdgeGeo, containerMatCache.emptyGhostWire);
+                    ghostEdge.position.set(c3d.x + ox, 0.34, c3d.z + oz);
+                    twinEmptySlotsGroup.add(ghostEdge);
+                }
+            }
+        });
+    }
 }
 
 function render3DTransitAndRail(physical) {
@@ -2218,7 +2671,6 @@ function render3DTransitAndRail(physical) {
         }
         const transit = (physical.in_transit_containers || []).slice(0, 3);
         transit.forEach((tr, idx) => {
-            // Sebar armada in-transit melewati koridor jarak panjang Gate -> Loop Road Utara Yard
             const waypoints = [
                 { x: 735, y: 66,  rot: -Math.PI / 2 },
                 { x: 690, y: 120, rot: Math.PI },
@@ -2226,44 +2678,50 @@ function render3DTransitAndRail(physical) {
             ];
             const wp = waypoints[idx % waypoints.length];
             const p = svgTo3D(wp.x, wp.y);
-            const g = new THREE.Group();
+            const g = createCompactRealisticTruck3D(0xea580c);
             g.position.set(p.x, 0, p.z);
             g.rotation.y = wp.rot;
 
-            const cab = new THREE.Mesh(new THREE.BoxGeometry(3.0, 2.6, 2.3), new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.35 }));
-            cab.position.set(5.6, 2.0, 0);
-            cab.castShadow = true;
-            const trailer = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.45, 2.4), new THREE.MeshStandardMaterial({ color: 0x334155 }));
-            trailer.position.set(-0.5, 1.0, 0);
             const box = createTwin3DContainerBox(12.0, 2.5, 2.4, getFlowColorHex('unload_in', tr.type, tr.block), false, tr.type === 'reefer', false);
             box.position.set(-0.8, 2.55, 0);
             box.children.forEach(ch => {
-                ch.userData = { slotData: tr };
+                ch.userData = { slotData: tr, zoneType: 'GATE', zoneId: 'GATE' };
                 twinDynamicSlotMeshes.push(ch);
             });
-            g.add(cab, trailer, box);
+            g.add(box);
             twinTransitTrucksGroup.add(g);
         });
     }
 
-    // 2. Render gerbong datar tambahan di Jalur Rel 2 untuk kontainer on_rail nyata
+    // 2. Render gerbong datar tambahan di Jalur Rel 2 untuk kontainer on_rail nyata (+ gerbong kosong siap muat)
     if (twinRailWagonsGroup) {
         while (twinRailWagonsGroup.children.length > 0) {
             twinRailWagonsGroup.remove(twinRailWagonsGroup.children[0]);
         }
-        const onRail = (physical.on_rail_containers || []).slice(0, 5);
-        onRail.forEach((rc, idx) => {
-            const wx = (idx - 1.5) * 15.5;
-            const flatcar = new THREE.Mesh(new THREE.BoxGeometry(14, 0.55, 2.85), new THREE.MeshStandardMaterial({ color: 0x475569 }));
+        const onRail = (physical.on_rail_containers || []).slice(0, 6);
+        const totalTrack2Wagons = Math.max(5, onRail.length);
+        for (let idx = 0; idx < totalTrack2Wagons; idx++) {
+            const wx = (idx - 2.0) * 15.5;
+            const rc = onRail[idx] || null;
+            const flatcar = new THREE.Mesh(
+                new THREE.BoxGeometry(14, 0.55, 2.85),
+                new THREE.MeshStandardMaterial({ color: rc ? 0x475569 : 0x334155, roughness: 0.7 })
+            );
             flatcar.position.set(wx, 0.85, 0);
-            const box = createTwin3DContainerBox(12.0, 2.55, 2.45, getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL'), rc.customs === 'SPPB_CLEARED', rc.type === 'reefer', rc.role_flow === 'hold');
-            box.position.set(wx, 2.42, 0);
-            box.children.forEach(ch => {
-                ch.userData = { slotData: rc };
-                twinDynamicSlotMeshes.push(ch);
-            });
-            twinRailWagonsGroup.add(flatcar, box);
-        });
+            flatcar.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: `Gerbong Datar #0${idx + 1} (${rc ? 'TERISI' : 'KOSONG'})` };
+            twinDynamicSlotMeshes.push(flatcar);
+            twinRailWagonsGroup.add(flatcar);
+
+            if (rc) {
+                const box = createTwin3DContainerBox(12.0, 2.55, 2.45, getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL'), rc.customs === 'SPPB_CLEARED', rc.type === 'reefer', rc.role_flow === 'hold');
+                box.position.set(wx, 2.42, 0);
+                box.children.forEach(ch => {
+                    ch.userData = { slotData: rc, zoneType: 'RAIL', zoneId: 'RAIL' };
+                    twinDynamicSlotMeshes.push(ch);
+                });
+                twinRailWagonsGroup.add(box);
+            }
+        }
     }
 }
 
@@ -2359,36 +2817,55 @@ function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
 }
 
 // =========================================================================
-// 6. KONEKSI STREAM REAL-TIME (SSE & FALLBACK POLLING)
+// 6. KONEKSI STREAM REAL-TIME MULTI-DEVICE (SSE + HYBRID DELTA SIGNATURE)
 // =========================================================================
 function initTwinStream() {
+    startHybridDeltaWatcher();
+
     if (window.EventSource) {
         try {
             if (sseConnection) sseConnection.close();
             sseConnection = new EventSource('api/stream_twin.php');
 
             sseConnection.addEventListener('initial_state', function(e) {
-                updateConnectionStatus(true, 'SSE Stream Live');
+                updateConnectionStatus(true, 'SSE + Multi-Device Live');
                 const data = JSON.parse(e.data);
                 applyTwinStateUpdate(data, true);
             });
 
             sseConnection.addEventListener('state_update', function(e) {
-                updateConnectionStatus(true, 'SSE Stream Live');
+                updateConnectionStatus(true, 'SSE + Multi-Device Live');
                 const data = JSON.parse(e.data);
+                if (data && data.system && data.system.db_signature && data.system.db_signature === lastKnownDbSignature) {
+                    return;
+                }
                 applyTwinStateUpdate(data, false);
             });
 
-            sseConnection.addEventListener('heartbeat', function() {
-                updateConnectionStatus(true, 'SSE Stream Live');
+            sseConnection.addEventListener('heartbeat', function(e) {
+                updateConnectionStatus(true, 'SSE + Multi-Device Live');
+                try {
+                    const hb = JSON.parse(e.data || '{}');
+                    if (hb.db_signature && hb.db_signature !== lastKnownDbSignature) {
+                        fetch('api/stream_twin.php?poll=1&force=1')
+                            .then(r => r.json())
+                            .then(st => applyTwinStateUpdate(st, false))
+                            .catch(() => {});
+                    }
+                } catch (err) {}
+            });
+
+            sseConnection.addEventListener('reconnect_advisory', function() {
+                sseConnection.close();
+                clearTimeout(reconnectTimer);
+                reconnectTimer = setTimeout(initTwinStream, 400);
             });
 
             sseConnection.onerror = function() {
-                updateConnectionStatus(false, 'Reconnecting SSE...');
+                updateConnectionStatus(true, 'Live Delta Sync Active');
                 sseConnection.close();
                 clearTimeout(reconnectTimer);
-                reconnectTimer = setTimeout(initTwinStream, 2500);
-                startPollingFallback();
+                reconnectTimer = setTimeout(initTwinStream, 3500);
             };
         } catch (err) {
             startPollingFallback();
@@ -2398,19 +2875,183 @@ function initTwinStream() {
     }
 }
 
+let isDeltaPollInFlight = false;
+function startHybridDeltaWatcher() {
+    if (hybridDeltaTimer) return;
+    hybridDeltaTimer = setInterval(function() {
+        if (isDeltaPollInFlight || document.hidden) return;
+        isDeltaPollInFlight = true;
+        const t0 = performance.now();
+        fetch('api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(lastKnownDbSignature || ''))
+            .then(res => res.json())
+            .then(data => {
+                const rtt = Math.max(4, Math.round(performance.now() - t0));
+                const latEl = document.getElementById('latencyDisplay');
+                if (latEl) latEl.textContent = `${rtt}ms`;
+                if (data && !data.unchanged && data.physical) {
+                    updateConnectionStatus(true, 'Multi-Device Sync Live');
+                    applyTwinStateUpdate(data, false);
+                }
+            })
+            .catch(() => {})
+            .finally(() => { isDeltaPollInFlight = false; });
+    }, 1500);
+}
+
 function startPollingFallback() {
     if (pollFallbackTimer) return;
     pollFallbackTimer = setInterval(function() {
-        fetch('api/stream_twin.php?poll=1')
+        fetch('api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(lastKnownDbSignature || ''))
             .then(res => res.json())
             .then(data => {
                 updateConnectionStatus(true, 'Live Sync Active');
-                applyTwinStateUpdate(data, false);
+                if (data && !data.unchanged && data.physical) {
+                    applyTwinStateUpdate(data, false);
+                }
             })
             .catch(() => {
                 updateConnectionStatus(false, 'Disconnected');
             });
     }, 1500);
+}
+
+// Deteksi perubahan data lintas perangkat (Kontainer, Palet CFS, Lajur Gate, Gerbong KA) & gerakkan 3D otomatis
+function buildLiveSnapshotMap(state) {
+    const map = { containers: {}, pallets: {}, lanes: {}, trains: {} };
+    if (!state || !state.physical) return map;
+    const p = state.physical;
+    const allCtrs = [].concat(p.active_slots || [], p.in_transit_containers || [], p.on_rail_containers || []);
+    allCtrs.forEach(c => {
+        if (!c || !c.container_number) return;
+        map.containers[c.container_number] = {
+            sig: `${c.status}|${c.block || ''}|${c.bay || ''}|${c.row || ''}|${c.tier || ''}|${c.customs || ''}|${c.billing || ''}`,
+            data: c
+        };
+    });
+    (p.cfs_pallets || []).forEach(pl => {
+        const k = pl.pallet_sscc || pl.sscc_barcode || pl.id;
+        if (!k) return;
+        map.pallets[k] = {
+            sig: `${pl.status}|${pl.rack_location || ''}`,
+            data: pl
+        };
+    });
+    const lanes = (p.gate && p.gate.lanes) ? p.gate.lanes : {};
+    Object.keys(lanes).forEach(code => {
+        const ln = lanes[code] || {};
+        map.lanes[code] = `${ln.barrier || ''}|${ln.truck_plate || ''}|${ln.container_number || ''}`;
+    });
+    (p.trains || []).forEach(tr => {
+        if (tr.train_code) map.trains[tr.train_code] = `${tr.status}|${tr.loaded_wagons}`;
+    });
+    return map;
+}
+
+function detectAndAnimateLiveDiffs(state, isInitial) {
+    const nextSnap = buildLiveSnapshotMap(state);
+    const now = Date.now();
+    // Prune expired highlight keys (> 12s)
+    recentChangedKeys.forEach((ts, k) => { if (now - ts > 12000) recentChangedKeys.delete(k); });
+
+    if (isInitial || !prevLiveSnapshotMap) {
+        prevLiveSnapshotMap = nextSnap;
+        return [];
+    }
+
+    const diffSummaries = [];
+    const blockSvgMap = {
+        'A': { x: 270, y: 250, eq: 'rs01' },
+        'B': { x: 490, y: 250, eq: 'rs02' },
+        'C': { x: 270, y: 470, eq: 'rs04' },
+        'D': { x: 490, y: 470, eq: 'rtg05' },
+        'REEFER': { x: 770, y: 250, eq: 'rs03' },
+        'E': { x: 770, y: 470, eq: 'fl02' },
+        'DG': { x: 790, y: 475, eq: 'rs03' },
+        'EMPTY': { x: 1005, y: 250, eq: 'rs03' }
+    };
+
+    // 1. Check Container movements / arrivals / customs / rail loads
+    Object.keys(nextSnap.containers).forEach(cn => {
+        const cur = nextSnap.containers[cn];
+        const prev = prevLiveSnapshotMap.containers[cn];
+        if (!prev || prev.sig !== cur.sig) {
+            const c = cur.data;
+            const blk = String(c.block || 'A').toUpperCase();
+            recentChangedKeys.set(`CNT:${cn}`, now);
+            recentChangedKeys.set(`SLOT:${blk}-${String(c.bay || '01').padStart(2, '0')}-${String(c.row || '01').padStart(2, '0')}-${parseInt(c.tier || '1', 10) || 1}`, now);
+            recentChangedKeys.set(`ZONE:${c.status === 'on_rail' ? 'RAIL' : (c.status === 'in_transit' ? 'GATE' : blk)}`, now);
+
+            if (c.status === 'on_rail') {
+                const r3d = svgTo3D(600, 625);
+                spawn3DPulseRing(r3d.x, r3d.z, 0x6366f1);
+                diffSummaries.push(`${cn} dimuat ke Gerbong Rel KA`);
+            } else if (c.status === 'in_transit') {
+                const g3d = svgTo3D(735, 30);
+                spawn3DPulseRing(g3d.x, g3d.z, 0xf97316);
+                diffSummaries.push(`${cn} masuk koridor Gate-In`);
+            } else {
+                const bm = blockSvgMap[blk] || blockSvgMap['A'];
+                const p3d = svgTo3D(bm.x, bm.y);
+                spawn3DPulseRing(p3d.x, p3d.z, 0x10b981);
+                // Nudge corresponding MHE slightly toward active bay so standby viewer sees crane reaction
+                if (bm.eq && sprites[bm.eq]) {
+                    const bayNum = Math.max(1, parseInt(c.bay || '1', 10) || 1);
+                    sprites[bm.eq].targetX = bm.x + (((bayNum - 1) % 3) - 1) * 28;
+                    sprites[bm.eq].targetY = bm.y - 36;
+                    sprites[bm.eq].isActiveJob = true;
+                }
+                diffSummaries.push(`${cn} ➔ Blok ${blk}-${c.bay}-${c.row}-T${c.tier}`);
+            }
+        }
+    });
+
+    // Check containers that exited (Gate-Out)
+    Object.keys(prevLiveSnapshotMap.containers).forEach(cn => {
+        if (!nextSnap.containers[cn]) {
+            const oldC = prevLiveSnapshotMap.containers[cn].data;
+            recentChangedKeys.set(`ZONE:GATE`, now);
+            if (oldC && oldC.block) recentChangedKeys.set(`ZONE:${String(oldC.block).toUpperCase()}`, now);
+            const out3d = svgTo3D(938, -40);
+            spawn3DPulseRing(out3d.x, out3d.z, 0x22c55e);
+            diffSummaries.push(`${cn} rilis keluar melalui Gate-Out`);
+        }
+    });
+
+    // 2. Check CFS Pallets (Putaway / Dispatch)
+    Object.keys(nextSnap.pallets).forEach(pk => {
+        const cur = nextSnap.pallets[pk];
+        const prev = prevLiveSnapshotMap.pallets[pk];
+        if (!prev || prev.sig !== cur.sig) {
+            const pl = cur.data;
+            recentChangedKeys.set(`PAL:${pk}`, now);
+            recentChangedKeys.set(`RACK:${String(pl.rack_location || '').toUpperCase()}`, now);
+            recentChangedKeys.set(`ZONE:CFS`, now);
+            const cfs3d = svgTo3D(103, 308);
+            spawn3DPulseRing(cfs3d.x, cfs3d.z, 0x10b981);
+            if (sprites.fl04) {
+                sprites.fl04.targetX = 94;
+                sprites.fl04.targetY = 290 + (Math.random() * 60);
+                sprites.fl04.isActiveJob = true;
+            }
+            diffSummaries.push(`Palet ${pl.pallet_code || pk.slice(-6)} ➔ ${pl.status === 'DISPATCHED' ? 'KELUAR GUDANG' : (pl.rack_location || 'Rak CFS')}`);
+        }
+    });
+
+    // 3. Check Gate Lanes
+    Object.keys(nextSnap.lanes).forEach(code => {
+        if (prevLiveSnapshotMap.lanes[code] !== nextSnap.lanes[code]) {
+            recentChangedKeys.set(`LANE:${code}`, now);
+            recentChangedKeys.set(`ZONE:GATE`, now);
+            const lm = TWIN_GATE_LANE_MAP[code];
+            if (lm) {
+                const l3d = svgTo3D(lm.svg_x, lm.svg_y);
+                spawn3DPulseRing(l3d.x, l3d.z, 0x38bdf8);
+            }
+        }
+    });
+
+    prevLiveSnapshotMap = nextSnap;
+    return diffSummaries;
 }
 
 function updateConnectionStatus(online, text) {
@@ -2433,6 +3074,11 @@ function updateConnectionStatus(online, text) {
 function applyTwinStateUpdate(state, isInitial = false) {
     if (!state || !state.physical) return;
     currentTwinState = state;
+    if (state.system && state.system.db_signature) {
+        lastKnownDbSignature = state.system.db_signature;
+    }
+
+    const liveDiffs = detectAndAnimateLiveDiffs(state, isInitial);
 
     const latestEv = (state.information && state.information.recent_events && state.information.recent_events[0])
         ? state.information.recent_events[0]
@@ -2443,6 +3089,11 @@ function applyTwinStateUpdate(state, isInitial = false) {
 
     if (isNewEventArrived && latestEv) {
         triggerEventVisualFeedback(latestEv);
+    } else if (!isInitial && liveDiffs.length > 0) {
+        triggerEventVisualFeedback({
+            event_type: 'LIVE_DB_SYNC',
+            notes: liveDiffs[0] + (liveDiffs.length > 1 ? ` (+${liveDiffs.length - 1} perubahan)` : '')
+        });
     }
 
     // --- ALIRAN 1: FISIK (3D WebGL & Multi-Lane Gate Plaza 6 IN + 4 OUT) ---
@@ -2614,6 +3265,9 @@ function applyTwinStateUpdate(state, isInitial = false) {
     );
     renderTosEquipmentQueues(state.physical.equipment_queues || {});
     renderTosBayPlan(state.physical);
+    if (typeof activeZoneBlueprintState !== 'undefined' && activeZoneBlueprintState.isOpen) {
+        renderActiveZoneBlueprint(!isInitial);
+    }
 
     // D. Update Kartu Telemetri Gudang CFS & Palet LCL di Panel Kanan
     if (state.physical.cfs_summary) {
@@ -2934,10 +3588,13 @@ function renderTwinGateLanePills(lanesMap) {
     container.innerHTML = html;
 }
 
-function focusTwinGateLane(laneCode) {
+function focusTwinGateLane(laneCode, skipBlueprint = false) {
     const meta = TWIN_GATE_LANE_MAP[laneCode];
     if (!meta) {
         setTwin3DCamera('gate');
+        if (!skipBlueprint && typeof openTwinZoneBlueprint === 'function') {
+            openTwinZoneBlueprint('GATE', 'GATE');
+        }
         return;
     }
     const target3D = svgTo3D(meta.svg_x, meta.svg_y);
@@ -2947,6 +3604,9 @@ function focusTwinGateLane(laneCode) {
         'gate',
         800
     );
+    if (!skipBlueprint && typeof openTwinZoneBlueprint === 'function') {
+        openTwinZoneBlueprint('GATE', laneCode, { skipCam: true });
+    }
 }
 
 function render3DGateQueueTrucks(extraTrucks, lanesMap) {
@@ -2960,7 +3620,7 @@ function render3DGateQueueTrucks(extraTrucks, lanesMap) {
         const defCode = `IN-0${(idx % 5) + 2}`;
         const laneMeta = TWIN_GATE_LANE_MAP[t.gate_lane] || TWIN_GATE_LANE_MAP[defCode] || TWIN_GATE_LANES[1];
         let svgX = laneMeta.svg_x;
-        let svgY = laneMeta.svg_y - 42;
+        let svgY = laneMeta.svg_y - 42 - (Math.floor(idx / 5) * 34);
         const rotY = -Math.PI / 2;
 
         if (t.status === 'at_gate') {
@@ -2971,22 +3631,17 @@ function render3DGateQueueTrucks(extraTrucks, lanesMap) {
         }
 
         const p = svgTo3D(svgX, svgY);
-        const g = new THREE.Group();
+        const cabPalette = [0x0284c7, 0x0f766e, 0xd97706, 0x4f46e5, 0xe11d48];
+        const g = createCompactRealisticTruck3D(cabPalette[idx % cabPalette.length]);
         g.position.set(p.x, 0, p.z);
         g.rotation.y = rotY;
 
-        const cab = new THREE.Mesh(new THREE.BoxGeometry(3.1, 2.7, 2.3), new THREE.MeshStandardMaterial({ color: 0x0284c7, roughness: 0.35 }));
-        cab.position.set(5.6, 2.0, 0);
-        cab.castShadow = true;
-        const chassis = new THREE.Mesh(new THREE.BoxGeometry(13.2, 0.45, 2.4), new THREE.MeshStandardMaterial({ color: 0x1e293b }));
-        chassis.position.set(-0.5, 1.0, 0);
         const hasBox = Boolean(t.container_number);
         if (hasBox) {
             const box = createTwin3DContainerBox(12.0, 2.5, 2.35, 0x2563eb, false, (t.target_block === 'REEFER'), false);
             box.position.set(-0.8, 2.55, 0);
             g.add(box);
         }
-        g.add(cab, chassis);
         twinGateTrucksGroup.add(g);
     });
 }
@@ -3000,21 +3655,21 @@ function toggleTwin3DNightMode() {
     if (isTwinNightMode) {
         twinScene.background.setHex(0x070e1a);
         if (twinScene.fog) twinScene.fog.color.setHex(0x070e1a);
-        twinDirLight.intensity = 0.55;
+        twinDirLight.intensity = 0.58;
         twinDirLight.color.setHex(0x93c5fd);
-        twinHemiLight.intensity = 0.42;
+        twinHemiLight.intensity = 0.44;
         if (twinEnvMeshes.ground) twinEnvMeshes.ground.material.color.setHex(0x0b1324);
-        twinEnvMeshes.pads.forEach(p => { if (p && p.material) p.material.color.setHex(0x0f172a); });
+        twinEnvMeshes.pads.forEach(p => { if (p && p.material) p.material.color.setHex(0x475569); });
         if (container) container.style.backgroundColor = '#070e1a';
         if (icon) icon.className = 'fa-solid fa-sun text-amber-500';
     } else {
-        twinScene.background.setHex(0xcfdbe6);
-        if (twinScene.fog) twinScene.fog.color.setHex(0xcfdbe6);
-        twinDirLight.intensity = 1.28;
-        twinDirLight.color.setHex(0xfffdf5);
-        twinHemiLight.intensity = 0.92;
+        twinScene.background.setHex(0xcbd9e6);
+        if (twinScene.fog) twinScene.fog.color.setHex(0xcbd9e6);
+        twinDirLight.intensity = 1.32;
+        twinDirLight.color.setHex(0xfffbeb);
+        twinHemiLight.intensity = 0.94;
         if (twinEnvMeshes.ground) twinEnvMeshes.ground.material.color.setHex(0xb8c4d0);
-        twinEnvMeshes.pads.forEach(p => { if (p && p.material) p.material.color.setHex(0x64748b); });
+        twinEnvMeshes.pads.forEach(p => { if (p && p.material) p.material.color.setHex(0xffffff); });
         if (container) container.style.backgroundColor = '#cbd5e1';
         if (icon) icon.className = 'fa-solid fa-moon text-sky-700';
     }
@@ -3105,33 +3760,106 @@ function close3DInspector() {
 
 function onTwinCanvasClick(e) {
     if (!twinRaycaster || !twinCamera || !twinRenderer) return;
+    // Ignore camera orbit drags (> 6px movement between pointerdown and click)
+    if (Math.hypot(e.clientX - (twinPointerDownPos.x || e.clientX), e.clientY - (twinPointerDownPos.y || e.clientY)) > 6) {
+        return;
+    }
+
     const rect = twinRenderer.domElement.getBoundingClientRect();
     twinMouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
     twinMouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
 
     twinRaycaster.setFromCamera(twinMouse, twinCamera);
-    const allTargets = twinInteractableMeshes.concat(twinDynamicSlotMeshes);
+    const allTargets = twinInteractableMeshes.concat(twinDynamicSlotMeshes, twinZoneHitMeshes);
     const intersects = twinRaycaster.intersectObjects(allTargets, true);
     if (intersects.length > 0) {
-        const obj = intersects[0].object;
-        if (obj.userData && (obj.userData.palletData || obj.userData.slotData || obj.userData.cfsContainerData)) {
-            inspectTwinSlotOrPallet(obj.userData);
+        const hit = intersects[0].object;
+        const ud = hit.userData || {};
+
+        // 1. Clicked a specific Container, CFS Pallet, or Dock Container -> inspect + open live Zone Blueprint!
+        if (ud.palletData) {
+            inspectTwinSlotOrPallet(ud);
+            openTwinZoneBlueprint('CFS', 'CFS', { pallet: ud.palletData });
             return;
         }
-        const pUnit = obj.userData ? obj.userData.parentUnit : null;
-        if (pUnit) {
-            const key = EQUIP_ID_TO_KEY[pUnit] || (pUnit === 'TRUCK' ? 'truck' : 'rs02');
+        if (ud.cfsContainerData) {
+            inspectTwinSlotOrPallet(ud);
+            openTwinZoneBlueprint('CFS', 'CFS', { dockContainer: ud.cfsContainerData });
+            return;
+        }
+        if (ud.slotData) {
+            inspectTwinSlotOrPallet(ud);
+            const s = ud.slotData;
+            if (s.status === 'on_rail' || ud.zoneType === 'RAIL') {
+                openTwinZoneBlueprint('RAIL', 'RAIL', { container: s });
+            } else if (s.status === 'in_transit' || ud.zoneType === 'GATE') {
+                openTwinZoneBlueprint('GATE', 'GATE', { container: s });
+            } else {
+                openTwinZoneBlueprint('YARD_BLOCK', String(s.block || 'A').toUpperCase(), {
+                    bay: s.bay,
+                    container: s
+                });
+            }
+            return;
+        }
+
+        // 2. Clicked an MHE unit (Reach Stacker, RTG, Forklift, Shuttle, Truck)
+        if (ud.parentUnit) {
+            const key = EQUIP_ID_TO_KEY[ud.parentUnit] || (ud.parentUnit === 'TRUCK' ? 'truck' : 'rs02');
             inspectTwinUnit(key);
+            return;
+        }
+
+        // 3. Clicked a 3D Empty Ghost Slot or Architectural Zone (Yard Pad, CFS Warehouse, Gate Plaza, Rail Siding)
+        if (ud.zoneType) {
+            openTwinZoneBlueprint(ud.zoneType, ud.zoneId || ud.zoneType, {
+                emptySlotAddr: ud.emptySlotAddr || null
+            });
         }
     }
 }
 
+let lastHoverRaycastTs = 0;
 function onTwinCanvasHover(e) {
-    const rect = e.currentTarget.getBoundingClientRect();
+    const canvas = e.currentTarget;
+    const rect = canvas.getBoundingClientRect();
     const relX = Math.round(((e.clientX - rect.left) / rect.width) * 1200);
     const relY = Math.round(((e.clientY - rect.top) / rect.height) * 760);
     const hoverEl = document.getElementById('canvasGpsHover');
-    if (hoverEl) hoverEl.textContent = `Koordinat: (X: ${relX}, Y: ${relY})`;
+
+    const now = performance.now();
+    if (twinRaycaster && twinCamera && (now - lastHoverRaycastTs) > 55) {
+        lastHoverRaycastTs = now;
+        twinMouse.x = ((e.clientX - rect.left) / rect.width) * 2 - 1;
+        twinMouse.y = -((e.clientY - rect.top) / rect.height) * 2 + 1;
+        twinRaycaster.setFromCamera(twinMouse, twinCamera);
+        const hits = twinRaycaster.intersectObjects(twinInteractableMeshes.concat(twinDynamicSlotMeshes, twinZoneHitMeshes), true);
+        if (hits.length > 0) {
+            const ud = hits[0].object.userData || {};
+            canvas.style.cursor = 'pointer';
+            if (hoverEl) {
+                if (ud.slotData) {
+                    hoverEl.textContent = `Kontainer ${ud.slotData.container_number} (Blok ${ud.slotData.block}-${ud.slotData.bay}-${ud.slotData.row}-T${ud.slotData.tier}) • Klik Desain`;
+                } else if (ud.palletData) {
+                    hoverEl.textContent = `Palet ${ud.palletData.pallet_code} (${ud.palletData.rack_location}) • Klik Desain Gudang`;
+                } else if (ud.emptySlotAddr) {
+                    hoverEl.textContent = `${ud.emptySlotAddr} • Klik Desain Slot`;
+                } else if (ud.zoneLabel) {
+                    hoverEl.textContent = `${ud.zoneLabel} • Klik Buka Desain`;
+                } else if (ud.parentUnit) {
+                    hoverEl.textContent = `Unit MHE: ${ud.parentUnit} • Klik Telemetri`;
+                } else {
+                    hoverEl.textContent = `Koordinat: (X: ${relX}, Y: ${relY})`;
+                }
+            }
+            return;
+        }
+        canvas.style.cursor = 'grab';
+    }
+
+    if (hoverEl && canvas.style.cursor !== 'pointer') {
+        hoverEl.textContent = `Koordinat: (X: ${relX}, Y: ${relY})`;
+    }
 }
 
 // =========================================================================
@@ -3663,10 +4391,10 @@ function renderTosBayPlan(physical) {
                     else if (cellItem.role_flow === 'hold') colorCls = 'bg-rose-600 border-rose-700 animate-pulse';
 
                     const payloadAttr = escapeHtmlTwin(JSON.stringify(cellItem));
-                    cellsHtml += `<button type="button" data-slot="${payloadAttr}" onmouseenter="showBayPlanCellTooltip(event, this)" onmouseleave="hideBayPlanCellTooltip()" onclick="focusFromBayPlan(this, '${def.cam}')" class="tos-bay-cell w-3.5 h-3.5 rounded-[2px] border cursor-pointer ${colorCls}"></button>`;
+                    cellsHtml += `<button type="button" data-slot="${payloadAttr}" onmouseenter="showBayPlanCellTooltip(event, this)" onmouseleave="hideBayPlanCellTooltip()" onclick="focusFromBayPlan(this, '${def.cam}', '${def.key}')" class="tos-bay-cell w-3.5 h-3.5 rounded-[2px] border cursor-pointer ${colorCls}"></button>`;
                 } else {
                     const emptyAddr = `${def.title} • Bay 0${c + 1} • Tier ${t + 1} (Kosong)`;
-                    cellsHtml += `<div onmouseenter="showEmptySlotTooltip(event, '${escapeHtmlTwin(emptyAddr)}')" onmouseleave="hideBayPlanCellTooltip()" class="w-3.5 h-3.5 rounded-[2px] border border-slate-300 bg-white"></div>`;
+                    cellsHtml += `<button type="button" onmouseenter="showEmptySlotTooltip(event, '${escapeHtmlTwin(emptyAddr)}')" onmouseleave="hideBayPlanCellTooltip()" onclick="openBlueprintFromBayCard('${def.key}', '${escapeHtmlTwin(emptyAddr)}')" class="tos-bay-cell w-3.5 h-3.5 rounded-[2px] border border-slate-300 bg-white hover:border-emerald-500 cursor-pointer"></button>`;
                 }
             }
             rowsHtml += `<div class="flex items-center justify-center gap-0.5">${cellsHtml}</div>`;
@@ -3677,9 +4405,12 @@ function renderTosBayPlan(physical) {
             : `<span class="text-orange-600">U:${uCnt}</span> <span class="text-slate-300">&bull;</span> <span class="text-emerald-600">L:${lCnt}</span>`;
 
         return `
-            <div class="p-2 rounded-xl bg-slate-50/80 border border-slate-200/90 hover:border-blue-300 transition flex flex-col justify-between">
+            <div class="p-2 rounded-xl bg-slate-50/80 border border-slate-200/90 hover:border-blue-400 transition flex flex-col justify-between">
                 <div class="flex items-center justify-between gap-1 mb-1.5">
-                    <button type="button" onclick="setTwin3DCamera('${def.cam}')" class="text-[10px] font-black text-slate-900 hover:text-[#0170b9] truncate cursor-pointer" title="Fokus Kamera ke ${def.title}">${def.title}</button>
+                    <button type="button" onclick="openBlueprintFromBayCard('${def.key}')" class="text-[10px] font-black text-slate-900 hover:text-[#0170b9] truncate cursor-pointer flex items-center gap-1" title="Buka Desain Slot ${def.title}">
+                        <span>${def.title}</span>
+                        <i class="fa-solid fa-up-right-from-square text-[8px] text-[#0170b9]"></i>
+                    </button>
                     <span class="text-[9.5px] font-mono font-bold whitespace-nowrap">${rightBadge}</span>
                 </div>
                 <div class="flex flex-col gap-0.5 py-1 border-b-2 border-slate-400/70 bg-white/70 rounded-t px-1">
@@ -3738,14 +4469,35 @@ function hideBayPlanCellTooltip() {
     if (tip) tip.classList.add('hidden');
 }
 
-function focusFromBayPlan(el, camPreset) {
-    if (activeRenderMode === '3d') {
-        setTwin3DCamera(camPreset || 'yard');
-    }
+function focusFromBayPlan(el, camPreset, bayCardKey = '') {
     try {
         const s = JSON.parse(el.dataset.slot);
         inspectTwinSlotOrPallet({ slotData: s });
-    } catch (err) {}
+        if (s.status === 'on_rail' || bayCardKey === 'RAIL') {
+            openTwinZoneBlueprint('RAIL', 'RAIL', { container: s });
+        } else if (s.status === 'in_transit') {
+            openTwinZoneBlueprint('GATE', 'GATE', { container: s });
+        } else if (String(s.block || '').toUpperCase() === 'CFS') {
+            openTwinZoneBlueprint('CFS', 'CFS', { container: s });
+        } else {
+            openTwinZoneBlueprint('YARD_BLOCK', String(s.block || 'A').toUpperCase(), { bay: s.bay, container: s });
+        }
+    } catch (err) {
+        if (activeRenderMode === '3d') setTwin3DCamera(camPreset || 'yard');
+    }
+}
+
+function openBlueprintFromBayCard(cardKey, emptyAddr = '') {
+    const k = String(cardKey || 'A').toUpperCase();
+    if (k === 'RAIL') {
+        openTwinZoneBlueprint('RAIL', 'RAIL');
+    } else if (k === 'CFSGATE') {
+        openTwinZoneBlueprint('CFS', 'CFS');
+    } else if (k === 'EDG') {
+        openTwinZoneBlueprint('YARD_BLOCK', 'E', { emptySlotAddr: emptyAddr });
+    } else {
+        openTwinZoneBlueprint('YARD_BLOCK', k, { emptySlotAddr: emptyAddr });
+    }
 }
 
 function focusFromQueueJob(blk, containerNo) {
@@ -3758,6 +4510,1001 @@ function focusFromQueueJob(blk, containerNo) {
     const match = slots.concat(transit, onRail).find(s => s.container_number === containerNo);
     if (match) {
         inspectTwinSlotOrPallet({ slotData: match });
+        if (match.status === 'on_rail') openTwinZoneBlueprint('RAIL', 'RAIL', { container: match });
+        else if (match.status === 'in_transit') openTwinZoneBlueprint('GATE', 'GATE', { container: match });
+        else openTwinZoneBlueprint('YARD_BLOCK', String(match.block || 'A').toUpperCase(), { bay: match.bay, container: match });
+    }
+}
+
+// =========================================================================
+// 14. INTERAKTIF DESAIN ARSITEKTUR ZONA LIVE (KOSONG VS TERISI REAL-TIME)
+//     Mendukung: Yard Blok (A..E, Reefer, DG, Empty), Gudang CFS, Gate 10 Lajur, & Rel KA
+// =========================================================================
+const activeZoneBlueprintState = {
+    isOpen: false,
+    isWide: false,
+    zoneType: 'YARD_BLOCK',
+    zoneId: 'A',
+    selectedBay: '01',
+    selectedCfsBlock: 'ALL',
+    selectedGateLane: '',
+    detailHtml: ''
+};
+var zbCellPayloadStore = {};
+var zbCellSeq = 0;
+window.zbCellPayloadStore = zbCellPayloadStore;
+
+function registerZbCellPayload(payload) {
+    zbCellSeq++;
+    const key = `zbc_${zbCellSeq}`;
+    zbCellPayloadStore[key] = payload;
+    window.zbCellPayloadStore = zbCellPayloadStore;
+    return key;
+}
+
+function zoomTwinCameraToZone(zoneType, zoneId) {
+    if (activeRenderMode !== '3d') return;
+    if (zoneType === 'CFS') {
+        setTwin3DCamera('cfs');
+        return;
+    }
+    if (zoneType === 'GATE') {
+        if (zoneId && zoneId !== 'GATE' && TWIN_GATE_LANE_MAP[zoneId]) {
+            focusTwinGateLane(zoneId, true);
+        } else {
+            setTwin3DCamera('gate');
+        }
+        return;
+    }
+    if (zoneType === 'RAIL') {
+        setTwin3DCamera('rail');
+        return;
+    }
+
+    const blockSvgCenters = {
+        'A': { x: 270, y: 250, preset: 'yard' },
+        'B': { x: 490, y: 250, preset: 'yard' },
+        'C': { x: 270, y: 470, preset: 'yard' },
+        'D': { x: 490, y: 470, preset: 'yard' },
+        'REEFER': { x: 770, y: 250, preset: 'reefer' },
+        'E': { x: 770, y: 470, preset: 'reefer' },
+        'DG': { x: 790, y: 480, preset: 'reefer' },
+        'EMPTY': { x: 1005, y: 250, preset: 'reefer' }
+    };
+    const b = blockSvgCenters[String(zoneId || 'A').toUpperCase()] || blockSvgCenters['A'];
+    const c3d = svgTo3D(b.x, b.y);
+    moveTwin3DCamera(
+        { x: c3d.x + 24, y: 48, z: c3d.z + 58 },
+        { x: c3d.x, y: 3, z: c3d.z },
+        b.preset,
+        850
+    );
+}
+
+function openTwinZoneBlueprint(zoneType, zoneId, opts = {}) {
+    const zType = String(zoneType || 'YARD_BLOCK').toUpperCase();
+    let zId = String(zoneId || (zType === 'YARD_BLOCK' ? 'A' : zType)).toUpperCase();
+    if (zType === 'YARD_BLOCK' && zId === 'CFS') {
+        return openTwinZoneBlueprint('CFS', 'CFS', opts);
+    }
+
+    const prevZoneId = activeZoneBlueprintState.zoneId;
+    activeZoneBlueprintState.isOpen = true;
+    activeZoneBlueprintState.zoneType = zType;
+    activeZoneBlueprintState.zoneId = (zType === 'GATE' && zId !== 'GATE') ? 'GATE' : zId;
+    if (zType === 'GATE' && zId !== 'GATE') {
+        activeZoneBlueprintState.selectedGateLane = zId;
+    } else if (zType !== 'GATE') {
+        activeZoneBlueprintState.selectedGateLane = '';
+    }
+
+    if (opts && opts.bay) {
+        activeZoneBlueprintState.selectedBay = String(parseInt(opts.bay, 10) || 1).padStart(2, '0');
+    } else if (zType === 'YARD_BLOCK' && (prevZoneId !== zId || !activeZoneBlueprintState.selectedBay)) {
+        // Auto-select first Bay that has at least 1 occupied container so user sees both TERISI & KOSONG immediately
+        let firstOccupiedBay = '01';
+        const bGrid = currentTwinState?.physical?.yard_matrix_grid?.[zId] || {};
+        const bayKeys = Object.keys(bGrid).sort();
+        for (const bk of bayKeys) {
+            const rowsObj = bGrid[bk] || {};
+            let found = false;
+            for (const rk of Object.keys(rowsObj)) {
+                if (Object.keys(rowsObj[rk] || {}).length > 0) { found = true; break; }
+            }
+            if (found) { firstOccupiedBay = bk; break; }
+        }
+        activeZoneBlueprintState.selectedBay = firstOccupiedBay;
+    }
+
+    if (opts && opts.container) {
+        const c = opts.container;
+        activeZoneBlueprintState.detailHtml = buildBlueprintDetailBannerHtml({ kind: 'CONTAINER_OCCUPIED', data: c });
+    } else if (opts && opts.pallet) {
+        activeZoneBlueprintState.detailHtml = buildBlueprintDetailBannerHtml({ kind: 'CFS_PALLET_OCCUPIED', data: opts.pallet });
+    } else if (opts && opts.dockContainer) {
+        activeZoneBlueprintState.detailHtml = buildBlueprintDetailBannerHtml({ kind: 'CFS_DOCK_OCCUPIED', data: opts.dockContainer });
+    } else if (opts && opts.emptySlotAddr) {
+        activeZoneBlueprintState.detailHtml = buildBlueprintDetailBannerHtml({ kind: 'SLOT_EMPTY', addr: opts.emptySlotAddr });
+    } else {
+        activeZoneBlueprintState.detailHtml = '';
+    }
+
+    const bpCard = document.getElementById('twinZoneBlueprintCard');
+    const defStack = document.getElementById('tosDefaultRightStack');
+    if (bpCard) bpCard.classList.remove('hidden');
+    if (defStack) defStack.classList.add('hidden');
+
+    if (!opts || !opts.skipCam) {
+        zoomTwinCameraToZone(zType, zId);
+    }
+
+    renderActiveZoneBlueprint(false);
+}
+
+function closeTwinZoneBlueprint() {
+    activeZoneBlueprintState.isOpen = false;
+    activeZoneBlueprintState.isWide = false;
+    const bpCard = document.getElementById('twinZoneBlueprintCard');
+    const defStack = document.getElementById('tosDefaultRightStack');
+    const leftCol = document.getElementById('twinLeft3DCol');
+    const rightCol = document.getElementById('twinRightPlanCol');
+    if (bpCard) bpCard.classList.add('hidden');
+    if (defStack) defStack.classList.remove('hidden');
+    if (leftCol) leftCol.className = 'xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]';
+    if (rightCol) rightCol.className = 'xl:col-span-5 flex flex-col gap-4';
+    setTimeout(onTwinWindowResize, 60);
+}
+
+function toggleZoneBlueprintWide() {
+    activeZoneBlueprintState.isWide = !activeZoneBlueprintState.isWide;
+    const leftCol = document.getElementById('twinLeft3DCol');
+    const rightCol = document.getElementById('twinRightPlanCol');
+    const btn = document.getElementById('btnZbWide');
+    const viewport = document.getElementById('zbBlueprintViewport');
+
+    if (activeZoneBlueprintState.isWide) {
+        if (leftCol) leftCol.className = 'xl:col-span-5 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[540px]';
+        if (rightCol) rightCol.className = 'xl:col-span-7 flex flex-col gap-4';
+        if (viewport) viewport.style.maxHeight = '560px';
+        if (btn) btn.innerHTML = '<i class="fa-solid fa-compress text-[10px]"></i><span class="hidden sm:inline">Normal</span>';
+    } else {
+        if (leftCol) leftCol.className = 'xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]';
+        if (rightCol) rightCol.className = 'xl:col-span-5 flex flex-col gap-4';
+        if (viewport) viewport.style.maxHeight = '455px';
+        if (btn) btn.innerHTML = '<i class="fa-solid fa-expand text-[10px]"></i><span class="hidden sm:inline">Perlebar</span>';
+    }
+    setTimeout(onTwinWindowResize, 60);
+}
+
+function selectBlueprintBay(bayStr) {
+    activeZoneBlueprintState.selectedBay = bayStr;
+    renderActiveZoneBlueprint(false);
+}
+
+function selectBlueprintCfsBlock(blkFilter) {
+    activeZoneBlueprintState.selectedCfsBlock = blkFilter;
+    renderActiveZoneBlueprint(false);
+}
+
+function selectBlueprintCellById(cellId) {
+    const payload = zbCellPayloadStore[cellId];
+    if (!payload) return;
+    activeZoneBlueprintState.detailHtml = buildBlueprintDetailBannerHtml(payload);
+    const bar = document.getElementById('zbSelectedDetailBar');
+    if (bar) bar.innerHTML = activeZoneBlueprintState.detailHtml;
+
+    if (payload.kind === 'GATE_LANE' && payload.laneCode) {
+        activeZoneBlueprintState.selectedGateLane = payload.laneCode;
+        focusTwinGateLane(payload.laneCode, true);
+    }
+}
+
+function buildBlueprintDetailBannerHtml(payload) {
+    if (!payload) return '';
+    if (payload.kind === 'CONTAINER_OCCUPIED' && payload.data) {
+        const s = payload.data;
+        const loc = s.status === 'on_rail' ? 'Gerbong Rel KA Pasoso' : `Blok ${s.block || '-'}-Bay ${s.bay || '-'}-Row ${s.row || '-'}-Tier ${s.tier || '-'}`;
+        const rfTxt = s.reefer ? ` • Suhu ${s.reefer.supply_c}°C` : '';
+        return `
+            <div class="space-y-0.5">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-1.5 py-0.2 rounded bg-amber-400 text-slate-950 font-black text-[9.5px]">TERISI</span>
+                    <strong class="text-cyan-300 text-xs">${escapeHtmlTwin(s.container_number)}</strong>
+                    <span class="text-slate-400">(${escapeHtmlTwin(s.size_type || '40HC')} • ${escapeHtmlTwin((s.type || 'dry').toUpperCase())}${escapeHtmlTwin(rfTxt)})</span>
+                </div>
+                <div class="text-slate-300 text-[10px]">Posisi: <strong class="text-white">${escapeHtmlTwin(loc)}</strong> • Pemilik: <strong class="text-white">${escapeHtmlTwin(s.owner || '-')}</strong> • Berat: <strong class="text-amber-300">${Number(s.weight || 0).toLocaleString('id-ID')} kg</strong></div>
+            </div>
+            <div class="flex items-center gap-1.5 shrink-0">
+                <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-emerald-400 font-bold text-[9.5px]">${escapeHtmlTwin(s.customs || 'PENDING')}</span>
+                <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-sky-300 font-bold text-[9.5px]">${escapeHtmlTwin(s.billing || 'NO_INVOICE')}</span>
+            </div>
+        `;
+    }
+    if (payload.kind === 'SLOT_EMPTY') {
+        return `
+            <div class="flex items-center justify-between w-full gap-2 flex-wrap">
+                <div>
+                    <span class="px-1.5 py-0.2 rounded bg-emerald-500 text-slate-950 font-black text-[9.5px] mr-1.5">SLOT KOSONG</span>
+                    <strong class="text-emerald-300">${escapeHtmlTwin(payload.addr || 'Slot Tersedia')}</strong>
+                    <div class="text-slate-400 text-[10px] mt-0.5">${escapeHtmlTwin(payload.note || 'Area kosong — siap menerima penempatan barang / kontainer masuk secara real-time.')}</div>
+                </div>
+                <span class="px-2 py-0.5 rounded bg-emerald-950 border border-emerald-600 text-emerald-300 font-bold text-[9.5px]">AVAILABLE &#10003;</span>
+            </div>
+        `;
+    }
+    if (payload.kind === 'CFS_PALLET_OCCUPIED' && payload.data) {
+        const p = payload.data;
+        const sscc = p.pallet_sscc || p.sscc_barcode || '-';
+        const desc = p.commodity_name || p.cargo_description || 'Kargo LCL';
+        const wt = p.weight_kg || p.gross_weight_kg || 0;
+        const cbm = p.cbm || p.volume_cbm || 0;
+        return `
+            <div class="space-y-0.5">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-1.5 py-0.2 rounded bg-emerald-400 text-slate-950 font-black text-[9.5px]">RAK TERISI</span>
+                    <strong class="text-amber-300">${escapeHtmlTwin(p.code || p.rack_location || 'RAK CFS')}</strong>
+                    <span class="text-white font-bold">SSCC: ${escapeHtmlTwin(sscc)}</span>
+                </div>
+                <div class="text-slate-300 text-[10px]">Komoditas: <strong class="text-white">${escapeHtmlTwin(desc)}</strong> • Asal: <strong class="text-cyan-300">${escapeHtmlTwin(p.container_origin || p.container_number || '-')}</strong> • <strong class="text-emerald-300">${Number(wt).toLocaleString('id-ID')} kg (${cbm} CBM)</strong></div>
+            </div>
+        `;
+    }
+    if (payload.kind === 'CFS_DOCK_OCCUPIED' && payload.data) {
+        const d = payload.data;
+        return `
+            <div class="space-y-0.5">
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="px-1.5 py-0.2 rounded bg-orange-400 text-slate-950 font-black text-[9.5px]">RAMPA AKTIF</span>
+                    <strong class="text-white">Dock ${escapeHtmlTwin(d.ramp || d.ramp_no || 'D1')} • ${escapeHtmlTwin(d.container || d.container_number || '-')}</strong>
+                </div>
+                <div class="text-slate-300 text-[10px]">Operasi: <strong class="text-emerald-300">${escapeHtmlTwin(d.job_type || d.operation_type || 'STRIPPING')}</strong> • Job: <strong class="text-amber-300">${escapeHtmlTwin(d.job_number || d.bl_number || '-')}</strong></div>
+            </div>
+        `;
+    }
+    if (payload.kind === 'GATE_LANE') {
+        const st = payload.state || {};
+        const isOpen = st.barrier === 'OPEN' || Boolean(st.truck_plate);
+        return `
+            <div class="flex items-center justify-between w-full gap-2 flex-wrap">
+                <div>
+                    <span class="px-1.5 py-0.2 rounded ${isOpen ? 'bg-amber-400 text-slate-950' : 'bg-emerald-500 text-slate-950'} font-black text-[9.5px] mr-1.5">${isOpen ? 'LAJUR AKTIF' : 'LAJUR KOSONG'}</span>
+                    <strong class="text-cyan-300">${escapeHtmlTwin(payload.laneCode)} (${escapeHtmlTwin(payload.laneName || '')})</strong>
+                    <div class="text-slate-300 text-[10px] mt-0.5">${isOpen ? `Truk: <strong class="text-white">${escapeHtmlTwin(st.truck_plate || '-')}</strong> • Kontainer: <strong class="text-amber-300">${escapeHtmlTwin(st.container_number || '-')}</strong> • Berat: <strong>${Number(st.weight_kg || 0).toLocaleString('id-ID')} kg</strong>` : 'Palang tertutup, jembatan timbang & kamera ANPR/OCR siaga menerima truk berikutnya.'}</div>
+                </div>
+                <span class="px-2 py-0.5 rounded bg-slate-800 border border-slate-700 text-white font-bold text-[9.5px]">PALANG: ${escapeHtmlTwin(st.barrier || 'CLOSED')}</span>
+            </div>
+        `;
+    }
+    return '';
+}
+
+function renderZoneSwitcherTabs() {
+    const tabsEl = document.getElementById('zbZoneTabs');
+    if (!tabsEl) return;
+    const tabs = [
+        { type: 'YARD_BLOCK', id: 'A', label: 'Blok A' },
+        { type: 'YARD_BLOCK', id: 'B', label: 'Blok B' },
+        { type: 'YARD_BLOCK', id: 'C', label: 'Blok C' },
+        { type: 'YARD_BLOCK', id: 'D', label: 'Blok D' },
+        { type: 'YARD_BLOCK', id: 'REEFER', label: 'Reefer' },
+        { type: 'YARD_BLOCK', id: 'E', label: 'Blok E' },
+        { type: 'YARD_BLOCK', id: 'DG', label: 'DG' },
+        { type: 'YARD_BLOCK', id: 'EMPTY', label: 'Empty' },
+        { type: 'CFS', id: 'CFS', label: 'Gudang CFS' },
+        { type: 'GATE', id: 'GATE', label: 'Gate 10 Lajur' },
+        { type: 'RAIL', id: 'RAIL', label: 'Rel KA' }
+    ];
+    tabsEl.innerHTML = tabs.map(t => {
+        const isActive = (activeZoneBlueprintState.zoneType === t.type && activeZoneBlueprintState.zoneId === t.id);
+        const zonePulse = recentChangedKeys.has(`ZONE:${t.id}`);
+        const cls = isActive
+            ? 'bg-[#0170b9] text-white border-[#0170b9] shadow-2xs'
+            : 'bg-slate-100 hover:bg-slate-200 text-slate-700 border-slate-200';
+        return `<button type="button" onclick="openTwinZoneBlueprint('${t.type}', '${t.id}')" class="px-2 py-1 rounded-lg border whitespace-nowrap transition cursor-pointer flex items-center gap-1 ${cls}">
+            ${zonePulse ? '<span class="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-ping"></span>' : ''}
+            <span>${t.label}</span>
+        </button>`;
+    }).join('');
+}
+
+function renderBlueprintKpis(items) {
+    const kpiEl = document.getElementById('zbKpiStrip');
+    if (!kpiEl) return;
+    kpiEl.innerHTML = items.map(k => `
+        <div class="p-1.5 rounded-xl border ${k.cls || 'bg-slate-50 border-slate-200 text-slate-800'}">
+            <div class="text-[8.5px] uppercase font-bold opacity-75 truncate">${escapeHtmlTwin(k.label)}</div>
+            <div class="text-xs sm:text-sm font-black mt-0.5">${escapeHtmlTwin(k.value)}</div>
+        </div>
+    `).join('');
+}
+
+function renderActiveZoneBlueprint(flashLiveBadge = false) {
+    if (!activeZoneBlueprintState.isOpen || !currentTwinState || !currentTwinState.physical) return;
+    zbCellPayloadStore = {};
+    zbCellSeq = 0;
+
+    renderZoneSwitcherTabs();
+
+    if (flashLiveBadge) {
+        const pill = document.getElementById('zbLiveSyncPill');
+        if (pill) {
+            pill.className = 'inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-mono font-extrabold bg-amber-100 text-amber-900 border border-amber-400 animate-pulse';
+            pill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-ping"></span>DATA BERGERAK LIVE';
+            setTimeout(() => {
+                if (pill) {
+                    pill.className = 'inline-flex items-center gap-1 px-1.5 py-0.2 rounded text-[9px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200';
+                    pill.innerHTML = '<span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>REAL-TIME DB';
+                }
+            }, 2400);
+        }
+    }
+
+    const physical = currentTwinState.physical;
+    const zt = activeZoneBlueprintState.zoneType;
+    const zid = activeZoneBlueprintState.zoneId;
+
+    if (zt === 'CFS') {
+        renderCfsWarehouseBlueprint(physical);
+    } else if (zt === 'GATE') {
+        renderGatePlazaBlueprint(physical);
+    } else if (zt === 'RAIL') {
+        renderRailSidingBlueprint(physical);
+    } else {
+        renderYardBlockBlueprint(physical, zid);
+    }
+
+    const bar = document.getElementById('zbSelectedDetailBar');
+    if (bar && activeZoneBlueprintState.detailHtml) {
+        bar.innerHTML = activeZoneBlueprintState.detailHtml;
+    }
+}
+
+// 14A. DESAIN ARSITEKTUR CONTAINER YARD BLOCK (BAY x ROW x TIER: KOSONG VS TERISI)
+function renderYardBlockBlueprint(physical, blkKey) {
+    const blk = String(blkKey || 'A').toUpperCase();
+    const cat = (physical.yard_matrix_catalog && physical.yard_matrix_catalog[blk])
+        ? physical.yard_matrix_catalog[blk]
+        : { name: `Blok ${blk}`, zone: 'Container Yard', equipment: 'MHE Yard', bays: 4, rows: 4, tiers: 4 };
+    const blockTitle = cat.name || cat.label || `Blok ${blk}`;
+    const blockSub = cat.equipment ? `Alat: ${cat.equipment} (${cat.zone || 'YARD'})` : (cat.role || 'Container Stacking');
+    const grid = (physical.yard_matrix_grid && physical.yard_matrix_grid[blk]) ? physical.yard_matrix_grid[blk] : {};
+
+    // Fallback check from active_slots in case any slot wasn't indexed
+    const slotLookup = {};
+    let occupiedCount = 0;
+    for (let b = 1; b <= cat.bays; b++) {
+        const bStr = String(b).padStart(2, '0');
+        for (let r = 1; r <= cat.rows; r++) {
+            const rStr = String(r).padStart(2, '0');
+            for (let t = 1; t <= cat.tiers; t++) {
+                const tStr = String(t);
+                const tPad = String(t).padStart(2, '0');
+                const rowMap = (grid[bStr] && grid[bStr][rStr]) ? grid[bStr][rStr] : null;
+                const item = rowMap ? (rowMap[tPad] || rowMap[tStr] || null) : null;
+                if (item) {
+                    slotLookup[`${bStr}-${rStr}-${tStr}`] = item;
+                    occupiedCount++;
+                }
+            }
+        }
+    }
+
+    const totalSlots = cat.bays * cat.rows * cat.tiers;
+    const emptySlots = Math.max(0, totalSlots - occupiedCount);
+    const occPct = totalSlots > 0 ? Math.round((occupiedCount / totalSlots) * 100) : 0;
+
+    const iconEl = document.getElementById('zbHeaderIcon');
+    const titleEl = document.getElementById('zbHeaderTitle');
+    const subEl = document.getElementById('zbHeaderSubtitle');
+    if (iconEl) {
+        iconEl.className = 'w-8 h-8 rounded-xl bg-[#0170b9] text-white flex items-center justify-center text-sm shrink-0 shadow-2xs';
+        iconEl.innerHTML = '<i class="fa-solid fa-cubes-stacked"></i>';
+    }
+    if (titleEl) titleEl.textContent = `Desain Slot ${blockTitle} (${cat.bays} Bay × ${cat.rows} Row × ${cat.tiers} Tier)`;
+    if (subEl) subEl.textContent = `${blockSub} • Klik Bay di atas untuk melihat tumpukan Tier Kosong vs Terisi`;
+
+    renderBlueprintKpis([
+        { label: 'Kapasitas', value: `${totalSlots} Slot`, cls: 'bg-slate-50 border-slate-200 text-slate-800' },
+        { label: 'Slot Terisi', value: `${occupiedCount} Box`, cls: 'bg-blue-50 border-blue-200 text-blue-800' },
+        { label: 'Slot Kosong', value: `${emptySlots} Kosong`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
+        { label: 'Utilisasi', value: `${occPct}%`, cls: occPct > 80 ? 'bg-rose-50 border-rose-200 text-rose-700' : 'bg-amber-50 border-amber-200 text-amber-800' }
+    ]);
+
+    let selBayNum = parseInt(activeZoneBlueprintState.selectedBay || '1', 10) || 1;
+    if (selBayNum < 1 || selBayNum > cat.bays) selBayNum = 1;
+    const selBayStr = String(selBayNum).padStart(2, '0');
+    activeZoneBlueprintState.selectedBay = selBayStr;
+
+    // 1. Top-Down Footprint Matrix (Bay x Row)
+    let topDownHeaderCols = `<div class="text-[9.5px] font-mono font-bold text-slate-400 flex items-center justify-center">ROW \\ BAY</div>`;
+    for (let b = 1; b <= cat.bays; b++) {
+        const bStr = String(b).padStart(2, '0');
+        const isSel = (bStr === selBayStr);
+        topDownHeaderCols += `
+            <button type="button" onclick="selectBlueprintBay('${bStr}')"
+                class="py-1 px-1.5 rounded-lg font-mono text-[10px] font-extrabold border transition cursor-pointer ${isSel ? 'bg-[#0170b9] text-white border-[#0170b9] shadow-2xs' : 'bg-white hover:bg-blue-50 text-slate-700 border-slate-300'}">
+                BAY ${bStr} ${isSel ? '&#9662;' : ''}
+            </button>
+        `;
+    }
+
+    let topDownRowsHtml = '';
+    for (let r = 1; r <= cat.rows; r++) {
+        const rStr = String(r).padStart(2, '0');
+        let rowCells = `<div class="text-[9.5px] font-mono font-extrabold text-slate-600 bg-slate-100 rounded-lg px-1.5 py-1.5 flex items-center justify-center border border-slate-200">ROW ${rStr}</div>`;
+        for (let b = 1; b <= cat.bays; b++) {
+            const bStr = String(b).padStart(2, '0');
+            const isSelBay = (bStr === selBayStr);
+            let stackCnt = 0;
+            let topItem = null;
+            let hasHold = false;
+            for (let t = 1; t <= cat.tiers; t++) {
+                const it = slotLookup[`${bStr}-${rStr}-${t}`];
+                if (it) {
+                    stackCnt++;
+                    topItem = it;
+                    if (it.role_flow === 'hold') hasHold = true;
+                }
+            }
+            const isEmptyStack = (stackCnt === 0);
+            const ringCls = isSelBay ? 'ring-2 ring-[#0170b9]/50' : '';
+            if (isEmptyStack) {
+                const cid = registerZbCellPayload({
+                    kind: 'SLOT_EMPTY',
+                    addr: `Blok ${blk} • Bay ${bStr} • Row ${rStr} (T1..T${cat.tiers} KOSONG)`,
+                    note: `Seluruh ${cat.tiers} tingkat pada titik Bay ${bStr} Row ${rStr} masih kosong dan siap diisi.`
+                });
+                rowCells += `
+                    <button type="button" onclick="selectBlueprintBay('${bStr}'); selectBlueprintCellById('${cid}');"
+                        class="p-1.5 rounded-lg border border-dashed border-emerald-400 bg-emerald-50/55 hover:bg-emerald-100/70 text-emerald-800 transition cursor-pointer flex flex-col items-center justify-center min-h-[42px] ${ringCls}">
+                        <span class="text-[9px] font-black uppercase tracking-wider">KOSONG</span>
+                        <span class="text-[8.5px] font-mono opacity-75">0/${cat.tiers} Tier</span>
+                    </button>
+                `;
+            } else {
+                const cid = registerZbCellPayload({ kind: 'CONTAINER_OCCUPIED', data: topItem });
+                const bgCls = hasHold
+                    ? 'bg-rose-600 text-white border-rose-700'
+                    : (topItem.role_flow === 'load_out'
+                        ? 'bg-emerald-600 text-white border-emerald-700'
+                        : (topItem.role_flow === 'unload_in' ? 'bg-orange-500 text-white border-orange-600' : 'bg-slate-700 text-white border-slate-800'));
+                rowCells += `
+                    <button type="button" onclick="selectBlueprintBay('${bStr}'); selectBlueprintCellById('${cid}');"
+                        class="p-1.5 rounded-lg border shadow-2xs hover:brightness-105 transition cursor-pointer flex flex-col items-center justify-center min-h-[42px] ${bgCls} ${ringCls}">
+                        <span class="text-[9px] font-mono font-black truncate max-w-full">${escapeHtmlTwin(topItem.container_number.slice(0, 9))}</span>
+                        <span class="text-[8.5px] font-mono opacity-90">${stackCnt}/${cat.tiers} Terisi</span>
+                    </button>
+                `;
+            }
+        }
+        topDownRowsHtml += `<div class="grid gap-1.5" style="grid-template-columns: 64px repeat(${cat.bays}, minmax(0, 1fr));">${rowCells}</div>`;
+    }
+
+    // 2. Cross-Section Elevation Matrix for Selected Bay (Tier N down to Tier 1)
+    let elevationRowsHtml = '';
+    for (let t = cat.tiers; t >= 1; t--) {
+        let tierCells = `<div class="text-[9.5px] font-mono font-extrabold text-slate-700 bg-slate-200/80 rounded-lg px-1.5 py-2 flex items-center justify-center border border-slate-300">TIER ${t}</div>`;
+        for (let r = 1; r <= cat.rows; r++) {
+            const rStr = String(r).padStart(2, '0');
+            const item = slotLookup[`${selBayStr}-${rStr}-${t}`];
+            const slotCoord = `${blk}-${selBayStr}-${rStr}-T${t}`;
+            const isChanged = recentChangedKeys.has(`SLOT:${blk}-${selBayStr}-${rStr}-${t}`) || (item && recentChangedKeys.has(`CNT:${item.container_number}`));
+            const flashCls = isChanged ? 'twin-slot-live-flash ring-2 ring-cyan-400' : '';
+
+            if (item) {
+                const cid = registerZbCellPayload({ kind: 'CONTAINER_OCCUPIED', data: item });
+                let boxCls = 'bg-slate-700 border-slate-800 text-white';
+                let tagTxt = 'STORED';
+                if (item.role_flow === 'unload_in') { boxCls = 'bg-orange-500 border-orange-600 text-white'; tagTxt = 'INBOUND'; }
+                else if (item.role_flow === 'load_out') { boxCls = 'bg-emerald-600 border-emerald-700 text-white'; tagTxt = 'SPPB READY'; }
+                else if (item.role_flow === 'hold') { boxCls = 'bg-rose-600 border-rose-700 text-white'; tagTxt = 'HOLD'; }
+
+                tierCells += `
+                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                        class="p-1.5 rounded-lg border-2 text-left transition hover:scale-[1.02] cursor-pointer flex flex-col justify-between min-h-[54px] shadow-2xs ${boxCls} ${flashCls}">
+                        <div class="flex items-center justify-between gap-1 w-full">
+                            <span class="text-[8px] font-mono px-1 rounded bg-black/25 font-bold">${escapeHtmlTwin(slotCoord)}</span>
+                            <span class="text-[7.5px] font-black uppercase px-1 rounded bg-white/20">TERISI • ${tagTxt}</span>
+                        </div>
+                        <div class="font-mono font-black text-[10px] truncate mt-1">${escapeHtmlTwin(item.container_number)}</div>
+                        <div class="text-[8.5px] font-mono opacity-90 truncate">${escapeHtmlTwin((item.type || 'dry').toUpperCase())} • ${(Number(item.weight || 0) / 1000).toFixed(1)}T</div>
+                    </button>
+                `;
+            } else {
+                const hasSupportBelow = (t === 1) || Boolean(slotLookup[`${selBayStr}-${rStr}-${t - 1}`]);
+                const cid = registerZbCellPayload({
+                    kind: 'SLOT_EMPTY',
+                    addr: `Slot ${slotCoord} (KOSONG)`,
+                    note: hasSupportBelow
+                        ? 'Slot kosong siap penumpukan langsung (Supported Ground / Stack).'
+                        : `Slot kosong di atas udara — isi Tier ${t - 1} terlebih dahulu sesuai aturan keselamatan stacking.`
+                });
+                tierCells += `
+                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                        class="p-1.5 rounded-lg border border-dashed ${hasSupportBelow ? 'border-emerald-400 bg-white/90 hover:bg-emerald-50 text-emerald-800' : 'border-slate-300 bg-slate-50/70 hover:bg-slate-100 text-slate-400'} transition cursor-pointer flex flex-col items-center justify-center min-h-[54px] ${flashCls}">
+                        <span class="text-[9.5px] font-black uppercase tracking-wider">${hasSupportBelow ? 'KOSONG' : 'KOSONG'}</span>
+                        <span class="text-[8.5px] font-mono">${escapeHtmlTwin(slotCoord)}</span>
+                        <span class="text-[8px] opacity-80">${hasSupportBelow ? 'Siap Isi' : 'Tier Atas'}</span>
+                    </button>
+                `;
+            }
+        }
+        elevationRowsHtml += `<div class="grid gap-1.5" style="grid-template-columns: 58px repeat(${cat.rows}, minmax(0, 1fr));">${tierCells}</div>`;
+    }
+
+    let elevHeaderCols = `<div></div>`;
+    for (let r = 1; r <= cat.rows; r++) {
+        elevHeaderCols += `<div class="text-center text-[9.5px] font-mono font-extrabold text-slate-600">ROW ${String(r).padStart(2, '0')}</div>`;
+    }
+
+    const minTopW = Math.max(380, cat.bays * 68 + 72);
+    const vp = document.getElementById('zbBlueprintViewport');
+    if (vp) {
+        vp.innerHTML = `
+            <div class="bg-white/90 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10.5px] font-extrabold uppercase text-slate-800"><i class="fa-solid fa-table-cells text-[#0170b9] mr-1"></i>1. Denah Tampak Atas (${escapeHtmlTwin(blockTitle)})</span>
+                    <span class="text-[9.5px] font-mono text-slate-500">Klik kolom Bay untuk lihat potongan Tier</span>
+                </div>
+                <div class="overflow-x-auto tos-scroll space-y-1.5 pb-1">
+                    <div class="grid gap-1.5" style="min-width:${minTopW}px; grid-template-columns: 64px repeat(${cat.bays}, minmax(0, 1fr));">${topDownHeaderCols}</div>
+                    <div class="space-y-1.5" style="min-width:${minTopW}px;">${topDownRowsHtml}</div>
+                </div>
+            </div>
+
+            <div class="bg-white/95 rounded-xl p-2.5 border-2 border-[#0170b9]/25 space-y-1.5">
+                <div class="flex items-center justify-between flex-wrap gap-1">
+                    <span class="text-[10.5px] font-extrabold uppercase text-[#0170b9]"><i class="fa-solid fa-layer-group mr-1"></i>2. Potongan Melintang Slot — BAY ${selBayStr} (Tier ${cat.tiers} s/d Tier 1)</span>
+                    <span class="text-[9.5px] font-mono font-bold text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded border border-emerald-200">Kotak Putus-Putus = KOSONG</span>
+                </div>
+                <div class="overflow-x-auto tos-scroll space-y-1.5 pb-1 border-b-4 border-slate-500 rounded-b">
+                    <div class="grid gap-1.5 min-w-[340px]" style="grid-template-columns: 58px repeat(${cat.rows}, minmax(0, 1fr));">${elevHeaderCols}</div>
+                    <div class="space-y-1.5 min-w-[340px]">${elevationRowsHtml}</div>
+                </div>
+            </div>
+        `;
+    }
+}
+
+// 14B. DESAIN ARSITEKTUR GUDANG CFS LCL (5 LOADING RAMPS D1-D5 + RAK PALET AISLE A-F KOSONG VS TERISI)
+function renderCfsWarehouseBlueprint(physical) {
+    const iconEl = document.getElementById('zbHeaderIcon');
+    const titleEl = document.getElementById('zbHeaderTitle');
+    const subEl = document.getElementById('zbHeaderSubtitle');
+    if (iconEl) {
+        iconEl.className = 'w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-sm shrink-0 shadow-2xs';
+        iconEl.innerHTML = '<i class="fa-solid fa-warehouse"></i>';
+    }
+    if (titleEl) titleEl.textContent = 'Desain Interior Gudang Konsolidasi CFS (4.000 m²)';
+    if (subEl) subEl.textContent = 'Pemetaan Live 5 Pintu Loading Dock (D1-D5) & Rak Palet SSCC-18 (Kosong vs Terisi)';
+
+    const cfsSum = physical.cfs_summary || {};
+    const rampsMap = cfsSum.ramps || {};
+    const inRackPallets = (physical.cfs_pallets || []).filter(p => p.status !== 'DISPATCHED');
+    const rackGrid = physical.cfs_rack_grid || {};
+
+    // Flatten or synthesize architectural rack cells across 6 Blocks / Aisles (A..F)
+    const rackBlocks = [];
+    const aisleLetters = ['A', 'B', 'C', 'D', 'E', 'F'];
+    const hasMasterLokasi = Object.keys(rackGrid).length > 0;
+
+    // Map pallets by rack_location for fallback overlay
+    const palletByLoc = {};
+    inRackPallets.forEach(p => {
+        if (p.rack_location) palletByLoc[String(p.rack_location).toUpperCase()] = p;
+    });
+
+    let totalRackSlots = 0;
+    let filledRackSlots = 0;
+
+    if (hasMasterLokasi) {
+        Object.keys(rackGrid).sort((a, b) => Number(a) - Number(b)).forEach((blkNum, idx) => {
+            const aisleChar = aisleLetters[idx % 6] || blkNum;
+            const secMap = rackGrid[blkNum] || {};
+            const cells = [];
+            Object.keys(secMap).forEach(sec => {
+                Object.keys(secMap[sec]).sort((a, b) => Number(a) - Number(b)).forEach(rk => {
+                    const cell = Object.assign({}, secMap[sec][rk]);
+                    cell.shortLabel = `B${blkNum}-${sec}-R${rk}`;
+                    totalRackSlots++;
+                    if (cell.filled) filledRackSlots++;
+                    cells.push(cell);
+                });
+            });
+            rackBlocks.push({ id: String(blkNum), title: `BLOK RAK ${blkNum} (AISLE ${aisleChar})`, cells });
+        });
+    } else {
+        for (let ai = 0; ai < 6; ai++) {
+            const ch = aisleLetters[ai];
+            const cells = [];
+            for (let sl = 1; sl <= 6; sl++) {
+                const code = `AISLE-${ch}-0${sl}`;
+                const matched = palletByLoc[code] || null;
+                totalRackSlots++;
+                if (matched) filledRackSlots++;
+                cells.push({
+                    rak: sl,
+                    code: code,
+                    shortLabel: `${ch}-0${sl}`,
+                    filled: Boolean(matched),
+                    pallet_sscc: matched ? (matched.pallet_sscc || matched.sscc_barcode) : null,
+                    commodity_name: matched ? (matched.commodity_name || matched.cargo_description) : null,
+                    container_origin: matched ? (matched.container_origin || matched.container_number) : null,
+                    weight_kg: matched ? (matched.weight_kg || matched.gross_weight_kg || 0) : 0,
+                    cbm: matched ? (matched.cbm || matched.volume_cbm || 0) : 0
+                });
+            }
+            rackBlocks.push({ id: String(ai + 1), title: `AISLE ${ch} (RAK LCL)`, cells });
+        }
+    }
+
+    // If cfs_pallets has items not yet reflected in filledRackSlots count, overlay into earliest empty display slots if needed
+    const emptyRackSlots = Math.max(0, totalRackSlots - filledRackSlots);
+    const activeRampCount = ['D1', 'D2', 'D3', 'D4', 'D5'].filter(rk => rampsMap[rk] && rampsMap[rk].status && rampsMap[rk].status !== 'STANDBY' && rampsMap[rk].status !== 'IDLE').length;
+
+    renderBlueprintKpis([
+        { label: 'Total Slot Rak', value: `${totalRackSlots} Rak`, cls: 'bg-slate-50 border-slate-200 text-slate-800' },
+        { label: 'Rak Terisi', value: `${filledRackSlots} Palet`, cls: 'bg-amber-50 border-amber-300 text-amber-900' },
+        { label: 'Rak Kosong', value: `${emptyRackSlots} Kosong`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
+        { label: 'Rampa Dock', value: `${activeRampCount}/5 Aktif`, cls: 'bg-sky-50 border-sky-200 text-sky-800' }
+    ]);
+
+    // Section 1: 5 Loading Dock Ramps (D1-D5)
+    const rampsHtml = ['D1', 'D2', 'D3', 'D4', 'D5'].map(rCode => {
+        const rInfo = rampsMap[rCode] || { ramp: rCode, status: 'STANDBY', container: null };
+        const isBusy = rInfo.container && rInfo.status !== 'STANDBY' && rInfo.status !== 'IDLE';
+        if (isBusy) {
+            const cid = registerZbCellPayload({ kind: 'CFS_DOCK_OCCUPIED', data: rInfo });
+            return `
+                <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                    class="p-2 rounded-xl border-2 border-orange-500 bg-orange-50 hover:bg-orange-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[64px]">
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="font-mono font-black text-[10px] text-orange-900">DOCK ${rCode}</span>
+                        <span class="px-1 py-0.2 rounded bg-orange-500 text-white text-[8px] font-extrabold">${escapeHtmlTwin(rInfo.job_type || 'AKTIF')}</span>
+                    </div>
+                    <div class="font-mono font-extrabold text-[10px] text-slate-900 truncate mt-1">${escapeHtmlTwin(rInfo.container)}</div>
+                    <div class="text-[8.5px] font-mono text-orange-800">TERISI • ${escapeHtmlTwin(rInfo.status)}</div>
+                </button>
+            `;
+        }
+        const cid = registerZbCellPayload({
+            kind: 'SLOT_EMPTY',
+            addr: `Pintu Loading Dock Gudang CFS ${rCode} (KOSONG)`,
+            note: 'Rampa dock kosong & hidrolik leveler standby — siap sandar kontainer Stripping / Stuffing.'
+        });
+        return `
+            <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                class="p-2 rounded-xl border border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[64px]">
+                <span class="font-mono font-black text-[10px] text-slate-700">DOCK ${rCode}</span>
+                <span class="text-[9px] font-extrabold text-emerald-700 mt-0.5">KOSONG</span>
+                <span class="text-[8px] font-mono text-slate-400">Standby</span>
+            </button>
+        `;
+    }).join('');
+
+    // Filter tabs for CFS Rack Blocks
+    const selBlk = activeZoneBlueprintState.selectedCfsBlock || 'ALL';
+    const filterPills = [{ id: 'ALL', label: 'Semua Blok' }]
+        .concat(rackBlocks.map(b => ({ id: b.id, label: `Blok ${b.id}` })))
+        .map(f => `<button type="button" onclick="selectBlueprintCfsBlock('${f.id}')" class="px-2 py-0.5 rounded-md text-[9.5px] font-mono font-bold border cursor-pointer ${selBlk === f.id ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">${f.label}</button>`)
+        .join('');
+
+    const visibleRackBlocks = rackBlocks.filter(b => selBlk === 'ALL' || b.id === selBlk);
+    const racksHtml = visibleRackBlocks.map(blk => {
+        const blkFilled = blk.cells.filter(c => c.filled).length;
+        const blkEmpty = blk.cells.length - blkFilled;
+        const cellsHtml = blk.cells.map(cell => {
+            const flash = (cell.pallet_sscc && recentChangedKeys.has(`PAL:${cell.pallet_sscc}`)) || recentChangedKeys.has(`RACK:${String(cell.code || '').toUpperCase()}`);
+            const flashCls = flash ? 'twin-slot-live-flash ring-2 ring-cyan-400' : '';
+            if (cell.filled) {
+                const cid = registerZbCellPayload({ kind: 'CFS_PALLET_OCCUPIED', data: cell });
+                return `
+                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                        class="p-1.5 rounded-lg border-2 border-amber-500 bg-amber-50 hover:bg-amber-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[48px] ${flashCls}">
+                        <div class="flex items-center justify-between gap-1">
+                            <span class="text-[8.5px] font-mono font-black text-amber-950">${escapeHtmlTwin(cell.shortLabel)}</span>
+                            <span class="px-1 rounded bg-amber-500 text-slate-950 text-[7.5px] font-black">TERISI</span>
+                        </div>
+                        <div class="text-[9px] font-mono font-bold text-slate-800 truncate mt-0.5">${escapeHtmlTwin(cell.commodity_name || 'Palet SSCC')}</div>
+                        <div class="text-[8px] font-mono text-slate-500 truncate">${cell.pallet_sscc ? 'SSCC ..' + String(cell.pallet_sscc).slice(-6) : ''}</div>
+                    </button>
+                `;
+            }
+            const cid = registerZbCellPayload({
+                kind: 'SLOT_EMPTY',
+                addr: `Rak Gudang CFS ${cell.code || cell.shortLabel} (KOSONG)`,
+                note: 'Slot rak palet kosong — siap penyimpanan palet LCL berlabel GS1 SSCC-18 oleh Forklift FL-04.'
+            });
+            return `
+                <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                    class="p-1.5 rounded-lg border border-dashed border-emerald-400/90 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[48px] ${flashCls}">
+                    <span class="text-[8.5px] font-mono font-bold text-slate-600">${escapeHtmlTwin(cell.shortLabel)}</span>
+                    <span class="text-[9px] font-black text-emerald-700">KOSONG</span>
+                </button>
+            `;
+        }).join('');
+
+        return `
+            <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
+                <div class="flex items-center justify-between text-[10px] font-mono">
+                    <strong class="text-slate-800">${escapeHtmlTwin(blk.title)}</strong>
+                    <span><strong class="text-amber-700">${blkFilled} Terisi</strong> &bull; <strong class="text-emerald-700">${blkEmpty} Kosong</strong></span>
+                </div>
+                <div class="grid grid-cols-3 sm:grid-cols-4 gap-1.5">${cellsHtml}</div>
+            </div>
+        `;
+    }).join('');
+
+    const vp = document.getElementById('zbBlueprintViewport');
+    if (vp) {
+        vp.innerHTML = `
+            <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10.5px] font-extrabold uppercase text-slate-800"><i class="fa-solid fa-truck-ramp-box text-orange-600 mr-1"></i>1. Pintu Rampa Loading Dock (D1 s/d D5)</span>
+                    <span class="text-[9.5px] font-mono text-slate-500">Sisi Timur Gudang</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">${rampsHtml}</div>
+            </div>
+
+            <div class="space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap px-0.5">
+                    <span class="text-[10.5px] font-extrabold uppercase text-emerald-900"><i class="fa-solid fa-boxes-stacked text-emerald-600 mr-1"></i>2. Denah Slot Rak Palet Multi-Tier (Kosong vs Terisi)</span>
+                    <div class="flex items-center gap-1 flex-wrap">${filterPills}</div>
+                </div>
+                <div class="space-y-2">${racksHtml}</div>
+            </div>
+        `;
+    }
+}
+
+// 14C. DESAIN ARSITEKTUR PLAZA GERBANG 10 LAJUR (6 GATE-IN + 4 GATE-OUT: KOSONG VS AKTIF)
+function renderGatePlazaBlueprint(physical) {
+    const iconEl = document.getElementById('zbHeaderIcon');
+    const titleEl = document.getElementById('zbHeaderTitle');
+    const subEl = document.getElementById('zbHeaderSubtitle');
+    if (iconEl) {
+        iconEl.className = 'w-8 h-8 rounded-xl bg-amber-600 text-white flex items-center justify-center text-sm shrink-0 shadow-2xs';
+        iconEl.innerHTML = '<i class="fa-solid fa-torii-gate"></i>';
+    }
+    if (titleEl) titleEl.textContent = 'Desain Arsitektur Plaza Gerbang Otomatis (10 Lajur)';
+    if (subEl) subEl.textContent = '6 Gate-In (ANPR + OCR + VGM 80T) & 4 Gate-Out (SPPB + Billing Interlock)';
+
+    const gateObj = physical.gate || {};
+    const lanesMap = gateObj.lanes || {};
+    const preQueue = physical.preadvice_queue || [];
+    const trucks = physical.trucks || [];
+    const recentOut = physical.recent_gate_out || [];
+
+    // Also map any truck currently 'at_gate' to its lane so lane occupancy is 100% accurate
+    const laneTruckFallback = {};
+    trucks.forEach(t => {
+        if (t.status === 'at_gate' && t.gate_lane) {
+            laneTruckFallback[t.gate_lane] = t;
+        }
+    });
+
+    let activeLanesCnt = 0;
+    const renderLaneCard = (meta) => {
+        const st = Object.assign({}, lanesMap[meta.code] || {});
+        const fbTruck = laneTruckFallback[meta.code];
+        if (!st.truck_plate && fbTruck) {
+            st.truck_plate = fbTruck.license_plate;
+            st.container_number = fbTruck.container_number;
+            st.weight_kg = fbTruck.weight_gross;
+        }
+        const isOccupied = (st.barrier === 'OPEN') || Boolean(st.truck_plate);
+        if (isOccupied) activeLanesCnt++;
+
+        const isSel = (activeZoneBlueprintState.selectedGateLane === meta.code);
+        const flash = recentChangedKeys.has(`LANE:${meta.code}`);
+        const cid = registerZbCellPayload({
+            kind: 'GATE_LANE',
+            laneCode: meta.code,
+            laneName: meta.name,
+            state: st
+        });
+
+        if (isOccupied) {
+            return `
+                <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                    class="p-2 rounded-xl border-2 border-amber-500 bg-amber-50 hover:bg-amber-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[82px] ${isSel ? 'ring-2 ring-[#0170b9]' : ''} ${flash ? 'twin-slot-live-flash' : ''}">
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="font-mono font-black text-[10.5px] text-slate-900">${meta.code}</span>
+                        <span class="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black">TERISI / OPEN</span>
+                    </div>
+                    <div class="mt-1">
+                        <div class="font-mono font-black text-[10.5px] text-blue-900 truncate"><i class="fa-solid fa-truck-front mr-1"></i>${escapeHtmlTwin(st.truck_plate || 'TRUK AKTIF')}</div>
+                        <div class="font-mono text-[9px] text-slate-700 truncate">${escapeHtmlTwin(st.container_number || 'Scan OCR...')}</div>
+                    </div>
+                    <div class="flex items-center justify-between text-[8px] font-mono text-amber-900 mt-1 pt-1 border-t border-amber-200">
+                        <span>${meta.has_weighbridge ? 'VGM 80T' : 'RFID/OCR'}</span>
+                        <span>${st.weight_kg ? (Number(st.weight_kg) / 1000).toFixed(1) + 'T' : 'Palang Buka'}</span>
+                    </div>
+                </button>
+            `;
+        }
+
+        return `
+            <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                class="p-2 rounded-xl border border-dashed border-emerald-400 bg-white hover:bg-emerald-50/80 text-center transition cursor-pointer flex flex-col items-center justify-between min-h-[82px] ${isSel ? 'ring-2 ring-[#0170b9]' : ''} ${flash ? 'twin-slot-live-flash' : ''}">
+                <div class="flex items-center justify-between w-full text-[9.5px] font-mono">
+                    <strong class="text-slate-700">${meta.code}</strong>
+                    ${meta.has_weighbridge ? '<span class="px-1 rounded bg-slate-100 text-slate-600 text-[8px] font-bold">80T</span>' : '<span class="text-[8px] text-slate-400">OCR</span>'}
+                </div>
+                <div class="my-1">
+                    <div class="text-[10px] font-black text-emerald-700 uppercase">LAJUR KOSONG</div>
+                    <div class="text-[8.5px] font-mono text-slate-400">Siaga Terima Truk</div>
+                </div>
+                <div class="w-full h-1.5 rounded-full bg-rose-500/75" title="Palang Barrier Tertutup (Aman)"></div>
+            </button>
+        `;
+    };
+
+    const inHtml = TWIN_GATE_LANES.filter(l => l.direction === 'IN').map(renderLaneCard).join('');
+    const outHtml = TWIN_GATE_LANES.filter(l => l.direction === 'OUT').map(renderLaneCard).join('');
+    const emptyLanesCnt = Math.max(0, TWIN_GATE_LANES.length - activeLanesCnt);
+
+    renderBlueprintKpis([
+        { label: 'Total Lajur', value: '10 Lajur', cls: 'bg-slate-50 border-slate-200 text-slate-800' },
+        { label: 'Lajur Aktif', value: `${activeLanesCnt} Terisi`, cls: 'bg-amber-50 border-amber-300 text-amber-900' },
+        { label: 'Lajur Kosong', value: `${emptyLanesCnt} Siaga`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
+        { label: 'Pre-Gate Queue', value: `${preQueue.length} Truk`, cls: 'bg-sky-50 border-sky-200 text-sky-800' }
+    ]);
+
+    const queuePills = preQueue.length > 0
+        ? preQueue.map(pq => `<span class="px-2 py-1 rounded-lg bg-sky-50 border border-sky-200 font-mono text-[9.5px] text-sky-900"><strong>${escapeHtmlTwin(pq.truck_plate)}</strong> &bull; ${escapeHtmlTwin(pq.container_number)} &rarr; Blok ${escapeHtmlTwin(pq.target_block || 'A')}</span>`).join('')
+        : '<span class="text-[10px] font-mono text-slate-400 italic">Tidak ada antrean pre-gate tertunda (Zero Congestion).</span>';
+
+    const outHistoryPills = recentOut.length > 0
+        ? recentOut.slice(0, 3).map(go => `<span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 font-mono text-[9px] text-slate-700">${escapeHtmlTwin(go.license_plate)} (${escapeHtmlTwin(go.container_number || '-')}) &#10003;</span>`).join('')
+        : '<span class="text-[9.5px] font-mono text-slate-400">Belum ada riwayat rilis baru</span>';
+
+    const vp = document.getElementById('zbBlueprintViewport');
+    if (vp) {
+        vp.innerHTML = `
+            <div class="bg-white/95 rounded-xl p-2.5 border border-sky-200 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10.5px] font-extrabold uppercase text-sky-900"><i class="fa-solid fa-arrow-down text-sky-600 mr-1"></i>Zona Inbound — 6 Lajur Gate-In (IN-01 s/d IN-06)</span>
+                    <span class="text-[9px] font-mono text-slate-500">Klik lajur = Zoom 3D</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">${inHtml}</div>
+            </div>
+
+            <div class="bg-white/95 rounded-xl p-2.5 border border-orange-200 space-y-1.5">
+                <div class="flex items-center justify-between">
+                    <span class="text-[10.5px] font-extrabold uppercase text-orange-900"><i class="fa-solid fa-arrow-up text-orange-600 mr-1"></i>Zona Outbound — 4 Lajur Gate-Out (OUT-01 s/d OUT-04)</span>
+                    <span class="text-[9px] font-mono text-slate-500">Interlock SPPB &amp; Lunas</span>
+                </div>
+                <div class="grid grid-cols-2 sm:grid-cols-4 gap-1.5">${outHtml}</div>
+            </div>
+
+            <div class="bg-white/90 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
+                <div class="text-[10px] font-extrabold uppercase text-slate-700">Antrean Pre-Advice Mendekat &amp; Gate-Out Terakhir</div>
+                <div class="flex flex-wrap gap-1.5">${queuePills}</div>
+                <div class="pt-1 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
+                    <span class="text-[9px] font-mono font-bold text-slate-400">Gate-Out Terakhir:</span>
+                    ${outHistoryPills}
+                </div>
+            </div>
+        `;
+    }
+}
+
+// 14D. DESAIN ARSITEKTUR INTERMODAL RAIL SIDING PASOSO (GERBONG DATAR KOSONG VS TERISI)
+function renderRailSidingBlueprint(physical) {
+    const iconEl = document.getElementById('zbHeaderIcon');
+    const titleEl = document.getElementById('zbHeaderTitle');
+    const subEl = document.getElementById('zbHeaderSubtitle');
+    if (iconEl) {
+        iconEl.className = 'w-8 h-8 rounded-xl bg-orange-600 text-white flex items-center justify-center text-sm shrink-0 shadow-2xs';
+        iconEl.innerHTML = '<i class="fa-solid fa-train"></i>';
+    }
+    if (titleEl) titleEl.textContent = 'Desain Jalur Rel Intermodal & Gerbong Datar PPCW';
+    if (subEl) subEl.textContent = 'Pemetaan Rangkaian Kereta Api Barang Pasoso & Kapasitas Gerbong Kosong vs Terisi';
+
+    const trains = (physical.trains && physical.trains.length > 0)
+        ? physical.trains
+        : [{ train_code: 'KA 2518', origin: 'CIDP Dry Port', destination: 'Pelabuhan Tg. Priok', total_wagons: 8, loaded_wagons: 0, status: 'LOADING' }];
+    const onRail = physical.on_rail_containers || [];
+    const rtg01 = (physical.equipment && physical.equipment['RTG-01']) ? physical.equipment['RTG-01'] : { status: 'idle' };
+
+    let totalWagonsAll = 0;
+    let loadedWagonsAll = 0;
+
+    let railIdxCursor = 0;
+    const consistsHtml = trains.slice(0, 2).map((tr, tIdx) => {
+        const totW = Math.max(4, Math.min(12, parseInt(tr.total_wagons || '8', 10) || 8));
+        const dbLoaded = Math.max(0, parseInt(tr.loaded_wagons || '0', 10) || 0);
+        totalWagonsAll += totW;
+
+        let wagonsHtml = `
+            <div class="p-2 rounded-xl bg-slate-900 text-white border-2 border-orange-500 flex flex-col justify-between min-h-[68px]">
+                <div class="flex items-center justify-between text-[9px] font-mono text-orange-400 font-bold">
+                    <span>LOKOMOTIF</span>
+                    <i class="fa-solid fa-train"></i>
+                </div>
+                <div class="font-mono font-black text-[10.5px]">CC 206-${13 + tIdx}</div>
+                <div class="text-[8.5px] font-mono text-emerald-400">${escapeHtmlTwin(tr.status || 'READY')}</div>
+            </div>
+        `;
+
+        let thisLoaded = 0;
+        for (let w = 1; w <= totW; w++) {
+            const wCode = `GRB-${String(w).padStart(2, '0')}`;
+            let assignedCtr = null;
+            if (railIdxCursor < onRail.length) {
+                assignedCtr = onRail[railIdxCursor++];
+            } else if (w <= dbLoaded && tIdx === 0) {
+                assignedCtr = {
+                    container_number: `KA${tr.train_code.replace(/\D/g, '') || '2518'}W0${w}`,
+                    size_type: '40FT HC',
+                    type: 'dry',
+                    owner: tr.destination || 'KAI Logistik',
+                    weight: 24200,
+                    status: 'on_rail',
+                    customs: 'SPPB_CLEARED',
+                    billing: 'PAID'
+                };
+            }
+
+            if (assignedCtr) {
+                thisLoaded++;
+                loadedWagonsAll++;
+                const cid = registerZbCellPayload({ kind: 'CONTAINER_OCCUPIED', data: assignedCtr });
+                const flash = recentChangedKeys.has(`CNT:${assignedCtr.container_number}`);
+                wagonsHtml += `
+                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                        class="p-2 rounded-xl border-2 border-indigo-600 bg-indigo-50 hover:bg-indigo-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[68px] ${flash ? 'twin-slot-live-flash' : ''}">
+                        <div class="flex items-center justify-between gap-1">
+                            <span class="text-[8.5px] font-mono font-black text-indigo-950">${wCode}</span>
+                            <span class="px-1 rounded bg-indigo-600 text-white text-[7.5px] font-black">TERISI</span>
+                        </div>
+                        <div class="font-mono font-black text-[9.5px] text-slate-900 truncate mt-1">${escapeHtmlTwin(assignedCtr.container_number)}</div>
+                        <div class="text-[8px] font-mono text-indigo-700">${(Number(assignedCtr.weight || 24000) / 1000).toFixed(1)}T • ${escapeHtmlTwin(assignedCtr.customs || 'SPPB')}</div>
+                    </button>
+                `;
+            } else {
+                const cid = registerZbCellPayload({
+                    kind: 'SLOT_EMPTY',
+                    addr: `${tr.train_code} • Gerbong Datar ${wCode} (KOSONG)`,
+                    note: 'Twistlock gerbong datar terbuka & kosong — siap pemuatan Lo-Lo kontainer oleh Gantry Crane RTG-01.'
+                });
+                wagonsHtml += `
+                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
+                        class="p-2 rounded-xl border border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[68px]">
+                        <span class="text-[8.5px] font-mono font-bold text-slate-600">${wCode}</span>
+                        <span class="text-[9.5px] font-black text-emerald-700 mt-0.5">KOSONG</span>
+                        <span class="text-[8px] font-mono text-slate-400">Siap Muat</span>
+                    </button>
+                `;
+            }
+        }
+
+        return `
+            <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-2">
+                <div class="flex items-center justify-between flex-wrap gap-1 text-[10px] font-mono">
+                    <div>
+                        <strong class="text-slate-900 text-[11px]">RANGKAIAN ${escapeHtmlTwin(tr.train_code)}</strong>
+                        <span class="text-slate-500 ml-1">(${escapeHtmlTwin(tr.origin || 'CIDP')} &rarr; ${escapeHtmlTwin(tr.destination || 'Pelabuhan')})</span>
+                    </div>
+                    <span><strong class="text-indigo-700">${thisLoaded} Terisi</strong> &bull; <strong class="text-emerald-700">${totW - thisLoaded} Gerbong Kosong</strong></span>
+                </div>
+                <div class="grid grid-cols-3 sm:grid-cols-5 gap-1.5 border-b-4 border-slate-600 pb-2">${wagonsHtml}</div>
+            </div>
+        `;
+    }).join('');
+
+    const emptyWagonsAll = Math.max(0, totalWagonsAll - loadedWagonsAll);
+    renderBlueprintKpis([
+        { label: 'Kapasitas Rel', value: `${totalWagonsAll} Gerbong`, cls: 'bg-slate-50 border-slate-200 text-slate-800' },
+        { label: 'Gerbong Terisi', value: `${loadedWagonsAll} Box`, cls: 'bg-indigo-50 border-indigo-300 text-indigo-900' },
+        { label: 'Gerbong Kosong', value: `${emptyWagonsAll} Kosong`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
+        { label: 'Gantry RTG-01', value: String(rtg01.status || 'STANDBY').toUpperCase(), cls: 'bg-amber-50 border-amber-200 text-amber-900' }
+    ]);
+
+    const vp = document.getElementById('zbBlueprintViewport');
+    if (vp) {
+        vp.innerHTML = `<div class="space-y-2.5">${consistsHtml}</div>`;
     }
 }
 

@@ -40,6 +40,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_beranda'     => 'Beranda Utama',
         'menu_twin'        => 'Peta 3D (Live)',
         'menu_integration' => 'Integrasi API',
+        'menu_ai_agent'    => 'AI Agent Otonom',
         'menu_denah'       => 'Denah 35 Ha',
         'menu_simulator'   => 'Simulator 3D',
         'menu_gate'        => 'Gerbang & Timbang',
@@ -194,6 +195,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_beranda'     => 'Home Overview',
         'menu_twin'        => '3D Live Map',
         'menu_integration' => 'API Integration',
+        'menu_ai_agent'    => 'AI Agent',
         'menu_denah'       => '35 Ha Plan',
         'menu_simulator'   => '3D Simulator',
         'menu_gate'        => 'Gate & Scale',
@@ -369,9 +371,10 @@ function get_localized_menu_clusters($lang = null): array {
 
     return [
         __('cluster_executive') => [
-            'beranda'   => ['icon' => 'fa-gauge-high', 'label' => __('menu_beranda'), 'zone' => 'EXEC'],
+            'beranda'     => ['icon' => 'fa-gauge-high', 'label' => __('menu_beranda'), 'zone' => 'EXEC'],
             'twin'        => ['icon' => 'fa-tower-broadcast', 'label' => __('menu_twin'), 'zone' => 'EXEC'],
-            'integration' => ['icon' => 'fa-network-wired', 'label' => __('menu_integration'), 'zone' => 'EXEC']
+            'integration' => ['icon' => 'fa-network-wired', 'label' => __('menu_integration'), 'zone' => 'EXEC'],
+            'ai_agent'    => ['icon' => 'fa-robot', 'label' => __('menu_ai_agent'), 'zone' => 'EXEC']
         ],
         __('cluster_tms') => [
             'gate'       => ['icon' => 'fa-archway', 'label' => __('menu_gate'), 'zone' => 'TMS'],

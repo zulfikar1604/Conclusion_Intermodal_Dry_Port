@@ -16,10 +16,7 @@
 # 2. Matikan Directory Listing agar struktur folder tidak terekspos
 Options -Indexes
 
-# 3. Sembunyikan Tanda Tangan Server
-ServerSignature Off
-
-# 4. Lindungi file konfigurasi, SQL, dan log sensitif dari akses langsung browser
+# 3. Lindungi file konfigurasi, SQL, dan log sensitif dari akses langsung browser
 <FilesMatch "^(\.gitignore|composer\.(json|lock)|.*\.sql|.*\.log)$">
     <IfModule mod_authz_core.c>
         Require all denied
