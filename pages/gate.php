@@ -29,19 +29,29 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
 
         if (isset($pdo)) {
             try {
-                // 1. Validasi Pabean (SPPB_CLEARED)
+                // 1. Validasi Pabean (SPPB_CLEARED) & Delivery Order (D/O RELEASED)
                 $customsCleared = true;
-                $customsStatus = 'SPPB_CLEARED';
-                $ctrCargo = 'dry';
-                $ctrBlock = '';
+                $doReleased     = true;
+                $customsStatus  = 'SPPB_CLEARED';
+                $doStatus       = 'RELEASED';
+                $ctrCargo       = 'dry';
+                $ctrBlock       = '';
+                $ctrLoad        = 'FULL';
                 if (!empty($ctr_num)) {
-                    $stmtCheckC = $pdo->prepare("SELECT customs_status, cargo_type, block FROM containers WHERE container_number = ? LIMIT 1");
+                    $stmtCheckC = $pdo->prepare("SELECT customs_status, cargo_type, block, load_status, flow_direction, do_status, do_valid_until FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheckC->execute([$ctr_num]);
                     $cData = $stmtCheckC->fetch(PDO::FETCH_ASSOC);
                     $customsStatus = $cData['customs_status'] ?? 'PENDING';
-                    $ctrCargo = $cData['cargo_type'] ?? 'dry';
-                    $ctrBlock = $cData['block'] ?? '';
-                    $customsCleared = ($cData && $customsStatus === 'SPPB_CLEARED');
+                    $ctrCargo      = $cData['cargo_type'] ?? 'dry';
+                    $ctrBlock      = $cData['block'] ?? '';
+                    $ctrLoad       = $cData['load_status'] ?? 'FULL';
+                    $doStatus      = $cData['do_status'] ?? 'RELEASED';
+                    $customsCleared = ($ctrLoad === 'EMPTY') || ($cData && $customsStatus === 'SPPB_CLEARED');
+                    if ($ctrLoad === 'FULL' && ($cData['flow_direction'] ?? 'IMPORT_FULL') === 'IMPORT_FULL') {
+                        $doExpired = !empty($cData['do_valid_until']) && strtotime($cData['do_valid_until'] . ' 23:59:59') < time();
+                        $doReleased = ($doStatus === 'RELEASED' && !$doExpired);
+                        if ($doExpired) $doStatus = 'EXPIRED';
+                    }
                 }
 
                 // 2. Validasi Billing (Tidak boleh ada satupun faktur PENDING / UNPAID untuk kontainer ini)
@@ -60,14 +70,25 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                     }
                 }
 
-                if (!empty($ctr_num) && (!$customsCleared || !$billingPaid)) {
+                // 3. Validasi Lift-On Alat Berat
+                $liftOnDone = true;
+                if (!empty($ctr_num)) {
+                    $stmtCheckL = $pdo->prepare("SELECT COUNT(*) FROM yard_events WHERE container_number = ? AND event_type = 'LIFT_ON_OUTBOUND'");
+                    $stmtCheckL->execute([$ctr_num]);
+                    $woDone = (int)$pdo->query("SELECT COUNT(*) FROM work_orders WHERE container_number = " . $pdo->quote($ctr_num) . " AND wo_type = 'LOAD_YARD_TO_TRUCK' AND status = 'COMPLETED'")->fetchColumn();
+                    $liftOnDone = (((int)$stmtCheckL->fetchColumn() + $woDone) > 0);
+                }
+
+                if (!empty($ctr_num) && (!$customsCleared || !$doReleased || !$billingPaid || !$liftOnDone)) {
                     $reasons = [];
-                    if (!$customsCleared) $reasons[] = "Bea Cukai belum SPPB_CLEARED (Status: $customsStatus)";
-                    if (!$billingPaid) $reasons[] = "Faktur Billing ERP belum lunas (Status: $billingStatus)";
+                    if (!$customsCleared) $reasons[] = "SPPB Bea Cukai belum terbit (Status: $customsStatus)";
+                    if (!$doReleased) $reasons[] = "Delivery Order (D/O) Shipping Line belum aktif ($doStatus)";
+                    if (!$billingPaid) $reasons[] = "Tagihan Invoice belum lunas ($billingStatus)";
+                    if (!$liftOnDone) $reasons[] = "Work Order pemuatan ke truk belum selesai di Alat Berat";
                     $gate_alert = [
                         'type' => 'error',
-                        'title' => 'Gate-Out Terkunci (Dual-Clearance Interlock)',
-                        'msg' => "Armada <strong>$plate</strong> ($ctr_num) ditahan di gerbang keluar: " . implode(' &amp; ', $reasons) . ". Selesaikan validasi di modul Bea Cukai dan/atau Billing terlebih dahulu."
+                        'title' => 'Gate-Out Ditolak Otomatis (Aturan Bisnis SPPB + D/O + Pembayaran)',
+                        'msg' => "Armada <strong>$plate</strong> ($ctr_num) ditolak di gerbang keluar: " . implode(' &bull; ', $reasons) . "."
                     ];
                 } else {
                     $out_lane = cidp_pick_gate_lane($pdo, 'OUT', [
@@ -128,32 +149,32 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                     $stmtIns->execute([$plate, $driver, $company, $ctr_num ?: null, $lane]);
                 }
 
-                // 2. Update atau masukkan status kontainer & akrual biaya
+                // 2. Update atau masukkan status kontainer ke ANTREAN LIFT-OFF & STACKING (in_transit) — belum ditumpuk di blok!
+                $gateOfficer = function_exists('getCurrentUser') ? (getCurrentUser()['name'] ?? 'Petugas Gate Inbound') : 'Petugas Gate Inbound';
                 if (!empty($ctr_num)) {
                     $stmtExC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtExC->execute([$ctr_num]);
                     if ($stmtExC->fetchColumn()) {
-                        $stmtUpC = $pdo->prepare("UPDATE containers SET status = 'in_yard', block = COALESCE(block, 'A'), bay = COALESCE(bay, 1), `row` = COALESCE(`row`, 1), tier = COALESCE(tier, 1), gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?");
+                        $stmtUpC = $pdo->prepare("UPDATE containers SET status = 'in_transit', block = 'GATE', bay = NULL, `row` = NULL, tier = NULL, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?");
                         $stmtUpC->execute([$ctr_num]);
                     } else {
-                        $stmtInC = $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, owner_company, status, block, bay, `row`, tier, customs_status, gate_in_time) VALUES (?, '45G1', '40HC', 'general', ?, 'in_yard', 'A', 1, 1, 1, 'PENDING', NOW())");
+                        $stmtInC = $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, owner_company, status, block, bay, `row`, tier, customs_status, gate_in_time) VALUES (?, '45G1', '40HC', 'dry', ?, 'in_transit', 'GATE', NULL, NULL, NULL, 'PENDING', NOW())");
                         $stmtInC->execute([$ctr_num, $company]);
                     }
-                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
-                    accrue_billing($pdo, $ctr_num, 'Lift-Off & Gate-In Handling', 'lolo_amount', 525000);
-                    accrue_billing($pdo, $ctr_num, 'Penumpukan Yard (Storage)', 'storage_amount', 275000);
+                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
+                    accrue_billing($pdo, $ctr_num, 'Pemeriksaan Gate-In & Timbang VGM', 'lolo_amount', 225000);
                 }
 
-                // 3. Catat ke yard_events dengan kode lajur spesifik (IN-01..IN-06)
-                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'HW-01 ANPR & OCR', ?, NOW())");
-                $stmtLog->execute([$ctr_num ?: '-', $lane, "[{$lane}] Deteksi loop induksi & ANPR {$lane}. Plat: $plate, Box: $ctr_num. Barrier gate terbuka otomatis."]);
+                // 3. Catat ke yard_events dengan kode lajur spesifik (IN-01..IN-06) & nama petugas
+                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, NOW())");
+                $stmtLog->execute([$ctr_num ?: '-', $lane, $gateOfficer, "[{$lane}] Gate-In diterima oleh {$gateOfficer}. Plat: $plate, Box: $ctr_num -> Menunggu Alokasi Slot Yard Planner."]);
 
                 get_live_twin_state($pdo, true);
 
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "⚡ Sensor ANPR & Loop Detector {$lane} Terpicu",
-                    'msg' => "Sensor pada <strong>{$lane}</strong> mendeteksi armada <strong>$plate</strong> melintasi induction loop. Kamera ANPR & OCR membaca nomor peti kemas <strong>$ctr_num</strong>. Palang gerbang <strong>{$lane}</strong> otomatis terangkat dan data armada tercatat <strong>in_yard</strong>!"
+                    'title' => "Tahap 2 Selesai: Gate-In {$lane} Sukses — Menunggu Alokasi Slot Yard",
+                    'msg' => "Armada <strong>$plate</strong> &amp; kontainer <strong>$ctr_num</strong> selesai diterima masuk melalui <strong>{$lane}</strong> oleh <strong>" . htmlspecialchars($gateOfficer) . "</strong> dan siap ditetapkan koordinat slot kosongnya (<strong>Tahap 3: Alokasi Slot Yard Planner</strong>).<br><a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 3: Tetapkan Slot Blok–Bay–Row–Tier di Lapangan Yard &rarr;</a>"
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Proses ANPR', 'msg' => $e->getMessage()];
@@ -211,55 +232,68 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
 
         if (isset($pdo)) {
             try {
-                // 1. Update status armada menjadi in_yard & simpan gate_lane
-                $dest = "Yard Blok " . $target_block;
-                $stmtUpT = $pdo->prepare("UPDATE trucks SET status = 'in_yard', gate_lane = ?, gate_in_time = NOW(), destination = ? WHERE id = ? OR license_plate = ?");
-                $stmtUpT->execute([$lane, $dest, $truck_id, $plate]);
+                $gateOfficer = function_exists('getCurrentUser') ? (getCurrentUser()['name'] ?? 'Petugas Gate Inbound') : 'Petugas Gate Inbound';
+                // 1. Update atau sisipkan truk menjadi in_yard & simpan gate_lane
+                $dest = !empty($ctr_num) ? ("Menuju Lift-Off Blok " . $target_block) : ("Lift-On Ambil Kontainer Blok " . $target_block);
+                if ($truck_id > 0) {
+                    $stmtUpT = $pdo->prepare("UPDATE trucks SET status = 'in_yard', gate_lane = ?, gate_in_time = NOW(), destination = ?, weight_gross = ?, weight_tare = ? WHERE id = ?");
+                    $stmtUpT->execute([$lane, $dest, $gross, $tare, $truck_id]);
+                } else {
+                    $chkT = $pdo->prepare("SELECT id FROM trucks WHERE license_plate = ? LIMIT 1");
+                    $chkT->execute([$plate]);
+                    $tidEx = (int)$chkT->fetchColumn();
+                    if ($tidEx > 0) {
+                        $pdo->prepare("UPDATE trucks SET status = 'in_yard', gate_lane = ?, gate_in_time = NOW(), destination = ?, container_number = COALESCE(NULLIF(?,''), container_number), weight_gross = ?, weight_tare = ? WHERE id = ?")
+                            ->execute([$lane, $dest, $ctr_num, $gross, $tare, $tidEx]);
+                    } else {
+                        $drvIn = trim($_POST['driver_name'] ?? 'Pengemudi Terdaftar');
+                        $cmpIn = trim($_POST['company'] ?? 'Ekspedisi Mitra CIDP');
+                        $pdo->prepare("INSERT INTO trucks (license_plate, driver_name, company, mission_type, job_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time, created_at) VALUES (?, ?, ?, ?, 'drop_off', ?, ?, ?, ?, ?, ?, 'in_yard', NOW(), NOW())")
+                            ->execute([$plate, $drvIn, $cmpIn, $mission, $ctr_num ?: null, $target_block, $dest, $gross, $tare, $lane]);
+                    }
+                }
 
-                // 2. Jika membawa kontainer (Laden In / Empty Return / Dual Cycle), perbarui atau masukkan kontainer
+                // 2. Jika membawa kontainer, masukkan ke status 'in_transit' (Menunggu Putaway ke Blok di Lapangan Yard!)
                 if (!empty($ctr_num)) {
                     $stmtCheckC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheckC->execute([$ctr_num]);
                     $exC = $stmtCheckC->fetch(PDO::FETCH_ASSOC);
 
                     if ($exC) {
-                        $stmtUpC = $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = COALESCE(bay, 1), `row` = COALESCE(`row`, 1), tier = COALESCE(tier, 1), gross_weight_kg = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?");
-                        $stmtUpC->execute([$target_block, $net > 0 ? $net : $gross, $ctr_num]);
+                        $stmtUpC = $pdo->prepare("UPDATE containers SET status = 'in_transit', block = 'GATE', bay = NULL, `row` = NULL, tier = NULL, gross_weight_kg = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?");
+                        $stmtUpC->execute([$net > 0 ? $net : $gross, $ctr_num]);
                     } else {
                         $type = ($gross > 20000) ? '40HC' : '20GP';
-                        $customs = ($mission === 'drop_export') ? 'EXPORT_READY' : 'SPPB_CLEARED';
-                        $stmtInsC = $pdo->prepare("INSERT INTO containers (container_number, size_type, status, block, bay, `row`, tier, iso_code, gross_weight_kg, customs_status, gate_in_time) VALUES (?, ?, 'in_yard', ?, 4, 2, 1, '45G1', ?, ?, NOW())");
-                        $stmtInsC->execute([$ctr_num, $type, $target_block, $net > 0 ? $net : $gross, $customs]);
+                        $customs = ($mission === 'empty_return') ? 'SPPB_CLEARED' : 'PENDING';
+                        $cargoT  = ($mission === 'empty_return') ? 'empty' : trim($_POST['cargo_type'] ?? 'dry');
+                        $stmtInsC = $pdo->prepare("INSERT INTO containers (container_number, size_type, cargo_type, status, block, bay, `row`, tier, iso_code, gross_weight_kg, customs_status, gate_in_time) VALUES (?, ?, ?, 'in_transit', 'GATE', NULL, NULL, NULL, '45G1', ?, ?, NOW())");
+                        $stmtInsC->execute([$ctr_num, $type, $cargoT, $net > 0 ? $net : $gross, $customs]);
                     }
-                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
-                    accrue_billing($pdo, $ctr_num, 'Weighbridge VGM & Lift-Off Handling', 'lolo_amount', 525000);
-                    accrue_billing($pdo, $ctr_num, 'Penumpukan Yard (Storage Blok ' . $target_block . ')', 'storage_amount', 275000);
+                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
+                    accrue_billing($pdo, $ctr_num, 'Gate-In & Timbangan 80T SOLAS VGM', 'lolo_amount', 275000);
                 }
 
-                // 3. Catat audit event ke yard_events (ANPR Gate-In & SOLAS VGM) dengan equipment_id = $lane
-                $stmtLog1 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'HW-01 ANPR & OCR', ?, NOW())");
-                $stmtLog1->execute([$ctr_num ?: '-', $lane, "[{$lane}] Deteksi ANPR {$lane} untuk $plate (Misi: $mission). Palang masuk terbuka otomatis."]);
+                // 3. Catat audit event ke yard_events (ANPR Gate-In & SOLAS VGM) beserta nama petugas
+                $stmtLog1 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, NOW())");
+                $stmtLog1->execute([$ctr_num ?: '-', $lane, $gateOfficer, "[{$lane}] Diterima masuk oleh {$gateOfficer} untuk armada $plate (Rekomendasi Blok $target_block)."]);
 
                 if ($gross > 0 && !empty($ctr_num)) {
-                    $stmtLog2 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, billable_amount, notes, created_at) VALUES ('VGM_WEIGHED', ?, ?, 'HW-04 Weighbridge 80T', 75000, ?, NOW())");
-                    $stmtLog2->execute([$ctr_num, $lane, "[{$lane}] SOLAS VGM Verified: Bruto " . number_format($gross, 0, ',', '.') . " kg, Tara " . number_format($tare, 0, ',', '.') . " kg, Netto " . number_format($net, 0, ',', '.') . " kg untuk $plate ke Blok $target_block."]);
+                    $stmtLog2 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('VGM_WEIGHED', ?, ?, 'GATE', ?, 75000, ?, NOW())");
+                    $stmtLog2->execute([$ctr_num, $lane, $gateOfficer, "[{$lane}] SOLAS VGM Sah: Bruto " . number_format($gross, 0, ',', '.') . " kg, Netto " . number_format($net, 0, ',', '.') . " kg -> Menunggu Alokasi Slot di Lapangan Yard (Rekomendasi Blok $target_block)."]);
                 }
 
                 get_live_twin_state($pdo, true);
 
-                $mission_labels = [
-                    'drop_export' => 'Skenario 1: Drop-Off Ekspor (Laden In)',
-                    'pick_import' => 'Skenario 2: Pick-Up Impor (Chassis In)',
-                    'empty_return' => 'Skenario 3: Drop Kosong (Empty Return)',
-                    'empty_release' => 'Skenario 4: Pick-Up Kosong (Empty Release)',
-                    'dual_cycle' => 'Skenario 5: Dual Cycle (Drop Ekspor & Ambil Impor)'
-                ];
-                $mission_label = $mission_labels[$mission] ?? $mission;
+                $nextBtnHtml = !empty($ctr_num)
+                    ? "<a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 3: Alokasi Slot Kosong Kontainer {$ctr_num} di Lapangan Yard &rarr;</a>"
+                    : "<a href='dashboard.php?page=gate&focus=out#stasiunGateOut' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-2xs'>Lanjut ke Tabel Rilis Gate-Out &darr;</a>";
 
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "⚡ Sukses Gate-In 1-Click: $plate ($mission_label)",
-                    'msg' => "Armada <strong>$plate</strong> berhasil diproses masuk gerbang melalui <strong>$lane</strong>.<br>Kamera ANPR membaca plat nomor, jembatan timbang merekam bobot <strong>" . number_format($gross, 0, ',', '.') . " kg</strong> (SOLAS VGM Sah), dan tiket yard diterbitkan menuju <strong>Blok $target_block</strong>. Palang {$lane} otomatis terangkat!"
+                    'title' => "Tahap 2 Selesai: Gate-In & Timbang VGM Berhasil ($plate)",
+                    'msg' => "Armada <strong>$plate</strong>" . ($ctr_num ? " membawa <strong>$ctr_num</strong>" : " (Chassis Pengambil)") . " diterima melalui <strong>$lane</strong> dengan bobot <strong>" . number_format($gross, 0, ',', '.') . " kg</strong> (Petugas: <strong>" . htmlspecialchars($gateOfficer) . "</strong>)."
+                        . (!empty($ctr_num) ? " Silakan tetapkan koordinat slot kosong di <strong>Lapangan Yard (Blok $target_block)</strong> sebelum dieksekusi alat berat." : "")
+                        . "<br>{$nextBtnHtml}"
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Gate-In', 'msg' => $e->getMessage()];
@@ -283,21 +317,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                         $stmtExC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
                         $stmtExC->execute([$bt['container_number']]);
                         if ($stmtExC->fetchColumn()) {
-                            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = COALESCE(bay, 1), `row` = COALESCE(`row`, 1), tier = COALESCE(tier, 1), gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")->execute([$t_blk, $bt['container_number']]);
+                            $pdo->prepare("UPDATE containers SET status = 'in_transit', block = 'GATE', bay = NULL, `row` = NULL, tier = NULL, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")->execute([$bt['container_number']]);
                         } else {
-                            $pdo->prepare("INSERT INTO containers (container_number, size_type, status, block, bay, `row`, tier, iso_code, gross_weight_kg, customs_status, gate_in_time) VALUES (?, '40HC', 'in_yard', ?, 1, 1, 1, '45G1', 26000, 'SPPB_CLEARED', NOW())")->execute([$bt['container_number'], $t_blk]);
+                            $pdo->prepare("INSERT INTO containers (container_number, size_type, status, block, bay, `row`, tier, iso_code, gross_weight_kg, customs_status, gate_in_time) VALUES (?, '40HC', 'in_transit', 'GATE', NULL, NULL, NULL, '45G1', 26000, 'PENDING', NOW())")->execute([$bt['container_number']]);
                         }
-                        $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ? OR truck_plate = ?")->execute([$bt['container_number'], $bt['license_plate']]);
-                        accrue_billing($pdo, $bt['container_number'], 'Batch Gate-In & Lift-Off Handling', 'lolo_amount', 525000);
-                        accrue_billing($pdo, $bt['container_number'], 'Penumpukan Yard (Storage)', 'storage_amount', 275000);
+                        $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$bt['container_number'], $bt['license_plate']]);
+                        accrue_billing($pdo, $bt['container_number'], 'Batch Gate-In & Timbang VGM', 'lolo_amount', 275000);
                     }
                     $count++;
                 }
                 get_live_twin_state($pdo, true);
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "⚡ Batch Gate-In Selesai ($count Armada)",
-                    'msg' => "Seluruh $count armada antrean terjadwal (Pre-Advice Queue) telah didistribusikan ke 6 lajur Gate-In (`IN-01..IN-06`) dan diproses masuk terminal yard!"
+                    'title' => "Batch Gate-In Selesai ($count Armada Menunggu Alokasi Slot Yard)",
+                    'msg' => "Seluruh $count armada terjadwal telah melewati 6 lajur Gate-In (`IN-01..IN-06`) dan siap ditetapkan koordinat slotnya oleh Yard Planner!<br><a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs'>Lanjut Tahap 3: Alokasi Slot Kosong di Lapangan Yard &rarr;</a>"
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Batch Gate-In', 'msg' => $e->getMessage()];
@@ -306,23 +339,11 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
     } elseif ($_POST['gate_action'] === 'reset_demo_queue') {
         if (isset($pdo)) {
             try {
-                $pdo->exec("DELETE FROM trucks WHERE license_plate IN ('B 9481 UIX', 'B 9120 KLP', 'B 9833 TRK', 'B 9502 PQR', 'B 9044 XZW')");
-                $demo_queuing = [
-                    ['B 9481 UIX', 'PT Samudera Pratama Logistik', 'Budi Santoso', 'drop_export', 'drop_off', 'MSKU9821450', 'B', 'Pabrik Cikarang Jababeka', 32450.00, 14200.00, 'IN-01'],
-                    ['B 9120 KLP', 'PT Dunex Express Indonesia', 'Bambang Supriyadi', 'pick_import', 'pick_up', NULL, 'A', 'Pabrik MM2100 Cibitung', 14200.00, 14200.00, 'IN-04'],
-                    ['B 9833 TRK', 'PT Cipta Krida Logistik', 'Dedi Suryanto', 'empty_return', 'drop_off', 'TEMU6543210', 'C', 'Pabrik KIIC Karawang', 16500.00, 14100.00, 'IN-05'],
-                    ['B 9502 PQR', 'PT Puninar Jaya', 'Hendra Setiawan', 'empty_release', 'pick_up', NULL, 'C', 'Pabrik EJIP Cikarang', 14100.00, 14100.00, 'IN-04'],
-                    ['B 9044 XZW', 'PT Kamadjaja Logistics', 'Wahyu Pratama', 'dual_cycle', 'drop_off', 'SUDU5544332', 'B', 'Pabrik GIIC Deltamas', 33100.00, 14300.00, 'IN-02']
-                ];
-                $stmtIns = $pdo->prepare("INSERT INTO trucks (license_plate, company, driver_name, mission_type, job_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'queuing', NOW())");
-                foreach ($demo_queuing as $row) {
-                    $stmtIns->execute($row);
-                }
-                get_live_twin_state($pdo, true);
+                $resRst = cidp_reset_all_to_pregate($pdo);
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => 'Antrean Pra-Gate Berhasil Direset',
-                    'msg' => '5 Skenario Truk Terjadwal (Pre-Advice Queue) siap diuji kembali!'
+                    'title' => 'Terminal Dikosongkan & Dimulai dari Awal (Pre-Gate)',
+                    'msg' => htmlspecialchars($resRst['message'])
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Reset Antrean', 'msg' => $e->getMessage()];
@@ -331,13 +352,60 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
     }
 }
 
-// Ambil antrian truk terjadwal (Pre-Advised / Queuing) untuk Gate In
+// Ambil antrian truk terjadwal (Pre-Advised / Queuing) untuk Gate In + sinkron booking dari Integrasi API (Zero Re-Entry)
 $queuing_trucks = [];
+$outbound_ready_containers = [];
 try {
     $stmtQ = $pdo->query("SELECT * FROM trucks WHERE status IN ('scheduled', 'queuing') ORDER BY id ASC");
     $queuing_trucks = $stmtQ->fetchAll(PDO::FETCH_ASSOC);
+
+    $seenPlates = [];
+    foreach ($queuing_trucks as $qtRow) {
+        $seenPlates[strtoupper(trim((string)($qtRow['license_plate'] ?? '')))] = true;
+    }
+
+    // Gabungkan otomatis booking SCHEDULED/HOLD_ANOMALY dari tabel preadvice (Tahap 1 Integrasi API) yang belum masuk
+    $stmtPaQ = $pdo->query("SELECT * FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY') ORDER BY id DESC LIMIT 12");
+    foreach ($stmtPaQ->fetchAll(PDO::FETCH_ASSOC) as $paItem) {
+        $plKey = strtoupper(trim((string)($paItem['truck_plate'] ?? '')));
+        if ($plKey === '' || isset($seenPlates[$plKey])) continue;
+        $seenPlates[$plKey] = true;
+        $queuing_trucks[] = [
+            'id'               => 0,
+            'license_plate'    => $paItem['truck_plate'],
+            'driver_name'      => $paItem['driver_name'] ?: 'Sopir Pre-Advice EDI',
+            'company'          => $paItem['company'] ?: ($paItem['owner_company'] ?: 'Mitra Pelayaran EDI'),
+            'mission_type'     => ($paItem['job_type'] ?? 'drop_off') === 'pick_up' ? 'pick_import' : (($paItem['cargo_type'] ?? '') === 'empty' ? 'empty_return' : 'drop_export'),
+            'job_type'         => $paItem['job_type'] ?? 'drop_off',
+            'container_number' => $paItem['container_number'],
+            'cargo_type'       => $paItem['cargo_type'] ?? 'dry',
+            'target_block'     => $paItem['target_block'] ?: 'B',
+            'weight_gross'     => (float)($paItem['actual_weight_kg'] ?: ($paItem['declared_weight_kg'] ?: 28500)),
+            'weight_tare'      => 14000,
+            'gate_lane'        => ($paItem['cargo_type'] === 'reefer' || $paItem['cargo_type'] === 'dg') ? 'IN-06' : 'IN-01',
+            'pre_gate_code'    => $paItem['pre_gate_code'],
+            'anomaly_code'     => $paItem['anomaly_code'] ?? null,
+            'anomaly_title'    => $paItem['anomaly_title'] ?? null,
+            'resolution_status'=> $paItem['resolution_status'] ?? 'NONE',
+        ];
+    }
+
+    // Ambil daftar kontainer aktif di Yard untuk Stasiun Gate-Out (Tahap 7B: wajib SPPB + Lunas + Sudah Lift-On oleh Alat Berat)
+    $stmtOutC = $pdo->query("
+        SELECT c.*,
+               COALESCE((SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1), CONCAT('B ', 9100 + (c.id % 800), ' KLR')) AS out_plate,
+               COALESCE((SELECT t.id FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1), 0) AS out_truck_id,
+               (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
+               (SELECT COUNT(*) FROM yard_events ye WHERE ye.container_number = c.container_number AND ye.event_type IN ('LIFT_ON_OUTBOUND','PICKING_OUTBOUND')) AS lifton_done
+        FROM containers c
+        WHERE c.status = 'in_yard'
+        ORDER BY (c.customs_status = 'SPPB_CLEARED' AND (SELECT COUNT(*) FROM billing_invoices b2 WHERE b2.container_number = c.container_number AND b2.payment_status <> 'PAID') = 0) DESC, c.id DESC
+        LIMIT 15
+    ");
+    $outbound_ready_containers = $stmtOutC->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {
     $queuing_trucks = [];
+    $outbound_ready_containers = [];
 }
 
 // Ambil data truk dari database untuk telemetri gerbang
@@ -387,415 +455,38 @@ $gate_info = [
     'status' => 'Modul Aktif & Terintegrasi Sensor'
 ];
 
-// Data Hardware 26 Item
-$hardware_list = [
-    [
-        'no' => 1,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'Kamera ANPR Gate',
-        'model' => 'Hikvision DS-TCG406-E / Seri ANPR',
-        'spesifikasi' => 'Pembacaan plat nomor otomatis, capture kendaraan, outdoor IP67, integrasi barrier gate & YMS',
-        'harga' => 16000000,
-        'harga_label' => 'Rp 16.000.000',
-        'unit' => 10,
-        'unit_label' => '10 unit (6 In / 4 Out)',
-        'subtotal' => 160000000,
-        'subtotal_label' => 'Rp 160.000.000',
-        'link' => 'https://www.hikvision.com/id/products/parking-management/vehicle-access-control-management/anpr-cameras/ds-tcg406-e/'
-    ],
-    [
-        'no' => 2,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'Kamera OCR Kontainer',
-        'model' => 'Hikvision iDS-TCV300-A6I / OCR Portal',
-        'spesifikasi' => 'Membaca nomor kontainer ISO 6346 (4 huruf + 7 angka), multi-angle recognition, integrasi gate system',
-        'harga' => 55000000,
-        'harga_label' => 'Rp 55.000.000',
-        'unit' => 6,
-        'unit_label' => '6 unit (6 Portal In)',
-        'subtotal' => 330000000,
-        'subtotal_label' => 'Rp 330.000.000',
-        'link' => 'https://www.hikvision.com/id/products/ITS-Products/Checkpoint-Systems/Checkpoint-Capture-Units/ids-tcv300-a6i/'
-    ],
-    [
-        'no' => 3,
-        'kategori' => 'Keamanan & Bea Cukai',
-        'tipe' => 'blueprint',
-        'nama' => 'CCTV Yard 4 MP',
-        'model' => 'Hikvision DS-2CD2046G2H-IU',
-        'spesifikasi' => '4 MP, IP67 weatherproof, IR night vision, PoE, monitoring area penumpukan umum',
-        'harga' => 3500000,
-        'harga_label' => 'Rp 3.500.000',
-        'unit' => 32,
-        'unit_label' => '32 unit',
-        'subtotal' => 112000000,
-        'subtotal_label' => 'Rp 112.000.000',
-        'link' => 'https://www.hikvision.com/en/products/IP-Products/Network-Cameras/Pro-Series-EasyIP-/ds-2cd2046g2h-i-u-/'
-    ],
-    [
-        'no' => 4,
-        'kategori' => 'Keamanan & Bea Cukai',
-        'tipe' => 'blueprint',
-        'nama' => 'CCTV Yard 8 MP',
-        'model' => 'Hikvision DS-2CD2T87G2H-LI',
-        'spesifikasi' => '8 MP / 4K UHD, ColorVu night vision, outdoor IP67, perimeter boundary monitoring',
-        'harga' => 6500000,
-        'harga_label' => 'Rp 6.500.000',
-        'unit' => 16,
-        'unit_label' => '16 unit',
-        'subtotal' => 104000000,
-        'subtotal_label' => 'Rp 104.000.000',
-        'link' => 'https://www.hikvision.com/id/products/IP-Products/Network-Cameras/Pro-Series-EasyIP-/ds-2cd2t87g2h-li/?subName=DS-2CD2T87G2H-LI'
-    ],
-    [
-        'no' => 5,
-        'kategori' => 'Keamanan & Bea Cukai',
-        'tipe' => 'blueprint',
-        'nama' => 'CCTV PTZ 360°',
-        'model' => 'Hikvision DS-2SE4C425MWG-E/14 TandemVu',
-        'spesifikasi' => 'Pan-tilt-zoom 25x optical zoom, dual-channel panoramic + PTZ, pemantauan area luas 360°',
-        'harga' => 10300000,
-        'harga_label' => 'Rp 10.300.000',
-        'unit' => 8,
-        'unit_label' => '8 unit',
-        'subtotal' => 82400000,
-        'subtotal_label' => 'Rp 82.400.000',
-        'link' => 'https://www.hikvision.com/id/products/IP-Products/PTZ-Cameras/Pro-Series/ds-2se4c425mwg-e-14-f0-/'
-    ],
-    [
-        'no' => 6,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'Weighbridge / VGM Scale',
-        'model' => 'Fangda Electronic Truck Scale 80 Ton',
-        'spesifikasi' => 'Jembatan timbang kendaraan kapasitas 80 ton, digital load cell indicator, sertifikasi SOLAS VGM, integrasi YMS',
-        'harga' => 267000000,
-        'harga_label' => 'Rp 267.000.000',
-        'unit' => 4,
-        'unit_label' => '4 unit (IN-01..03 & IN-06)',
-        'subtotal' => 1068000000,
-        'subtotal_label' => 'Rp 1.068.000.000',
-        'link' => 'https://cnfjkeda.en.made-in-china.com/product/aQRUXTBbvLYe/China-60-Ton-80-Ton-Weighbridge-Price-Electronic-Truck-Scale.html'
-    ],
-    [
-        'no' => 7,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'RFID Reader Long-Range',
-        'model' => 'Long-Range UHF RFID Reader (20m)',
-        'spesifikasi' => 'Frekuensi 860-960 MHz, jarak baca hingga 20 meter, identifikasi e-Pass driver & armada truk otomatis',
-        'harga' => 3000000,
-        'harga_label' => 'Rp 3.000.000',
-        'unit' => 10,
-        'unit_label' => '10 unit (6 In / 4 Out)',
-        'subtotal' => 30000000,
-        'subtotal_label' => 'Rp 30.000.000',
-        'link' => 'https://www.orbitadigital.com/en/access-controls/accessories/19689-uhf-reader-20m-access-reader-uhf-tag-access-range-up-to-20-m.html'
-    ],
-    [
-        'no' => 8,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'blueprint',
-        'nama' => 'RFID Tag UHF ISO',
-        'model' => 'RFID UHF ID Tag ISO (TRANSIT & ATEX)',
-        'spesifikasi' => 'Tag pasif UHF anti-metal standar ISO 18000-6C, identitas truk mitra / kartu akses pengemudi',
-        'harga' => 690000,
-        'harga_label' => 'Rp 690.000 / pack',
-        'unit' => 50,
-        'unit_label' => '50 pack (500 tags)',
-        'subtotal' => 34500000,
-        'subtotal_label' => 'Rp 34.500.000',
-        'link' => 'https://www.ebay.com/itm/316860017458'
-    ],
-    [
-        'no' => 9,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'blueprint',
-        'nama' => 'Automatic Barrier Gate',
-        'model' => 'High-Speed Automatic Barrier Gate',
-        'spesifikasi' => 'Palang otomatis 3 meter, motor DC brushless (kecepatan buka 1-1.5 detik), sensor loop detector, integrasi ANPR/RFID',
-        'harga' => 60000000,
-        'harga_label' => 'Rp 60.000.000',
-        'unit' => 10,
-        'unit_label' => '10 unit (6 In / 4 Out)',
-        'subtotal' => 600000000,
-        'subtotal_label' => 'Rp 600.000.000',
-        'link' => 'https://jutaigateopener.en.made-in-china.com/product/MObfpFLKLorl/China-Automatic-Barrier-Gate-with-Single-Bar-Gate-Arm-Barrier-Automatic-Parking-Gate-Barrier.html'
-    ],
-    [
-        'no' => 10,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'LED Information Display',
-        'model' => 'Outdoor P6/P8 Industrial LED Display',
-        'spesifikasi' => 'Menampilkan nomor gate, instruksi sopir ("SILAHKAN MASUK"), nomor kontainer, dan blok tujuan yard',
-        'harga' => 47000000,
-        'harga_label' => 'Rp 47.000.000',
-        'unit' => 10,
-        'unit_label' => '10 unit (6 In / 4 Out)',
-        'subtotal' => 470000000,
-        'subtotal_label' => 'Rp 470.000.000',
-        'link' => 'https://chipshow.en.made-in-china.com/product/KYarZvkHyFhd/China-Sc-Smart-P6-67-Outdoor-LED-Display-for-Wall-Mounted-Advertising.html'
-    ],
-    [
-        'no' => 11,
-        'kategori' => 'Core Datacenter & Jaringan',
-        'tipe' => 'blueprint',
-        'nama' => 'Industrial Network Switch',
-        'model' => 'Managed Industrial PoE+ Gigabit Switch',
-        'spesifikasi' => 'Switch industri 16/24-Port PoE+ Gigabit, casing logam IP40, tahan suhu ekstrem lapangan, redundant power input',
-        'harga' => 10000000,
-        'harga_label' => 'Rp 10.000.000',
-        'unit' => 12,
-        'unit_label' => '12 unit',
-        'subtotal' => 120000000,
-        'subtotal_label' => 'Rp 120.000.000',
-        'link' => 'https://global.microless.com/product/tp-link-jetstream-48-port-gigabit-l2-managed-switch-with-4-gigabit-sfp-slots-t2600g-52ts-tl-sg3452/'
-    ],
-    [
-        'no' => 12,
-        'kategori' => 'Intermodal Rail Siding',
-        'tipe' => 'blueprint',
-        'nama' => 'Access Point Outdoor',
-        'model' => 'Ubiquiti U7 Pro Outdoor / UniFi WiFi 7 AP',
-        'spesifikasi' => 'Tri-Band WiFi 7 outdoor, casing IP67 weatherproof, jangkauan luas untuk konektivitas VMT & PDA di yard',
-        'harga' => 7200000,
-        'harga_label' => 'Rp 7.200.000',
-        'unit' => 18,
-        'unit_label' => '18 unit (Yard & Rail)',
-        'subtotal' => 129600000,
-        'subtotal_label' => 'Rp 129.600.000',
-        'link' => 'https://www.aloinfousa.com/products/ubiquiti-networks-unifi-u7-pro-outdoor-tri-band-wi-fi-7-access-point'
-    ],
-    [
-        'no' => 13,
-        'kategori' => 'Core Datacenter & Jaringan',
-        'tipe' => 'blueprint',
-        'nama' => 'Server NVR & Database',
-        'model' => 'Hikvision DS-9664NI-M16/R 64-Ch NVR & Server',
-        'spesifikasi' => 'NVR 64-Channel 4K, 16 SATA bay, redundant PSU, rekaman CCTV yard & gate, integrasi database YMS',
-        'harga' => 102000000,
-        'harga_label' => 'Rp 102.000.000',
-        'unit' => 2,
-        'unit_label' => '2 unit (Primary + Backup)',
-        'subtotal' => 204000000,
-        'subtotal_label' => 'Rp 204.000.000',
-        'link' => 'https://www.orbitadigital.com/en/cctv-ip/ip-nvr-recorders/56602-hikvision-solutions-ds-9664ni-m16-r-hikvision-nvr-recorder-64-ch-ip-solutions-maximum.html'
-    ],
-    [
-        'no' => 14,
-        'kategori' => 'Core Datacenter & Jaringan',
-        'tipe' => 'blueprint',
-        'nama' => 'UPS Online Rackmount',
-        'model' => 'APC Smart-UPS SRT 5000VA RM 230V (SRT5KRMXLI)',
-        'spesifikasi' => 'UPS On-Line double conversion 5kVA/4.5kW, rackmount 3U, backup daya darurat server & gate automation',
-        'harga' => 81000000,
-        'harga_label' => 'Rp 81.000.000',
-        'unit' => 4,
-        'unit_label' => '4 unit (Server & Gate)',
-        'subtotal' => 324000000,
-        'subtotal_label' => 'Rp 324.000.000',
-        'link' => 'https://www.monotaro.id/items/s013485894.html'
-    ],
-    [
-        'no' => 15,
-        'kategori' => 'Core Datacenter & Jaringan',
-        'tipe' => 'blueprint',
-        'nama' => 'Barcode / QR Scanner',
-        'model' => 'Zebra Symbol LS2208 Handheld Scanner',
-        'spesifikasi' => 'Laser barcode/QR scanner 1D/2D, USB, scan dokumen surat jalan, gate pass, e-Ticket booking pos sekuriti',
-        'harga' => 1600000,
-        'harga_label' => 'Rp 1.600.000',
-        'unit' => 8,
-        'unit_label' => '8 unit (Loket & Pos)',
-        'subtotal' => 12800000,
-        'subtotal_label' => 'Rp 12.800.000',
-        'link' => 'https://www.monotaro.id/items/s003425886.html'
-    ],
-    [
-        'no' => 16,
-        'kategori' => 'Cold Chain Reefer',
-        'tipe' => 'blueprint',
-        'nama' => 'Thermal Camera Reefer',
-        'model' => 'Hikvision DS-2TD2636B-13/P Thermal & Optical',
-        'spesifikasi' => 'Pemantauan suhu permukaan reefer container, deteksi dini overheat kompresor & alarm kebakaran cold chain',
-        'harga' => 30000000,
-        'harga_label' => 'Rp 30.000.000',
-        'unit' => 4,
-        'unit_label' => '4 unit (Reefer Yard)',
-        'subtotal' => 120000000,
-        'subtotal_label' => 'Rp 120.000.000',
-        'link' => 'https://www.hikvision.com/en/products/Thermal-Products/Thermography-thermal-cameras/temperature-screening-series/ds-2td2636b-13-p/'
-    ],
-    [
-        'no' => 17,
-        'kategori' => 'Intermodal Rail Siding',
-        'tipe' => 'blueprint',
-        'nama' => 'GPS Tracker Truck & Asset',
-        'model' => 'Teltonika TAT240 4G LTE Asset Tracker',
-        'spesifikasi' => 'Pelacak posisi armada truk real-time, 4G Cat M1/NB-IoT, baterai internal otonom, tracking perjalanan Priok - Cikarang',
-        'harga' => 2500000,
-        'harga_label' => 'Rp 2.500.000 / unit',
-        'unit' => 40,
-        'unit_label' => '40 unit',
-        'subtotal' => 100000000,
-        'subtotal_label' => 'Rp 100.000.000',
-        'link' => 'https://www.slapukas.lt/ee/teltonika-tat240'
-    ],
-    [
-        'no' => 18,
-        'kategori' => 'Otomasi Gate',
-        'tipe' => 'live',
-        'nama' => 'Industrial Edge AI PC Gate',
-        'model' => 'Advantech ARK-3532 / Neousys Nuvo-9000 Fanless',
-        'spesifikasi' => 'Intel Core i7, Fanless Rugged, suhu -20°C s/d 60°C, catu daya 9-48V DC, IP40, Dual GbE PoE, 4x COM RS-232/422/485 untuk Timbangan & PLC Gate',
-        'harga' => 42000000,
-        'harga_label' => 'Rp 42.000.000',
-        'unit' => 4,
-        'unit_label' => '4 unit (Gate Lanes)',
-        'subtotal' => 168000000,
-        'subtotal_label' => 'Rp 168.000.000',
-        'link' => 'https://www.advantech.com/en/products/fanless-embedded-box-pcs/ark-3532/'
-    ],
-    [
-        'no' => 19,
-        'kategori' => 'Keamanan & Bea Cukai',
-        'tipe' => 'blueprint',
-        'nama' => 'Gantry Container X-Ray',
-        'model' => 'Nuctech MB1215DE / Smiths Detection HCVG',
-        'spesifikasi' => 'High-Energy X-Ray (6 MeV), penetrasi baja >300 mm, throughput 20-25 truk/jam, pemindaian peti kemas jalur merah & integrasi CEISA 4.0 Bea Cukai',
-        'harga' => 12500000000,
-        'harga_label' => 'Rp 12.500.000.000',
-        'unit' => 1,
-        'unit_label' => '1 sistem gantry',
-        'subtotal' => 12500000000,
-        'subtotal_label' => 'Rp 12.500.000.000',
-        'link' => 'https://www.nuctech.com/en/product/high-energy-container-and-vehicle-inspection-system/'
-    ],
-    [
-        'no' => 20,
-        'kategori' => 'Yard & Alat Angkat',
-        'tipe' => 'blueprint',
-        'nama' => 'Vehicle Mounted Terminal (VMT)',
-        'model' => 'Zebra VC8300 Rugged Vehicle Mounted Terminal',
-        'spesifikasi' => 'Android Enterprise, layar sentuh 8 inci ultra-bright, keyboard fisik, tahan getaran MIL-STD-810G & IP66 untuk kabin Reach Stacker / RTG',
-        'harga' => 74000000,
-        'harga_label' => 'Rp 74.000.000',
-        'unit' => 6,
-        'unit_label' => '6 unit (Alat Berat)',
-        'subtotal' => 444000000,
-        'subtotal_label' => 'Rp 444.000.000',
-        'link' => 'https://www.zebra.com/ap/en/products/mobile-computers/vehicle-mounted/vc8300/vc8300.html'
-    ],
-    [
-        'no' => 21,
-        'kategori' => 'Yard & Alat Angkat',
-        'tipe' => 'live',
-        'nama' => 'DGPS / RTK GNSS Receiver',
-        'model' => 'CHCNAV CGI-610 / Hemisphere GNSS',
-        'spesifikasi' => 'Dual-antenna RTK GNSS + IMU sensor, akurasi centimeter (<2 cm), update rate 50Hz, RS-232/CAN Bus, IP67 rugged untuk Reach Stacker & RTG auto Bay-Row-Tier',
-        'harga' => 45000000,
-        'harga_label' => 'Rp 45.000.000',
-        'unit' => 6,
-        'unit_label' => '6 unit (Alat Berat)',
-        'subtotal' => 270000000,
-        'subtotal_label' => 'Rp 270.000.000',
-        'link' => 'https://chcnav.com/product-detail/cgi-610-gnss-ins-sensor'
-    ],
-    [
-        'no' => 22,
-        'kategori' => 'Yard & Alat Angkat',
-        'tipe' => 'live',
-        'nama' => 'Spreader Twistlock & Load Cell',
-        'model' => 'Bromma / Kalmar SmartSpreader Sensor Kit',
-        'spesifikasi' => 'Inductive proximity sensors (twistlock engaged/unlocked), 4x load cell telemetry (gross weight), RS-485/CANopen, tahan getaran maritim untuk Reach Stacker',
-        'harga' => 35000000,
-        'harga_label' => 'Rp 35.000.000',
-        'unit' => 6,
-        'unit_label' => '6 unit (Spreader)',
-        'subtotal' => 210000000,
-        'subtotal_label' => 'Rp 210.000.000',
-        'link' => 'https://www.bromma.com/products/sensors-telematics/'
-    ],
-    [
-        'no' => 23,
-        'kategori' => 'Cold Chain Reefer',
-        'tipe' => 'live',
-        'nama' => 'Smart Reefer Power Socket',
-        'model' => 'Marechal / Cavotec 380V/32A Smart Receptacle',
-        'spesifikasi' => '3P+N+E 32A 380V IP67, built-in Modbus RTU / LoRaWAN energy meter & continuous temperature logging, trip detection untuk 300 titik reefer yard',
-        'harga' => 8500000,
-        'harga_label' => 'Rp 8.500.000 / titik',
-        'unit' => 300,
-        'unit_label' => '300 titik colokan',
-        'subtotal' => 2550000000,
-        'subtotal_label' => 'Rp 2.550.000.000',
-        'link' => 'https://marechal.com/en/products/decontractor/smart-reefer-sockets'
-    ],
-    [
-        'no' => 24,
-        'kategori' => 'Yard & Alat Angkat',
-        'tipe' => 'blueprint',
-        'nama' => 'Rugged Mobile PDA',
-        'model' => 'Zebra TC57x / Honeywell CT60',
-        'spesifikasi' => 'Android Enterprise, 2D Long-Range Barcode Imager, IP68 tahan banting/air, 4G LTE & WiFi 6, hot-swappable battery untuk tallyman & inspeksi kontainer (EIR)',
-        'harga' => 16000000,
-        'harga_label' => 'Rp 16.000.000',
-        'unit' => 10,
-        'unit_label' => '10 unit (Tallyman)',
-        'subtotal' => 160000000,
-        'subtotal_label' => 'Rp 160.000.000',
-        'link' => 'https://www.zebra.com/id/id/products/mobile-computers/handheld/tc57.html'
-    ],
-    [
-        'no' => 25,
-        'kategori' => 'Intermodal Rail Siding',
-        'tipe' => 'live',
-        'nama' => 'Rail Trackside Axle Counter',
-        'model' => 'Frauscher RSR123 Wheel Sensor',
-        'spesifikasi' => 'Inductive rail head sensor, deteksi arah gerak KA, hitung as roda (axle count), estimasi kecepatan, IP68, SIL 4 untuk Intermodal Rail Siding KA Logistik',
-        'harga' => 85000000,
-        'harga_label' => 'Rp 85.000.000',
-        'unit' => 4,
-        'unit_label' => '4 sensor (2 Jalur KA)',
-        'subtotal' => 340000000,
-        'subtotal_label' => 'Rp 340.000.000',
-        'link' => 'https://www.frauscher.com/en/products/wheel-sensors/frauscher-wheel-sensor-rsr123'
-    ],
-    [
-        'no' => 26,
-        'kategori' => 'Keamanan & Bea Cukai',
-        'tipe' => 'live',
-        'nama' => 'Electronic Cargo Smart Seal',
-        'model' => 'Jointech JT701 GPS Smart E-Seal',
-        'spesifikasi' => 'GPS/GSM/RFID Smart Electronic Lock, sensor kawat anti-tamper, masa pakai baterai 30 hari, IP67 untuk kontainer transit Bea Cukai Priok - Cikarang (CEISA 4.0)',
-        'harga' => 3200000,
-        'harga_label' => 'Rp 3.200.000 / unit',
-        'unit' => 100,
-        'unit_label' => '100 unit e-Seal',
-        'subtotal' => 320000000,
-        'subtotal_label' => 'Rp 320.000.000',
-        'link' => 'https://www.jointech.com/product/jt701-smart-gps-electronic-seal-tracker.html'
-    ]
-];
+// Tarik katalog Kontainer, Armada Truk, & Antrean/Anomali Pre-Advice dari MySQL untuk Portal Interactive OCR Dinamis
+$ocr_db_containers = [];
+$ocr_db_trucks = [];
+$ocr_db_preadvice = [];
+$ocr_anomaly_count = 0;
 
-// Perhitungan Ringkasan CAPEX
-$total_capex = 0;
-$total_unit = 0;
-$live_count = 0;
-$blueprint_count = 0;
-
-foreach ($hardware_list as $item) {
-    $total_capex += $item['subtotal'];
-    $total_unit += $item['unit'];
-    if ($item['tipe'] === 'live') {
-        $live_count++;
-    } else {
-        $blueprint_count++;
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $stmtOcrC = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, seal_number, owner_company, block, bay, `row`, tier, customs_status, gross_weight_kg, status FROM containers ORDER BY id DESC");
+        $ocr_db_containers = $stmtOcrC->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $ocr_db_containers = [];
+    }
+    try {
+        $stmtOcrT = $pdo->query("SELECT id, license_plate, driver_name, company, job_type, mission_type, container_number, target_block, do_number, weight_gross, weight_tare, status, gate_lane FROM trucks ORDER BY id DESC");
+        $ocr_db_trucks = $stmtOcrT->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {
+        $ocr_db_trucks = [];
+    }
+    try {
+        $stmtOcrP = $pdo->query("SELECT * FROM preadvice ORDER BY id ASC");
+        $ocr_db_preadvice = $stmtOcrP->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($ocr_db_preadvice as $paRow) {
+            if (!empty($paRow['anomaly_code'])) {
+                $ocr_anomaly_count++;
+            }
+        }
+    } catch (Exception $e) {
+        $ocr_db_preadvice = [];
     }
 }
+$total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $ocr_anomaly_count;
 ?>
 
 <!-- Alert Feedback Pasca Aksi Gate Outbound Interlock -->
@@ -870,29 +561,29 @@ foreach ($hardware_list as $item) {
 
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between transition-all hover:border-orange-200">
             <div class="min-w-0 pr-2">
-                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Katalog Hardware</p>
+                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Arus Armada Gate Live</p>
                 <div class="flex items-baseline space-x-1.5">
-                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">26 Perangkat</h3>
-                    <span class="text-[9px] text-indigo-600 font-bold"><?= $live_count ?> Live</span>
+                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight"><?= count($queuing_trucks) ?> Antrean</h3>
+                    <span class="text-[9px] text-indigo-600 font-bold"><?= $total_inbound_today ?> Masuk</span>
                 </div>
-                <p class="text-[9px] text-slate-500 font-semibold mt-0.5 truncate">Total <?= number_format($total_unit, 0, ',', '.') ?> Unit di 35 Ha</p>
+                <p class="text-[9px] text-slate-500 font-semibold mt-0.5 truncate"><?= $total_outbound_today ?> Armada Selesai Gate-Out</p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center text-[11px] flex-shrink-0 shadow-2xs">
-                <i class="fa-solid fa-server"></i>
+                <i class="fa-solid fa-truck-front"></i>
             </div>
         </div>
 
-        <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between transition-all hover:border-orange-200">
+        <div onclick="switchGateTab('tab-ocr-iso')" class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between transition-all hover:border-orange-300 cursor-pointer" title="Buka Interactive OCR &amp; ISO 6346 Dinamis">
             <div class="min-w-0 pr-2">
-                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Total CAPEX Hardware</p>
+                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Basis Data OCR &amp; VGM</p>
                 <div class="flex items-baseline space-x-1.5">
-                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">Rp <?= number_format($total_capex / 1000000000, 2, ',', '.') ?> M</h3>
-                    <span class="text-[9px] text-slate-500 font-bold">6 Klaster</span>
+                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight" id="kpiOcrDbCount"><?= count($ocr_db_containers) ?> Kontainer</h3>
+                    <span class="text-[9px] text-rose-600 font-bold">+<?= max(4, $ocr_anomaly_count) ?> Uji Anomali</span>
                 </div>
-                <p class="text-[9px] text-slate-500 font-semibold mt-0.5 truncate">Investasi Fasilitas Dry Port</p>
+                <p class="text-[9px] text-slate-500 font-semibold mt-0.5 truncate">Sinkron MySQL Real-Time</p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-[11px] flex-shrink-0 shadow-2xs">
-                <i class="fa-solid fa-coins"></i>
+                <i class="fa-solid fa-camera-retro"></i>
             </div>
         </div>
     </div>
@@ -918,25 +609,17 @@ foreach ($hardware_list as $item) {
         </div>
     </div>
 
-    <!-- Tab Navigation (Compact Executive Pills) -->
+    <!-- Tab Navigation (3 Sub-Halaman Operasional Fokus: Monitoring Arus, Interactive OCR Dinamis, & DCSA Event Log) -->
     <div class="bg-white rounded-xl p-1 border border-slate-200/80 shadow-2xs flex flex-wrap gap-1 mb-2.5">
-        <button onclick="switchGateTab('tab-simulasi')" id="btn-tab-simulasi" class="tab-btn flex-1 min-w-[120px] py-1.5 px-2.5 rounded-lg text-[11.5px] font-bold transition-all text-white bg-gradient-to-r from-orange-500 to-orange-600 shadow-xs shadow-orange-500/20 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button onclick="switchGateTab('tab-simulasi')" id="btn-tab-simulasi" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-bold transition-all text-white bg-gradient-to-r from-orange-500 to-orange-600 shadow-xs shadow-orange-500/20 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-tower-broadcast text-[11px]"></i>
             <span>Monitoring Arus Gerbang</span>
         </button>
-        <button onclick="switchGateTab('tab-ocr-iso')" id="btn-tab-ocr-iso" class="tab-btn flex-1 min-w-[120px] py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button onclick="switchGateTab('tab-ocr-iso')" id="btn-tab-ocr-iso" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-camera-retro text-[11px]"></i>
             <span>Interactive OCR &amp; ISO 6346</span>
         </button>
-        <button onclick="switchGateTab('tab-katalog')" id="btn-tab-katalog" class="tab-btn flex-1 min-w-[120px] py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
-            <i class="fa-solid fa-list-check text-[11px]"></i>
-            <span>Lampiran SRS: Katalog Hardware (26 Item)</span>
-        </button>
-        <button onclick="switchGateTab('tab-telemetri')" id="btn-tab-telemetri" class="tab-btn flex-1 min-w-[120px] py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
-            <i class="fa-solid fa-chart-line text-[11px]"></i>
-            <span>Telemetri IoT Lapangan</span>
-        </button>
-        <button onclick="switchGateTab('tab-dcsa')" id="btn-tab-dcsa" class="tab-btn flex-1 min-w-[120px] py-1.5 px-2.5 rounded-lg text-[11.5px] font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button onclick="switchGateTab('tab-dcsa')" id="btn-tab-dcsa" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-satellite-dish text-[11px]"></i>
             <span>DCSA Event Log</span>
         </button>
@@ -946,6 +629,281 @@ foreach ($hardware_list as $item) {
     <!-- TAB 1: SIMULASI ALUR GATE & SENSOR INTERAKTIF -->
     <!-- ======================================================================= -->
     <div id="tab-simulasi" class="tab-content space-y-6">
+        <!-- ================================================================= -->
+        <!-- MEJA VALIDASI GATE & EIR DIGITAL (4 ALUR & ATURAN BISNIS SISTEM)  -->
+        <!-- ================================================================= -->
+        <?php
+        $gate_in_candidates = [];
+        $gate_out_candidates = [];
+        $recent_eirs = [];
+        $total_pregate_pool = 0;
+        try {
+            $total_pregate_pool = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected'")->fetchColumn();
+            $gate_in_candidates = $pdo->query("SELECT container_number, flow_direction, load_status, shipping_line, booking_bl_number, seal_number, gross_weight_kg FROM containers WHERE status = 'expected' ORDER BY (container_number = 'HLCU7045678') DESC, id ASC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
+            $gate_out_candidates = $pdo->query("SELECT c.*,
+                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
+                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate,
+                ((SELECT COUNT(*) FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED') +
+                 (SELECT COUNT(*) FROM yard_events y WHERE y.container_number = c.container_number AND y.event_type = 'LIFT_ON_OUTBOUND')) AS lifton_done
+                FROM containers c
+                WHERE c.status = 'in_yard' AND ((c.load_status = 'FULL' AND c.flow_direction = 'IMPORT_FULL') OR c.load_status = 'EMPTY')
+                ORDER BY (c.lifecycle_state IN ('RELEASED','RESERVED')) DESC, c.id ASC LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+            $recent_eirs = $pdo->query("SELECT * FROM gate_eir ORDER BY id DESC LIMIT 8")->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {}
+        ?>
+        <div class="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+                <div>
+                    <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-bolt text-amber-500"></i>
+                        <span>Simulator Pemicu Gate 3 Jalur Fisik Nyata (Antar Kontainer vs Jemput Chassis Kosong)</span>
+                    </h3>
+                    <p class="text-xs text-slate-500">
+                        <strong>Logika Fisik Nyata:</strong>
+                        (1) <strong>Truk Pengantar</strong> masuk bawa kontainer &rarr; habis <em>Lift-Off</em> ke Yard, truk pengantar <strong>langsung pulang kosong</strong>.
+                        (2) <strong>Truk Penjemput (Beda Truk)</strong> masuk bawa <strong>Chassis Kosong</strong> &rarr; <em>Lift-On</em> di Alat Berat &rarr; <strong>Gate-Out bawa kontainer</strong>.
+                    </p>
+                </div>
+                <span class="px-3 py-1.5 rounded-xl bg-blue-50 text-[#004b87] border border-blue-200 text-xs font-extrabold shrink-0">
+                    Stok Antrean Pre-Gate: <?= $total_pregate_pool ?> Kontainer
+                </span>
+            </div>
+
+            <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 text-xs">
+                <!-- JALUR 1: GATE-IN TRUK PENGANTAR (DROP-OFF BAWA KONTAINER -> HABIS LIFT-OFF PULANG KOSONG!) -->
+                <form onsubmit="submitSmartGateIn(event)" class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3">
+                    <div class="flex items-center justify-between">
+                        <span class="font-extrabold text-[#004b87] uppercase tracking-wide"><i class="fa-solid fa-truck-ramp-box mr-1"></i>Jalur 1 &bull; Gate-In Truk PENGANTAR (Drop-Off ke Yard)</span>
+                        <span class="px-2 py-0.5 rounded bg-blue-100 text-[#004b87] text-[10px] font-bold">Habis Lift-Off Truk Pulang Kosong</span>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Alur Pengantaran *</label>
+                            <select id="sgiFlow" onchange="syncSmartGateInPreset()" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
+                                <option value="IMPORT_FULL">3.1 Antar Impor dari Pelabuhan (Isi)</option>
+                                <option value="EXPORT_FULL">3.2 Antar Ekspor dari Pabrik (Isi)</option>
+                                <option value="EMPTY_RETURN">3.3 Antar Empty Return (Kosong)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Pilih / Ketik No. Kontainer *</label>
+                            <input type="text" id="sgiCtr" list="sgiCtrList" onchange="fillFromExpected(this.value)" required value="<?= htmlspecialchars($_GET['ctr'] ?? ($gate_in_candidates[0]['container_number'] ?? '')) ?>" placeholder="ONEU8011223" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                            <datalist id="sgiCtrList">
+                                <?php foreach ($gate_in_candidates as $gc): ?>
+                                    <option value="<?= htmlspecialchars($gc['container_number']) ?>" data-flow="<?= htmlspecialchars($gc['flow_direction']) ?>" data-doc="<?= htmlspecialchars((string)$gc['booking_bl_number']) ?>" data-seal="<?= htmlspecialchars((string)$gc['seal_number']) ?>" data-wt="<?= (float)$gc['gross_weight_kg'] ?>">
+                                        <?= htmlspecialchars($gc['flow_direction'] . ' • ' . $gc['shipping_line']) ?>
+                                    </option>
+                                <?php endforeach; ?>
+                            </datalist>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Truk Pengantar</label>
+                            <input type="text" id="sgiPlate" value="<?= htmlspecialchars($_GET['plate'] ?? 'B 8001 UIX') ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Booking / B/L</label>
+                            <input type="text" id="sgiDoc" value="<?= htmlspecialchars($gate_in_candidates[0]['booking_bl_number'] ?? 'BL-ONEU-880104') ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Berat VGM (kg) &amp; Seal</label>
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <input type="number" id="sgiVgm" value="<?= (int)($gate_in_candidates[0]['gross_weight_kg'] ?? 21400) ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono">
+                                <input type="text" id="sgiSeal" value="<?= htmlspecialchars($gate_in_candidates[0]['seal_number'] ?? 'SL-ONEU-1101') ?>" placeholder="No. Seal" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                            </div>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Kondisi Fisik EIR &amp; Kebersihan</label>
+                            <div class="grid grid-cols-2 gap-1.5">
+                                <select id="sgiStruct" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                                    <option value="GOOD">Fisik Baik</option>
+                                    <option value="DAMAGED">Rusak / Penyok</option>
+                                </select>
+                                <select id="sgiClean" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                                    <option value="CLEAN">Bersih</option>
+                                    <option value="DIRTY_STAINED">Kotor / Bau</option>
+                                </select>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-2 gap-2">
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Penanggung Biaya Kerusakan (EIR)</label>
+                            <select id="sgiLiable" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                                <option value="NONE">Tidak Ada Kerusakan</option>
+                                <option value="CONSIGNEE">Consignee (Pemilik Impor)</option>
+                                <option value="TRUCKING">Perusahaan Trucking</option>
+                                <option value="SHIPPING_LINE">Shipping Line (Aus Normal)</option>
+                            </select>
+                        </div>
+                        <div>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Catatan EIR Masuk</label>
+                            <input type="text" id="sgiNotes" placeholder="Misal: Pintu & segel aman" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
+                        </div>
+                    </div>
+                    <button type="submit" class="w-full py-2 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5">
+                        <i class="fa-solid fa-bolt text-amber-300"></i>
+                        <span>Picu Gate-In Pengantar + Buat WO Unload (Lift-Off)</span>
+                    </button>
+                </form>
+
+                <!-- JALUR 2 & 3: MASUK CHASSIS KOSONG PENJEMPUT -> LIFT-ON -> GATE-OUT TRUK PENJEMPUT -->
+                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between">
+                    <div class="space-y-2.5">
+                        <div class="flex items-center justify-between">
+                            <span class="font-extrabold text-emerald-800 uppercase tracking-wide"><i class="fa-solid fa-truck-pickup mr-1"></i>Jalur 2 &amp; 3 &bull; Penjemputan Kontainer (Masuk Chassis Kosong &rarr; Lift-On &rarr; Gate-Out)</span>
+                        </div>
+                        <p class="text-[10.5px] text-slate-600 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
+                            Khusus <strong>Impor Isi (ke Pabrik Consignee)</strong> &amp; <strong>Empty Release (ke Pabrik Shipper)</strong>. Kontainer <em>Ekspor Isi</em> berangkat lewat <a href="dashboard.php?page=intermodal" class="font-bold text-[#0170b9] underline">7. Kereta &amp; Manifest</a>.
+                        </p>
+                        <div class="overflow-x-auto max-h-64 bg-white rounded-lg border border-slate-200">
+                            <table class="w-full text-left border-collapse text-[11px]">
+                                <thead class="bg-slate-100 text-slate-600 text-[9.5px] uppercase">
+                                    <tr>
+                                        <th class="py-1.5 px-2">Kontainer di Yard</th>
+                                        <th class="py-1.5 px-2">Status Dokumen &amp; Posisi Truk Penjemput</th>
+                                        <th class="py-1.5 px-2 text-right">Tahap Fisik Berikutnya</th>
+                                    </tr>
+                                </thead>
+                                <tbody class="divide-y divide-slate-100">
+                                    <?php if (empty($gate_out_candidates)): ?>
+                                        <tr><td colspan="3" class="py-4 text-center text-slate-400">Belum ada kontainer Impor/Empty di Yard.</td></tr>
+                                    <?php else: foreach ($gate_out_candidates as $goc):
+                                        $isFull  = ($goc['load_status'] === 'FULL');
+                                        $sppbOk  = ($goc['customs_status'] === 'SPPB_CLEARED');
+                                        $doOk    = ($goc['do_status'] === 'RELEASED');
+                                        $payOk   = ((int)$goc['unpaid_cnt'] === 0);
+                                        $empOk   = (!$isFull && in_array($goc['lifecycle_state'], ['RESERVED','AVAILABLE'], true) && empty($goc['hold_flags']));
+                                        $docReady = $isFull ? ($sppbOk && $doOk && $payOk) : $empOk;
+                                        $puPlate = $goc['pickup_plate'] ?? null;
+                                        $loDone  = ((int)($goc['lifton_done'] ?? 0) > 0);
+                                    ?>
+                                    <tr class="hover:bg-slate-50">
+                                        <td class="py-2 px-2 font-mono">
+                                            <div class="font-bold text-slate-900"><?= htmlspecialchars($goc['container_number']) ?></div>
+                                            <span class="text-[9.5px] font-bold <?= $isFull ? 'text-blue-700' : 'text-emerald-700' ?>">Blok <?= htmlspecialchars($goc['block']) ?> &bull; <?= htmlspecialchars($goc['lifecycle_state']) ?></span>
+                                        </td>
+                                        <td class="py-2 px-2 space-y-1">
+                                            <?php if ($isFull): ?>
+                                                <div class="flex flex-wrap gap-1 text-[9px] font-bold">
+                                                    <span class="px-1.5 py-0.2 rounded <?= $sppbOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">SPPB:<?= $sppbOk ? 'OK' : 'X' ?></span>
+                                                    <span class="px-1.5 py-0.2 rounded <?= $doOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">D/O:<?= $doOk ? 'OK' : 'X' ?></span>
+                                                    <span class="px-1.5 py-0.2 rounded <?= $payOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">Bayar:<?= $payOk ? 'OK' : 'X' ?></span>
+                                                </div>
+                                            <?php endif; ?>
+                                            <div class="text-[10px] font-semibold">
+                                                <?php if ($loDone): ?>
+                                                    <span class="text-emerald-700"><i class="fa-solid fa-check-circle mr-1"></i>Sudah Lift-On di atas Truk Jemput (<?= htmlspecialchars($puPlate ?: 'Siap') ?>)</span>
+                                                <?php elseif ($puPlate): ?>
+                                                    <span class="text-indigo-700"><i class="fa-solid fa-truck mr-1"></i>Chassis Penjemput <strong><?= htmlspecialchars($puPlate) ?></strong> sudah masuk &rarr; Tunggu Lift-On Alat</span>
+                                                <?php else: ?>
+                                                    <span class="text-slate-500">Belum ada Truk Penjemput (Chassis Kosong) masuk</span>
+                                                <?php endif; ?>
+                                            </div>
+                                        </td>
+                                        <td class="py-2 px-2 text-right whitespace-nowrap">
+                                            <?php if (!$docReady): ?>
+                                                <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', this)" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 text-slate-700 font-bold text-[10px] cursor-pointer" title="Uji tolak truk penjemput saat dokumen belum lengkap">
+                                                    Uji Masuk Chassis
+                                                </button>
+                                            <?php elseif (!$puPlate && !$loDone): ?>
+                                                <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[10px] cursor-pointer">
+                                                    1. Masuk Chassis Jemput
+                                                </button>
+                                            <?php elseif (!$loDone): ?>
+                                                <a href="dashboard.php?page=alat" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[10px] inline-block">
+                                                    2. Lift-On di Alat &rarr;
+                                                </a>
+                                            <?php else: ?>
+                                                <button type="button" onclick="submitSmartGateOut('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$puPlate, ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] cursor-pointer">
+                                                    3. Gate-Out Bawa Box
+                                                </button>
+                                            <?php endif; ?>
+                                        </td>
+                                    </tr>
+                                    <?php endforeach; endif; ?>
+                                </tbody>
+                            </table>
+                        </div>
+                    </div>
+
+                    <div class="pt-2 border-t border-slate-200 text-[10.5px] text-slate-600 flex items-center justify-between">
+                        <span><strong>EIR Digital Terkini:</strong> <?= !empty($recent_eirs) ? htmlspecialchars($recent_eirs[0]['eir_number'] . ' (' . $recent_eirs[0]['container_number'] . ' • ' . $recent_eirs[0]['direction'] . ')') : 'Belum ada EIR' ?></span>
+                        <span class="font-mono font-bold text-[#004b87]"><?= count($recent_eirs) ?> EIR</span>
+                    </div>
+                </div>
+            </div>
+        </div>
+        <script>
+        window.EXPECTED_GATE_MAP = <?= json_encode($gate_in_candidates, JSON_UNESCAPED_UNICODE) ?>;
+        window.fillFromExpected = function(val) {
+            const list = window.EXPECTED_GATE_MAP || [];
+            const found = list.find(x => x.container_number === String(val || '').toUpperCase().trim());
+            if (!found) return;
+            document.getElementById('sgiFlow').value = found.flow_direction || 'IMPORT_FULL';
+            document.getElementById('sgiDoc').value = found.booking_bl_number || '';
+            document.getElementById('sgiSeal').value = found.seal_number || '';
+            document.getElementById('sgiVgm').value = Math.round(parseFloat(found.gross_weight_kg || 20000));
+        };
+        window.syncSmartGateInPreset = function() {
+            const fl = document.getElementById('sgiFlow').value;
+            const list = window.EXPECTED_GATE_MAP || [];
+            const match = list.find(x => x.flow_direction === fl);
+            if (match) {
+                document.getElementById('sgiCtr').value = match.container_number;
+                window.fillFromExpected(match.container_number);
+            }
+        };
+        window.submitSmartGateIn = function(ev) {
+            ev.preventDefault();
+            const ctr = document.getElementById('sgiCtr').value.trim().toUpperCase();
+            const fl  = document.getElementById('sgiFlow').value;
+            return window.cidpTriggerAction({
+                title: 'Picu Gate-In Truk Pengantar (Drop-Off)',
+                target: ctr + ' (' + fl + ')',
+                message: 'Terima Truk Pengantar membawa kontainer ' + ctr + ' (' + fl + ')? Setelah kontainer diturunkan (Lift-Off) ke Yard oleh Alat Berat, truk pengantar ini akan otomatis keluar kosong.',
+                confirmText: 'Ya, Terima Pengantar',
+                cancelText: 'Tidak',
+                btn: ev.submitter,
+                payload: {
+                    action: 'gate_in_smart',
+                    flow_direction: fl,
+                    container_number: ctr,
+                    truck_plate: document.getElementById('sgiPlate').value,
+                    booking_bl_number: document.getElementById('sgiDoc').value,
+                    vgm_weight_kg: document.getElementById('sgiVgm').value,
+                    seal_number: document.getElementById('sgiSeal').value,
+                    structural_condition: document.getElementById('sgiStruct').value,
+                    cleanliness_condition: document.getElementById('sgiClean').value,
+                    liable_party: document.getElementById('sgiLiable').value,
+                    damage_notes: document.getElementById('sgiNotes').value
+                }
+            });
+        };
+        window.submitPickupChassisIn = function(ctrNo, btn) {
+            return window.cidpTriggerAction({
+                title: 'Picu Gate-In Truk Penjemput (Masuk Chassis Kosong)',
+                target: 'Jemput ' + ctrNo,
+                message: 'Masukkan Truk Penjemput baru membawa CHASSIS KOSONG untuk mengambil kontainer ' + ctrNo + ' di Yard dan terbitkan Work Order Lift-On?',
+                confirmText: 'Ya, Masukkan Chassis',
+                cancelText: 'Tidak',
+                btn: btn,
+                payload: { action: 'gate_in_pickup_chassis', container_number: ctrNo }
+            });
+        };
+        window.submitSmartGateOut = function(ctrNo, puPlate, btn) {
+            return window.cidpTriggerAction({
+                title: 'Picu Gate-Out Truk Penjemput Membawa Kontainer',
+                target: ctrNo + (puPlate ? (' • ' + puPlate) : ''),
+                message: 'Buka palang Gate-Out untuk Truk Penjemput yang sudah selesai Lift-On membawa kontainer ' + ctrNo + '?',
+                tone: 'warning',
+                confirmText: 'Ya, Gate-Out',
+                cancelText: 'Tidak',
+                btn: btn,
+                payload: { action: 'gate_out_smart', container_number: ctrNo, truck_plate: puPlate || '' }
+            });
+        };
+        </script>
+
         <!-- ================================================================= -->
         <!-- ANTREAN TRUK TERJADWAL & PRA-GATE BOOKING (PRE-ADVICE QUEUE)     -->
         <!-- ================================================================= -->
@@ -1005,6 +963,10 @@ foreach ($hardware_list as $item) {
                 </div>
             </div>
             <?php else: ?>
+            <div class="flex items-center justify-between text-xs bg-blue-50/60 border border-blue-100 rounded-xl px-3 py-2">
+                <span class="font-bold text-slate-700">Menampilkan <strong><?= min(6, count($queuing_trucks)) ?></strong> armada terdepan (sesuai 6 lajur Gate-In) dari total <strong><?= count($queuing_trucks) ?></strong> antrean Pre-Gate di luar.</span>
+                <a href="dashboard.php?page=integration" class="text-[#0170b9] font-extrabold hover:underline shrink-0">Lihat Semua (<?= count($queuing_trucks) ?>) di Integrasi API &rarr;</a>
+            </div>
             <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
                 <?php
                 $meta_map = [
@@ -1055,7 +1017,7 @@ foreach ($hardware_list as $item) {
                     ]
                 ];
 
-                foreach ($queuing_trucks as $qt):
+                foreach (array_slice($queuing_trucks, 0, 6) as $qt):
                     $m_type = $qt['mission_type'] ?? 'drop_export';
                     $m_info = $meta_map[$m_type] ?? [
                         'tag' => strtoupper($m_type),
@@ -1124,22 +1086,40 @@ foreach ($hardware_list as $item) {
                         </p>
                     </div>
 
-                    <!-- Tombol Aksi 1-Click Gate-In -->
+                    <!-- Tombol Aksi 1-Click Gate-In atau Mitigasi Anomali -->
+                    <?php
+                    $hasUnresolvedAnom = !empty($qt['anomaly_code']) && (($qt['resolution_status'] ?? 'NONE') !== 'OVERRIDDEN_APPROVED');
+                    ?>
+                    <?php if ($hasUnresolvedAnom): ?>
+                    <div class="pt-2 border-t border-rose-100 space-y-1.5">
+                        <div class="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[10.5px] font-bold text-rose-800">
+                            <i class="fa-solid fa-triangle-exclamation mr-1"></i>Terkunci Anomali: <?= htmlspecialchars($qt['anomaly_code']) ?>
+                        </div>
+                        <a href="dashboard.php?page=integration" class="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center space-x-1.5">
+                            <i class="fa-solid fa-shield-halved"></i>
+                            <span>Mitigasi SOP (Tolak BA / Atasi di Integrasi API)</span>
+                        </a>
+                    </div>
+                    <?php else: ?>
                     <form method="POST" class="pt-2 border-t border-gray-100">
                         <input type="hidden" name="gate_action" value="quick_gate_in">
-                        <input type="hidden" name="truck_id" value="<?= $qt['id'] ?>">
+                        <input type="hidden" name="truck_id" value="<?= (int)($qt['id'] ?? 0) ?>">
                         <input type="hidden" name="license_plate" value="<?= htmlspecialchars($qt['license_plate']) ?>">
+                        <input type="hidden" name="driver_name" value="<?= htmlspecialchars($qt['driver_name'] ?? 'Budi Santoso') ?>">
+                        <input type="hidden" name="company" value="<?= htmlspecialchars($qt['company'] ?? 'PT Logistik CIDP') ?>">
+                        <input type="hidden" name="cargo_type" value="<?= htmlspecialchars($qt['cargo_type'] ?? 'dry') ?>">
                         <input type="hidden" name="container_number" value="<?= htmlspecialchars($qt['container_number'] ?? '') ?>">
                         <input type="hidden" name="mission_type" value="<?= htmlspecialchars($m_type) ?>">
                         <input type="hidden" name="target_block" value="<?= htmlspecialchars($qt['target_block'] ?? 'B') ?>">
                         <input type="hidden" name="lane_id" value="<?= htmlspecialchars($m_info['lane']) ?>">
                         <input type="hidden" name="weight_gross" value="<?= $qt['weight_gross'] ?? 32000 ?>">
                         <input type="hidden" name="weight_tare" value="<?= $qt['weight_tare'] ?? 14000 ?>">
-                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-[#0170b9] to-blue-600 hover:from-blue-700 hover:to-[#01558c] text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center space-x-1.5 group-hover:shadow-sm">
+                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-[#0170b9] to-blue-600 hover:from-blue-700 hover:to-[#01558c] text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center space-x-1.5 group-hover:shadow-sm cursor-pointer">
                             <i class="fa-solid fa-bolt text-amber-400"></i>
-                            <span><?= $m_info['btn_label'] ?></span>
+                            <span>Gate-In &amp; Timbang VGM (&rarr; Lift-Off Yard)</span>
                         </button>
                     </form>
+                    <?php endif; ?>
                 </div>
                 <?php endforeach; ?>
             </div>
@@ -1147,29 +1127,137 @@ foreach ($hardware_list as $item) {
         </div>
 
         <!-- ================================================================= -->
-        <!-- KONSOL UJI PEMICU SENSOR GERBANG REAL-TIME (LIVE IOT TRIGGER)     -->
+        <!-- STASIUN TAHAP 6: ANTREAN PENGELUARAN KONTAINER (GATE-OUT)         -->
         <!-- ================================================================= -->
-        <div class="bg-white rounded-2xl p-6 shadow-sm border border-slate-200/90 space-y-4">
-            <div class="flex flex-col md:flex-row items-start md:items-center justify-between gap-4 pb-4 border-b border-slate-200">
-                <div class="flex items-center space-x-3.5">
-                    <div class="w-12 h-12 rounded-xl bg-gradient-to-tr from-amber-500 to-amber-600 text-white flex items-center justify-center text-xl shadow-md shrink-0">
-                        <i class="fa-solid fa-satellite-dish"></i>
+        <div id="stasiunGateOut" class="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm space-y-4">
+            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                    <div class="flex items-center gap-2">
+                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
+                            <i class="fa-solid fa-truck-fast mr-1"></i>Stasiun Tahap 6 &bull; Gate-Out Dual-Clearance
+                        </span>
                     </div>
-                    <div>
-                        <div class="flex items-center space-x-2">
-                            <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-800 border border-emerald-300 flex items-center gap-1.5">
-                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                Live Sensor Trigger
-                            </span>
-                            <h3 class="text-base font-extrabold text-blue-700">Konsol Pemicu Sensor Gerbang Lapangan (Real Database Events)</h3>
-                        </div>
-                        <p class="text-xs text-slate-600 mt-1">Uji sensor gate &amp; catat mutasi live ke MySQL.</p>
-                    </div>
+                    <h3 class="text-base font-extrabold text-slate-900 mt-1">Antrean Rilis Keluar Kontainer (Tanpa Ketik Manual)</h3>
+                    <p class="text-xs text-slate-500">Palang keluar (OUT-01..04) hanya terbuka jika <strong>Syarat 1 (SPPB Bea Cukai)</strong> &amp; <strong>Syarat 2 (Tagihan Billing)</strong> sudah hijau.</p>
+                </div>
+                <div class="flex items-center gap-2 text-xs">
+                    <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-bold">4. Cek Bea Cukai</a>
+                    <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">5. Cek Tagihan</a>
                 </div>
             </div>
 
+            <div class="overflow-x-auto">
+                <table class="w-full text-left text-xs border-collapse">
+                    <thead>
+                        <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
+                            <th class="py-2.5 px-3">Kontainer &amp; Truk Pengambil</th>
+                            <th class="py-2.5 px-3">Asal Slot</th>
+                            <th class="py-2.5 px-3">1. Bea Cukai</th>
+                            <th class="py-2.5 px-3">2. Tagihan</th>
+                            <th class="py-2.5 px-3">3. Lift-On Alat</th>
+                            <th class="py-2.5 px-3 text-right">Pilih Lajur &amp; Rilis Gate-Out</th>
+                        </tr>
+                    </thead>
+                    <tbody class="divide-y divide-slate-100">
+                        <?php if (empty($outbound_ready_containers)): ?>
+                        <tr>
+                            <td colspan="6" class="py-6 text-center text-slate-400">Belum ada kontainer di dalam blok yard yang menunggu pengeluaran.</td>
+                        </tr>
+                        <?php else: ?>
+                        <?php foreach ($outbound_ready_containers as $oc):
+                            $ocSppb   = (($oc['customs_status'] ?? '') === 'SPPB_CLEARED');
+                            $ocPaid   = ((int)($oc['unpaid_cnt'] ?? 0) === 0);
+                            $ocLiftOn = ((int)($oc['lifton_done'] ?? 0) > 0);
+                            $ocReady  = ($ocSppb && $ocPaid && $ocLiftOn);
+                            $ocLoc = 'Blok ' . htmlspecialchars($oc['block'] ?: 'A') . ' • B' . str_pad((string)($oc['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($oc['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($oc['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
+                        ?>
+                        <tr class="hover:bg-slate-50/80 transition">
+                            <td class="py-2.5 px-3">
+                                <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($oc['container_number']) ?></div>
+                                <div class="text-[11px] font-mono text-slate-500">Truk: <strong class="text-slate-800"><?= htmlspecialchars($oc['out_plate']) ?></strong></div>
+                            </td>
+                            <td class="py-2.5 px-3 font-mono font-bold text-slate-700"><?= $ocLoc ?></td>
+                            <td class="py-2.5 px-3">
+                                <?php if ($ocSppb): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> SPPB Hijau</span>
+                                <?php else: ?>
+                                    <a href="dashboard.php?page=customs" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px]"><i class="fa-solid fa-lock"></i> Belum SPPB &rarr;</a>
+                                <?php endif; ?>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <?php if ($ocPaid): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Lunas</span>
+                                <?php else: ?>
+                                    <a href="dashboard.php?page=billing" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px]"><i class="fa-solid fa-clock"></i> <?= (int)$oc['unpaid_cnt'] ?> Belum Lunas &rarr;</a>
+                                <?php endif; ?>
+                            </td>
+                            <td class="py-2.5 px-3">
+                                <?php if ($ocLiftOn): ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Sudah Lift-On</span>
+                                <?php else: ?>
+                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 font-bold text-[10.5px]"><i class="fa-solid fa-dolly"></i> Di Blok</span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="py-2.5 px-3 text-right">
+                                <?php if ($ocReady): ?>
+                                <form method="POST" class="inline-flex items-center gap-1.5 justify-end" data-confirm="SPPB Hijau, Tagihan Lunas & Sudah Lift-On ke Truk. Buka palang Gate-Out untuk <?= htmlspecialchars($oc['container_number']) ?>?" data-confirm-title="Konfirmasi Rilis Gate-Out" data-confirm-tone="primary">
+                                    <input type="hidden" name="gate_action" value="release_gate_out">
+                                    <input type="hidden" name="truck_id" value="<?= (int)$oc['out_truck_id'] ?>">
+                                    <input type="hidden" name="license_plate" value="<?= htmlspecialchars($oc['out_plate']) ?>">
+                                    <input type="hidden" name="container_number" value="<?= htmlspecialchars($oc['container_number']) ?>">
+                                    <select name="lane_id" class="px-2 py-1 bg-slate-50 border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-slate-800">
+                                        <?php foreach ($outbound_lanes_list as $ol): ?>
+                                            <option value="<?= htmlspecialchars($ol['code']) ?>"><?= htmlspecialchars($ol['code']) ?></option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                    <button type="submit" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer flex items-center gap-1">
+                                        <i class="fa-solid fa-door-open"></i>
+                                        <span>Rilis Gate-Out</span>
+                                    </button>
+                                </form>
+                                <?php elseif ($ocSppb && $ocPaid && !$ocLiftOn): ?>
+                                    <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] inline-flex items-center gap-1">
+                                        <i class="fa-solid fa-arrow-up-from-bracket"></i>
+                                        <span>7A. Lift-On di Alat Berat &rarr;</span>
+                                    </a>
+                                <?php else: ?>
+                                <div class="inline-flex items-center gap-1.5 justify-end">
+                                    <?php if (!$ocSppb): ?>
+                                        <a href="dashboard.php?page=customs" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[10.5px]">5. Urus SPPB &rarr;</a>
+                                    <?php endif; ?>
+                                    <?php if (!$ocPaid): ?>
+                                        <a href="dashboard.php?page=billing" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px]">6. Lunasi &rarr;</a>
+                                    <?php endif; ?>
+                                </div>
+                                <?php endif; ?>
+                            </td>
+                        </tr>
+                        <?php endforeach; ?>
+                        <?php endif; ?>
+                    </tbody>
+                </table>
+            </div>
+        </div>
+
+        <!-- ================================================================= -->
+        <!-- KONSOL UJI PEMICU SENSOR GERBANG MANUAL (DILIPAT RAPI / OPSIONAL) -->
+        <!-- ================================================================= -->
+        <details id="manualSensorConsoleDrawer" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/90">
+            <summary class="cursor-pointer select-none flex items-center justify-between gap-3">
+                <div class="flex items-center space-x-3">
+                    <div class="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center text-sm shrink-0">
+                        <i class="fa-solid fa-satellite-dish"></i>
+                    </div>
+                    <div>
+                        <h3 class="text-xs sm:text-sm font-extrabold text-slate-800">Konsol Kalibrasi &amp; Uji Sensor Hardware Manual (Opsional: HW-01 ANPR, HW-04 Timbangan 80T, HW-05 Barrier)</h3>
+                        <p class="text-[11px] text-slate-500">Alur normal sudah otomatis melalui tabel antrean di atas; buka panel ini hanya bila ingin menguji sensor secara manual.</p>
+                    </div>
+                </div>
+                <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0">Buka / Tutup</span>
+            </summary>
+
             <!-- 3 Trigger Action Cards -->
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-1">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 mt-3 border-t border-slate-100">
                 <!-- Trigger 1: ANPR & Induction Loop (6 Gate-In Lanes) -->
                 <div class="bg-gradient-to-b from-amber-50/70 via-amber-50/20 to-white rounded-xl p-4 border-2 border-amber-300 hover:border-amber-500 hover:shadow-md transition-all flex flex-col justify-between">
                     <div>
@@ -1183,16 +1271,18 @@ foreach ($hardware_list as $item) {
                         <h4 class="text-xs font-extrabold text-slate-900 mt-2">ANPR &amp; Loop Gate-In</h4>
                         <p class="text-[11px] text-slate-600 mt-1">Pilih lajur masuk (IN-01..06), baca plat + ISO kontainer &bull; buka palang masuk.</p>
                     </div>
-                    <form method="POST" class="mt-4 pt-3 border-t border-amber-200/70 space-y-2">
+                    <form method="POST" id="anprTriggerCardForm" class="mt-4 pt-3 border-t border-amber-200/70 space-y-2">
                         <input type="hidden" name="gate_action" value="trigger_anpr_gate_in">
-                        <select name="lane_id" class="w-full px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
+                        <input type="hidden" name="driver_name" id="anprFormDriver" value="Budi Santoso">
+                        <input type="hidden" name="company" id="anprFormCompany" value="PT Samudera Logistik">
+                        <select name="lane_id" id="anprFormLane" class="w-full px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
                             <?php foreach ($inbound_lanes_list as $il): ?>
                                 <option value="<?= htmlspecialchars($il['code']) ?>"><?= htmlspecialchars($il['name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                         <div class="grid grid-cols-2 gap-2">
-                            <input type="text" name="license_plate" value="B 9812 UIK" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
-                            <input type="text" name="container_number" value="MSKU9821450" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-blue-700 uppercase shadow-2xs" placeholder="No. Kontainer">
+                            <input type="text" name="license_plate" id="anprFormPlate" value="<?= htmlspecialchars($ocr_db_trucks[0]['license_plate'] ?? 'B 9812 UIK') ?>" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
+                            <input type="text" name="container_number" id="anprFormContainer" value="<?= htmlspecialchars($ocr_db_containers[0]['container_number'] ?? 'MSKU9821450') ?>" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-blue-700 uppercase shadow-2xs" placeholder="No. Kontainer">
                         </div>
                         <button type="submit" class="w-full py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-extrabold text-xs rounded-lg transition shadow-xs hover:shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
                             <i class="fa-solid fa-bolt"></i>
@@ -1214,16 +1304,17 @@ foreach ($hardware_list as $item) {
                         <h4 class="text-xs font-extrabold text-slate-900 mt-2">Weighbridge 80T (SOLAS VGM)</h4>
                         <p class="text-[11px] text-slate-600 mt-1">Timbang beban statis di lajur VGM &bull; cetak sertifikat SOLAS.</p>
                     </div>
-                    <form method="POST" class="mt-4 pt-3 border-t border-emerald-200/70 space-y-2">
+                    <form method="POST" id="wbTriggerCardForm" class="mt-4 pt-3 border-t border-emerald-200/70 space-y-2">
                         <input type="hidden" name="gate_action" value="trigger_weighbridge">
-                        <select name="lane_id" class="w-full px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
+                        <input type="hidden" name="container_number" id="wbFormContainer" value="<?= htmlspecialchars($ocr_db_containers[0]['container_number'] ?? 'MSKU9821450') ?>">
+                        <select name="lane_id" id="wbFormLane" class="w-full px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
                             <?php foreach ($vgm_lanes_list as $vl): ?>
                                 <option value="<?= htmlspecialchars($vl['code']) ?>"><?= htmlspecialchars($vl['name']) ?></option>
                             <?php endforeach; ?>
                         </select>
                         <div class="grid grid-cols-2 gap-2">
-                            <input type="text" name="license_plate" value="B 9812 UIK" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
-                            <input type="number" name="gross_weight_kg" value="32450" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-emerald-800 text-right shadow-2xs" placeholder="Berat Bruto (kg)">
+                            <input type="text" name="license_plate" id="wbFormPlate" value="<?= htmlspecialchars($ocr_db_trucks[0]['license_plate'] ?? 'B 9812 UIK') ?>" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
+                            <input type="number" name="gross_weight_kg" id="wbFormWeight" value="<?= intval($ocr_db_containers[0]['gross_weight_kg'] ?? 32450) ?: 32450 ?>" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-emerald-800 text-right shadow-2xs" placeholder="Berat Bruto (kg)">
                         </div>
                         <button type="submit" class="w-full py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs rounded-lg transition shadow-xs hover:shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
                             <i class="fa-solid fa-scale-balanced"></i>
@@ -1263,7 +1354,7 @@ foreach ($hardware_list as $item) {
                     </form>
                 </div>
             </div>
-        </div>
+        </details>
 
         <?php
         $gate_snapshot = get_live_twin_state($pdo, false);
@@ -1507,158 +1598,188 @@ foreach ($hardware_list as $item) {
     </div>
 
     <!-- ======================================================================= -->
-    <!-- TAB: INTERACTIVE OCR & ISO 6346 CHECK DIGIT ENGINE -->
+    <!-- TAB 2: INTERACTIVE OCR & ISO 6346 CHECK DIGIT ENGINE (100% LIVE DB)     -->
     <!-- ======================================================================= -->
-    <div id="tab-ocr-iso" class="tab-content hidden space-y-6">
-        <!-- Banner Intro -->
+    <div id="tab-ocr-iso" class="tab-content hidden space-y-5">
+        <!-- Banner Intro & Live Sync -->
         <div class="bg-white rounded-2xl p-5 text-slate-800 shadow-2xs border border-slate-200 border-l-4 border-l-orange-500 flex flex-col md:flex-row items-start md:items-center justify-between gap-4">
-            <div class="space-y-1.5">
-                <div class="inline-flex items-center space-x-2 px-2.5 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-xs font-mono font-bold text-orange-700">
-                    <i class="fa-solid fa-microchip"></i>
-                    <span>ISO 6346:1995 / BIC Standard Modulo 11</span>
+            <div class="space-y-1">
+                <div class="flex flex-wrap items-center gap-2">
+                    <span class="inline-flex items-center space-x-1.5 px-2.5 py-0.5 rounded-full bg-orange-50 border border-orange-200 text-[11px] font-mono font-bold text-orange-700">
+                        <i class="fa-solid fa-microchip"></i>
+                        <span>ISO 6346:2022 / BIC Modulo-11 + ANPR</span>
+                    </span>
+                    <span id="ocrDbTotalBadge" class="inline-flex items-center px-2.5 py-0.5 rounded-full bg-emerald-50 border border-emerald-200 text-[11px] font-mono font-bold text-emerald-700">
+                        Sinkron Database MySQL Aktif
+                    </span>
                 </div>
-                <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">Portal OCR &amp; Check Digit ISO 6346</h2>
-                <p class="text-xs text-slate-600">Validasi 4-Camera OCR &amp; Modulo 11 otomatis.</p>
+                <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">Portal Kamera OCR Kontainer, ANPR Plat Truk &amp; Kalkulator ISO 6346</h2>
+                <p class="text-xs text-slate-600">Pilih kontainer/truk aktif langsung dari database lapangan, uji deteksi stiker rusak/anomali Pre-Advice, atau ketik nomor kontainer bebas.</p>
             </div>
-            <div class="flex items-center space-x-2 flex-shrink-0">
-                <button type="button" onclick="triggerOcrDoorScan()" class="px-4 py-2.5 bg-orange-600 hover:bg-orange-500 text-white font-bold rounded-xl text-xs transition-all shadow-2xs flex items-center space-x-2 cursor-pointer">
-                    <i class="fa-solid fa-barcode"></i>
-                    <span>Scan OCR Otomatis</span>
+            <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
+                <button type="button" onclick="refreshOcrCatalogFromLiveDb()" id="btnSyncOcrDb" class="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-[#0170b9] border border-blue-200 font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer" title="Tarik data kontainer &amp; antrean truk terbaru dari database">
+                    <i class="fa-solid fa-rotate text-[11px]"></i>
+                    <span>Sync DB Terbaru</span>
+                </button>
+                <button type="button" onclick="triggerOcrDoorScan()" class="px-4 py-2 bg-orange-600 hover:bg-orange-500 text-white font-bold rounded-xl text-xs transition-all shadow-2xs flex items-center gap-1.5 cursor-pointer">
+                    <i class="fa-solid fa-camera"></i>
+                    <span>Scan Kamera OCR</span>
                 </button>
             </div>
         </div>
 
-        <!-- Presets Selection Bar -->
-        <div class="bg-white rounded-2xl p-4 border border-gray-100 shadow-sm">
-            <span class="text-xs font-bold text-gray-500 uppercase tracking-wider block mb-3">
-                <i class="fa-solid fa-images mr-1.5 text-blue-600"></i>Pilih Sampel Kontainer Realistis (Dry Port Test Cases):
-            </span>
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
-                <button type="button" onclick="selectOcrPreset('MSKU')" id="preset-btn-MSKU" class="ocr-preset-btn p-3 rounded-xl border-2 border-blue-500 bg-blue-50/50 text-left transition-all hover:shadow-xs flex items-center justify-between">
-                    <div>
-                        <span class="text-[10px] font-bold text-blue-600 block uppercase">Maersk Line • 40HC</span>
-                        <span class="font-mono font-bold text-sm text-gray-900">MSKU 982145-8</span>
-                        <span class="text-[11px] text-gray-500 block">45G1 • 32.500 kg</span>
+        <!-- KATALOG SAMPEL KONTAINER & TRUK DINAMIS DARI DATABASE MYSQL -->
+        <div class="bg-white rounded-2xl p-4 sm:p-5 border border-gray-100 shadow-sm space-y-3.5">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3 border-b border-slate-100 pb-3">
+                <div>
+                    <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
+                        <i class="fa-solid fa-database text-[#0170b9]"></i>
+                        <span>Katalog Sampel OCR &amp; ANPR Dinamis (Live Database CIDP)</span>
+                    </span>
+                    <span class="text-[11px] text-slate-500 block mt-0.5">Klik salah satu kontainer/armada di bawah untuk memindai pintu kontainer, plat nomor, segel, &amp; rumus Modulo-11 secara otomatis.</span>
+                </div>
+
+                <!-- Kotak Pencarian Cepat -->
+                <div class="flex items-center gap-2 flex-wrap">
+                    <div class="relative">
+                        <i class="fa-solid fa-magnifying-glass text-slate-400 text-[11px] absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+                        <input type="text" id="ocrCatalogSearch" oninput="filterDynamicOcrCatalog(true)" placeholder="Cari No. Kontainer, Plat, Pelayaran, Blok..." class="pl-7 pr-3 py-1.5 rounded-xl border border-slate-200 bg-slate-50 focus:bg-white text-xs text-slate-800 focus:outline-none focus:border-[#0170b9] w-60 sm:w-68">
                     </div>
-                    <span class="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-[10px] font-bold rounded">Valid</span>
-                </button>
-                <button type="button" onclick="selectOcrPreset('ONEU')" id="preset-btn-ONEU" class="ocr-preset-btn p-3 rounded-xl border border-gray-200 bg-white text-left transition-all hover:shadow-xs flex items-center justify-between">
-                    <div>
-                        <span class="text-[10px] font-bold text-pink-600 block uppercase">Ocean Network Express • 40GP</span>
-                        <span class="font-mono font-bold text-sm text-gray-900">ONEU 661298-4</span>
-                        <span class="text-[11px] text-gray-500 block">42G1 • 30.480 kg</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-[10px] font-bold rounded">Valid</span>
-                </button>
-                <button type="button" onclick="selectOcrPreset('EMCU')" id="preset-btn-EMCU" class="ocr-preset-btn p-3 rounded-xl border border-gray-200 bg-white text-left transition-all hover:shadow-xs flex items-center justify-between">
-                    <div>
-                        <span class="text-[10px] font-bold text-emerald-600 block uppercase">Evergreen Marine • 20GP</span>
-                        <span class="font-mono font-bold text-sm text-gray-900">EMCU 551820-2</span>
-                        <span class="text-[11px] text-gray-500 block">22G1 • 24.000 kg</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-emerald-100 text-emerald-700 text-[10px] font-bold rounded">Valid</span>
-                </button>
-                <button type="button" onclick="selectOcrPreset('INVALID')" id="preset-btn-INVALID" class="ocr-preset-btn p-3 rounded-xl border border-gray-200 bg-white text-left transition-all hover:shadow-xs flex items-center justify-between">
-                    <div>
-                        <span class="text-[10px] font-bold text-rose-600 block uppercase">Test Checksum Gagal</span>
-                        <span class="font-mono font-bold text-sm text-rose-700">MSKU 982145-3</span>
-                        <span class="text-[11px] text-gray-500 block">Digit Salah (Harusnya 8)</span>
-                    </div>
-                    <span class="px-2 py-0.5 bg-rose-100 text-rose-700 text-[10px] font-bold rounded">Invalid</span>
-                </button>
+                </div>
+            </div>
+
+            <!-- Filter Tab Kategori + Paginasi -->
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+                <div class="flex items-center gap-1.5 flex-wrap text-xs" id="ocrCategoryTabs">
+                    <button type="button" onclick="setOcrCatalogCategory('ALL')" id="ocrTab-ALL" class="px-3 py-1.5 rounded-lg font-bold bg-[#0170b9] text-white shadow-2xs cursor-pointer transition">Semua DB (<span id="cntOcr-ALL">0</span>)</button>
+                    <button type="button" onclick="setOcrCatalogCategory('YARD')" id="ocrTab-YARD" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-boxes-stacked mr-1 text-indigo-600"></i>Kontainer Yard &amp; Rel (<span id="cntOcr-YARD">0</span>)</button>
+                    <button type="button" onclick="setOcrCatalogCategory('PREGATE')" id="ocrTab-PREGATE" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-truck-front mr-1 text-amber-600"></i>Antrean Truk Pra-Gate (<span id="cntOcr-PREGATE">0</span>)</button>
+                    <button type="button" onclick="setOcrCatalogCategory('SPECIAL')" id="ocrTab-SPECIAL" class="px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition"><i class="fa-solid fa-snowflake mr-1 text-cyan-600"></i>Reefer &amp; Khusus (<span id="cntOcr-SPECIAL">0</span>)</button>
+                    <button type="button" onclick="setOcrCatalogCategory('ANOMALY')" id="ocrTab-ANOMALY" class="px-3 py-1.5 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer transition"><i class="fa-solid fa-triangle-exclamation mr-1"></i>Uji Stiker Rusak / Anomali (<span id="cntOcr-ANOMALY">0</span>)</button>
+                </div>
+
+                <div class="flex items-center gap-1.5 text-xs font-mono">
+                    <button type="button" onclick="changeOcrCatalogPage(-1)" id="btnOcrPrev" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer disabled:opacity-40">&larr; Prev</button>
+                    <span id="ocrPageIndicator" class="text-[11px] text-slate-600 font-bold px-1">Hal 1/1</span>
+                    <button type="button" onclick="changeOcrCatalogPage(1)" id="btnOcrNext" class="px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-slate-100 text-slate-700 font-bold cursor-pointer disabled:opacity-40">Next &rarr;</button>
+                </div>
+            </div>
+
+            <!-- Grid Kartu Sampel Dinamis (8 Kartu per Halaman) -->
+            <div id="ocrDynamicCatalogGrid" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-3">
             </div>
         </div>
 
         <!-- Main OCR Visualizer & Calculation Engine Grid -->
         <div class="grid grid-cols-1 xl:grid-cols-12 gap-6">
-            <!-- Left: Simulated Container Door & Camera Detection (5 cols) -->
+            <!-- Left: Simulated Container Door, ANPR Plate & Live DB Cross-Check (5 cols) -->
             <div class="xl:col-span-5 space-y-4">
-                <div class="bg-white rounded-2xl p-5 border border-slate-200/80 text-slate-800 shadow-xs shadow-sm relative overflow-hidden">
-                    <div class="flex items-center justify-between mb-3 border-b border-slate-800 pb-3">
+                <div class="bg-white rounded-2xl p-5 border border-slate-200/80 text-slate-800 shadow-xs relative overflow-hidden">
+                    <div class="flex items-center justify-between mb-3 border-b border-slate-200 pb-3">
                         <div class="flex items-center space-x-2">
-                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                            <span class="text-xs font-mono font-bold text-slate-700">CAM-02: REAR DOOR OCR GANTRY</span>
+                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse" id="ocr-cam-dot"></span>
+                            <span class="text-xs font-mono font-bold text-slate-700" id="ocr-cam-title">PORTAL OCR + ANPR GANTRY</span>
                         </div>
-                        <span id="ocr-fps-tag" class="text-[10px] font-mono text-slate-400">1080P @ 30 FPS • HDR ON</span>
+                        <span id="ocr-fps-tag" class="text-[10px] font-mono font-bold px-2 py-0.5 rounded bg-slate-100 text-slate-600">LAJUR IN-01 • 1080P HDR</span>
                     </div>
 
                     <!-- Visual Container Door Box Graphic -->
-                    <div class="relative w-full aspect-[4/3] bg-gradient-to-b from-slate-800 to-slate-850 rounded-xl border-2 border-slate-700 p-4 flex flex-col justify-between overflow-hidden shadow-inner">
+                    <div class="relative w-full aspect-[4/3] bg-gradient-to-b from-slate-800 to-slate-900 rounded-xl border-2 border-slate-700 p-4 flex flex-col justify-between overflow-hidden shadow-inner">
                         <!-- Scanning Line Animation -->
                         <div id="ocr-scanline" class="absolute left-0 right-0 h-1 bg-gradient-to-r from-transparent via-cyan-400 to-transparent shadow-[0_0_12px_#38bdf8] opacity-0 transition-opacity duration-300 pointer-events-none z-20 top-0"></div>
 
-                        <!-- Top Door Hinges & Corrugation Effect -->
-                        <div class="flex justify-between items-center text-slate-500 text-[11px] px-2 border-b border-slate-700/60 pb-1">
-                            <span><i class="fa-solid fa-lock"></i> LOCK BAR L</span>
-                            <span class="text-[10px] font-mono text-slate-400" id="door-seal-tag">SEAL: ML-ID992810</span>
-                            <span>LOCK BAR R <i class="fa-solid fa-lock"></i></span>
+                        <!-- Top Door Hinges, ANPR Truck Plate & Seal Tag -->
+                        <div class="flex flex-wrap justify-between items-center gap-1 text-slate-400 text-[10.5px] px-1.5 border-b border-slate-700/70 pb-1.5">
+                            <span class="px-1.5 py-0.5 rounded bg-amber-500/20 border border-amber-400/50 text-amber-300 font-mono font-bold" id="door-anpr-plate">
+                                <i class="fa-solid fa-truck-front mr-1"></i>ANPR: B 9812 UIK
+                            </span>
+                            <span class="text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-300" id="door-seal-tag">SEAL: ML-ID992810</span>
                         </div>
 
                         <!-- Container Identification Decal Graphic -->
-                        <div class="my-auto text-right space-y-1 pr-3">
+                        <div class="my-auto text-right space-y-1 pr-2">
                             <!-- Bounding Box Container Number -->
                             <div id="bbox-container" class="inline-block p-1.5 border-2 border-dashed border-emerald-400 bg-emerald-950/40 rounded transition-all">
-                                <div class="text-[9px] font-mono text-emerald-300 text-left">OCR CONF: 99.6% [BOX-ID]</div>
+                                <div id="bbox-conf-label" class="text-[9px] font-mono text-emerald-300 text-left">OCR CONF: 99.6% [ISO-6346]</div>
                                 <div id="door-container-no" class="font-mono text-2xl sm:text-3xl font-black tracking-widest text-white drop-shadow">
-                                    MSKU 982145<span class="ml-1 px-1 border border-white/40 bg-white/10 rounded">8</span>
+                                    TGHU 919110<span class="ml-1 px-1 border border-white/40 bg-white/10 rounded">0</span>
                                 </div>
                             </div>
 
                             <!-- Bounding Box Size Type -->
                             <div class="block">
                                 <div id="bbox-sizetype" class="inline-block p-1 border border-dashed border-cyan-400 bg-cyan-950/40 rounded mt-1">
-                                    <span class="text-[9px] font-mono text-cyan-300 mr-2">SIZE/TYPE:</span>
+                                    <span class="text-[9px] font-mono text-cyan-300 mr-2">ISO SIZE/TYPE:</span>
                                     <span id="door-sizetype" class="font-mono text-sm font-bold text-cyan-200">45G1</span>
                                 </div>
                             </div>
 
                             <!-- Weight Specifications Stencil -->
-                            <div class="pt-2 text-[10px] sm:text-[11px] font-mono text-slate-300 space-y-0.5">
-                                <div>MAX. GROSS: <span id="door-max-gross" class="font-bold text-white">32.500 KG / 71.650 LBS</span></div>
-                                <div>TARE WT: <span id="door-tare" class="font-bold text-white">3.900 KG / 8.598 LBS</span></div>
-                                <div>NET / PAYLOAD: <span id="door-payload" class="font-bold text-white">28.600 KG / 63.052 LBS</span></div>
-                                <div>MAX CUBE: <span id="door-cube" class="font-bold text-white">76.4 CU.M / 2.700 CU.FT</span></div>
+                            <div class="pt-1.5 text-[10px] sm:text-[11px] font-mono text-slate-300 space-y-0.5">
+                                <div>ACTUAL / GROSS: <span id="door-max-gross" class="font-bold text-white">28.400 KG</span></div>
+                                <div>TARE WT: <span id="door-tare" class="font-bold text-white">3.900 KG</span></div>
+                                <div>NET PAYLOAD: <span id="door-payload" class="font-bold text-white">24.500 KG</span></div>
+                                <div>CAPACITY: <span id="door-cube" class="font-bold text-white">76.4 CBM (40HC)</span></div>
                             </div>
                         </div>
 
                         <!-- CSC Safety Approval Plate & Barcode at bottom -->
                         <div class="flex items-center justify-between border-t border-slate-700/60 pt-2 text-slate-400 text-[10px]">
                             <div class="flex items-center space-x-2">
-                                <span class="px-1.5 py-0.5 bg-slate-800 border border-slate-600 rounded font-mono text-slate-300">CSC APPROVED</span>
-                                <span class="font-mono text-slate-400">BV-IND-2024</span>
+                                <span class="px-1.5 py-0.5 bg-slate-800 border border-slate-600 rounded font-mono text-slate-300">CSC SOLAS VGM</span>
+                                <span class="font-mono text-slate-300 truncate max-w-[130px]" id="door-yard-loc">Blok A-01-01-T1</span>
                             </div>
-                            <div class="font-mono text-slate-400 flex items-center space-x-1">
+                            <div class="font-mono text-slate-300 flex items-center space-x-1">
                                 <i class="fa-solid fa-barcode text-sm"></i>
-                                <span id="door-bottom-code">MSKU9821458</span>
+                                <span id="door-bottom-code">TGHU9191100</span>
                             </div>
                         </div>
                     </div>
 
                     <!-- OCR Engine Status Footer -->
-                    <div class="mt-4 grid grid-cols-2 gap-3 text-xs font-mono">
+                    <div class="mt-3.5 grid grid-cols-2 gap-3 text-xs font-mono">
                         <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                            <span class="text-slate-500 block text-[10px] font-bold">RECOGNITION LATENCY</span>
-                            <span id="ocr-latency-val" class="font-bold text-emerald-700 text-sm">184 ms</span>
-                            <span class="text-[10px] text-slate-500 block">TensorRT Inference</span>
+                            <span class="text-slate-500 block text-[10px] font-bold">LATENSI PENGENALAN</span>
+                            <span id="ocr-latency-val" class="font-bold text-emerald-700 text-sm">172 ms</span>
+                            <span class="text-[10px] text-slate-500 block">Edge AI TensorRT</span>
                         </div>
                         <div class="bg-slate-50 p-2.5 rounded-lg border border-slate-200">
-                            <span class="text-slate-500 block text-[10px] font-bold">OVERALL CONFIDENCE</span>
-                            <span id="ocr-overall-conf" class="font-bold text-emerald-700 text-sm">99.4%</span>
-                            <span class="text-[10px] text-slate-500 block">4/4 Cameras Voted</span>
+                            <span class="text-slate-500 block text-[10px] font-bold">TINGKAT AKURASI OCR</span>
+                            <span id="ocr-overall-conf" class="font-bold text-emerald-700 text-sm">99.5%</span>
+                            <span class="text-[10px] text-slate-500 block" id="ocr-camera-vote">4/4 Kamera Sinkron</span>
+                        </div>
+                    </div>
+
+                    <!-- Kartu Pencocokan Live Database CIDP & Resolusi Anomali -->
+                    <div id="ocrDbStatusCard" class="mt-3.5 p-3.5 rounded-xl border border-blue-200 bg-blue-50/50 space-y-2 text-xs">
+                        <div class="flex items-center justify-between gap-2">
+                            <span class="text-[10px] font-extrabold uppercase tracking-wider text-[#0170b9] flex items-center gap-1.5">
+                                <i class="fa-solid fa-server"></i>
+                                <span>Verifikasi Database SSoT CIDP</span>
+                            </span>
+                            <span id="ocrDbMatchBadge" class="px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800">TERDATA DI YARD</span>
+                        </div>
+                        <div id="ocrDbMatchBody" class="text-[11px] text-slate-700 space-y-1">
                         </div>
                     </div>
                 </div>
 
-                <!-- Fast Actions -->
+                <!-- Fast Actions Connected to Live Gate Operations -->
                 <div class="bg-white rounded-2xl p-4 border border-gray-100 shadow-sm space-y-2">
-                    <button type="button" onclick="transferOcrToGateLane()" class="w-full py-2.5 px-4 bg-[#0170b9] hover:bg-[#0170b9] text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-2 shadow-xs">
-                        <i class="fa-solid fa-id-card"></i>
-                        <span>Gunakan Kontainer untuk Registrasi Pra-Gate</span>
+                    <button type="button" onclick="sendOcrToLiveGateTrigger()" class="w-full py-2.5 px-4 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white font-extrabold rounded-xl text-xs transition-all flex items-center justify-center space-x-2 shadow-xs cursor-pointer">
+                        <i class="fa-solid fa-bolt"></i>
+                        <span>Kirim Hasil OCR ke Sensor ANPR &amp; Timbangan 80T</span>
                     </button>
-                    <button type="button" onclick="openEdifactModalCurrent()" class="w-full py-2.5 px-4 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-2">
-                        <i class="fa-solid fa-file-invoice"></i>
-                        <span>Generate UN/EDIFACT CODECO</span>
-                    </button>
+                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                        <button type="button" onclick="transferOcrToGateLane()" class="w-full py-2 px-3 bg-[#0170b9] hover:bg-[#004b87] text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-1.5 shadow-2xs cursor-pointer">
+                            <i class="fa-solid fa-id-card"></i>
+                            <span>Registrasi Pra-Gate</span>
+                        </button>
+                        <button type="button" onclick="openEdifactModalCurrent()" class="w-full py-2 px-3 bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-1.5 cursor-pointer">
+                            <i class="fa-solid fa-file-invoice"></i>
+                            <span>UN/EDIFACT CODECO</span>
+                        </button>
+                    </div>
                 </div>
             </div>
 
@@ -1669,9 +1790,9 @@ foreach ($hardware_list as $item) {
                         <div>
                             <h3 class="text-base font-bold text-gray-900 flex items-center">
                                 <i class="fa-solid fa-calculator text-[#0170b9] mr-2"></i>
-                                Kalkulator Standar ISO 6346 & Check Digit
+                                Kalkulator Standar ISO 6346 &amp; Simulator Salah Baca OCR
                             </h3>
-                            <p class="text-xs text-gray-500 mt-0.5">Validasi matematis algoritma modulus 11 dengan pembobotan eksponensial 2^i</p>
+                            <p class="text-xs text-gray-500 mt-0.5">Validasi matematis algoritma Modulo-11 dengan pembobotan eksponensial 2<sup>i</sup> secara real-time</p>
                         </div>
                         <span id="iso-badge-status" class="px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full font-bold text-xs self-start sm:self-auto flex items-center space-x-1">
                             <i class="fa-solid fa-circle-check"></i>
@@ -1679,18 +1800,29 @@ foreach ($hardware_list as $item) {
                         </span>
                     </div>
 
-                    <!-- Interactive Input Field -->
-                    <div class="space-y-2 mb-5">
+                    <!-- Interactive Input Field + Dynamic Test Buttons -->
+                    <div class="space-y-2.5 mb-5">
                         <label class="block text-xs font-bold text-gray-700 uppercase tracking-wider">
-                            Nomor Kontainer (10 atau 11 Karakter):
+                            Ketik / Ubah Nomor Kontainer Bebas (10 atau 11 Karakter):
                         </label>
-                        <div class="flex gap-2">
-                            <div class="relative flex-1">
-                                <input type="text" id="iso-input-container" value="MSKU9821458" maxlength="11" oninput="handleContainerInput(this.value)" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 font-mono text-base font-bold uppercase tracking-wider text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none uppercase" placeholder="Contoh: MSKU9821458">
+                        <div class="flex flex-wrap sm:flex-nowrap gap-2">
+                            <div class="relative flex-1 min-w-[200px]">
+                                <input type="text" id="iso-input-container" value="<?= htmlspecialchars($ocr_db_containers[0]['container_number'] ?? 'TGHU9191100') ?>" maxlength="11" oninput="handleContainerInput(this.value)" class="w-full px-4 py-2.5 rounded-xl border border-gray-300 font-mono text-base font-bold uppercase tracking-wider text-gray-900 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none" placeholder="Contoh: TGHU9191100">
                                 <span class="absolute right-3 top-2.5 text-xs font-mono text-gray-400" id="iso-char-count">11/11</span>
                             </div>
-                            <button type="button" onclick="selectOcrPreset('MSKU')" class="px-3 py-2.5 bg-gray-100 hover:bg-gray-200 text-gray-700 font-semibold text-xs rounded-xl transition-colors">
-                                Reset
+                            <button type="button" onclick="pickRandomDbOcrSample()" class="px-3 py-2.5 bg-blue-50 hover:bg-blue-100 text-[#0170b9] border border-blue-200 font-bold text-xs rounded-xl transition cursor-pointer flex items-center gap-1.5" title="Ambil kontainer acak dari database">
+                                <i class="fa-solid fa-shuffle"></i>
+                                <span>Acak DB</span>
+                            </button>
+                        </div>
+
+                        <!-- Quick Check-Digit Action Strip -->
+                        <div class="flex flex-wrap items-center gap-1.5 pt-0.5 text-[11px]">
+                            <button type="button" onclick="autoCompleteValidIsoDigit()" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 font-bold cursor-pointer">
+                                <i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Hitung &amp; Koreksi Digit ke-11 Valid
+                            </button>
+                            <button type="button" onclick="corruptOcrCheckDigit()" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold cursor-pointer">
+                                <i class="fa-solid fa-bug mr-1"></i>Simulasikan Stiker Kotor / Salah Digit OCR
                             </button>
                         </div>
                     </div>
@@ -1699,23 +1831,23 @@ foreach ($hardware_list as $item) {
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-2.5 mb-5 text-center">
                         <div class="bg-blue-50/70 border border-blue-100 rounded-xl p-2.5">
                             <span class="text-[10px] font-bold text-blue-600 uppercase block">Owner Prefix</span>
-                            <span id="iso-owner-code" class="font-mono font-bold text-sm text-gray-900">MSK</span>
-                            <span id="iso-owner-name" class="text-[10px] text-gray-500 block truncate">Maersk Line</span>
+                            <span id="iso-owner-code" class="font-mono font-bold text-sm text-gray-900">TGH</span>
+                            <span id="iso-owner-name" class="text-[10px] text-gray-500 block truncate">Textainer / Shipping</span>
                         </div>
                         <div class="bg-indigo-50/70 border border-indigo-100 rounded-xl p-2.5">
                             <span class="text-[10px] font-bold text-indigo-600 uppercase block">Category Identifier</span>
                             <span id="iso-cat-code" class="font-mono font-bold text-sm text-gray-900">U</span>
-                            <span class="text-[10px] text-gray-500 block">Freight Container</span>
+                            <span class="text-[10px] text-gray-500 block" id="iso-cat-desc">Freight Container</span>
                         </div>
                         <div class="bg-slate-50 border border-slate-200 rounded-xl p-2.5">
                             <span class="text-[10px] font-bold text-slate-600 uppercase block">Serial Number</span>
-                            <span id="iso-serial-code" class="font-mono font-bold text-sm text-gray-900">982145</span>
+                            <span id="iso-serial-code" class="font-mono font-bold text-sm text-gray-900">919110</span>
                             <span class="text-[10px] text-gray-500 block">6 Digit Unik</span>
                         </div>
                         <div id="iso-check-box" class="bg-emerald-50 border border-emerald-200 rounded-xl p-2.5">
                             <span class="text-[10px] font-bold text-emerald-700 uppercase block">Check Digit</span>
-                            <span id="iso-check-digit" class="font-mono font-extrabold text-sm text-emerald-700">8</span>
-                            <span id="iso-check-sub" class="text-[10px] text-emerald-600 font-semibold block">Cocok (Rem 8)</span>
+                            <span id="iso-check-digit" class="font-mono font-extrabold text-sm text-emerald-700">0</span>
+                            <span id="iso-check-sub" class="text-[10px] text-emerald-600 font-semibold block">Cocok (Rem 0)</span>
                         </div>
                     </div>
 
@@ -1747,10 +1879,10 @@ foreach ($hardware_list as $item) {
                     <div id="iso-calc-summary" class="bg-slate-50 border border-slate-200 rounded-xl p-4 flex flex-col sm:flex-row items-center justify-between gap-3">
                         <div class="space-y-1 text-center sm:text-left">
                             <div class="text-xs text-gray-600">
-                                Total Penjumlahan Bobot (&sum; Produk): <span id="iso-sum-total" class="font-mono font-bold text-gray-900 text-sm">4958</span>
+                                Total Penjumlahan Bobot (&sum; Produk): <span id="iso-sum-total" class="font-mono font-bold text-gray-900 text-sm">0</span>
                             </div>
                             <div class="text-xs text-gray-600">
-                                Sisa Bagi Modulo 11: <span id="iso-mod-formula" class="font-mono font-semibold text-blue-700">4958 mod 11 = 8</span>
+                                Sisa Bagi Modulo 11: <span id="iso-mod-formula" class="font-mono font-semibold text-blue-700">-</span>
                             </div>
                             <div class="text-[11px] text-gray-500 italic">
                                 *Catatan ISO 6346: Jika sisa bagi adalah 10, digit pemeriksa ditetapkan menjadi 0.
@@ -1767,320 +1899,7 @@ foreach ($hardware_list as $item) {
     </div>
 
     <!-- ======================================================================= -->
-    <!-- TAB 2: KATALOG HARDWARE & BILL OF MATERIALS (BOM 26 ITEM) -->
-    <!-- ======================================================================= -->
-    <div id="tab-katalog" class="tab-content hidden space-y-6">
-        <!-- Ringkasan CAPEX & Quick Stats -->
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4">
-            <div class="bg-white rounded-2xl p-5 border border-slate-200 border-l-4 border-l-orange-500 shadow-2xs">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-slate-500">Total Nilai Investasi (CAPEX)</span>
-                <p class="text-2xl sm:text-3xl font-black text-slate-900 mt-1">Rp <?= number_format($total_capex, 0, ',', '.') ?></p>
-                <p class="text-xs text-slate-500 mt-2">Mencakup 26 jenis hardware untuk lahan operasional 35 Ha</p>
-            </div>
-
-            <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm">
-                <span class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Klasifikasi Perangkat</span>
-                <div class="mt-2 space-y-2">
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="text-emerald-700 font-bold flex items-center">
-                            <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 mr-2"></span> Live Software / Telemetri
-                        </span>
-                        <span class="font-bold text-gray-900"><?= $live_count ?> Item (Disimulasikan)</span>
-                    </div>
-                    <div class="flex items-center justify-between text-xs">
-                        <span class="text-indigo-700 font-bold flex items-center">
-                            <span class="w-2.5 h-2.5 rounded-full bg-indigo-500 mr-2"></span> Blueprint & Fasilitas Fisik
-                        </span>
-                        <span class="font-bold text-gray-900"><?= $blueprint_count ?> Item (Infrastruktur)</span>
-                    </div>
-                </div>
-            </div>
-
-            <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm flex flex-col justify-between">
-                <div>
-                    <span class="text-[11px] font-bold uppercase tracking-wider text-gray-400">Dokumen Acuan Resmi</span>
-                    <p class="text-xs text-gray-700 font-semibold mt-1">File Word & Markdown Tersedia di Direktori:</p>
-                    <p class="text-[11px] font-mono text-gray-500 bg-gray-50 p-1.5 rounded mt-1 border border-gray-200">docs/hardware/KATALOG_HARDWARE_CIDP.md</p>
-                </div>
-                <div class="mt-3 flex items-center space-x-2">
-                    <a href="docs/hardware/KATALOG_HARDWARE_CIDP.md" target="_blank" class="text-xs text-[#0170b9] hover:underline font-bold flex items-center">
-                        <i class="fa-solid fa-file-lines mr-1"></i> Buka Katalog MD
-                    </a>
-                </div>
-            </div>
-        </div>
-
-        <!-- Filter & Search Bar -->
-        <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-                <div class="flex flex-wrap gap-1.5" id="category-filter-buttons">
-                    <button onclick="filterCategory('all')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-bold transition-all bg-[#0170b9] text-white" data-cat="all">Semua (26)</button>
-                    <button onclick="filterCategory('Otomasi Gate')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Otomasi Gate">Gate (8)</button>
-                    <button onclick="filterCategory('Yard & Alat Angkat')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Yard & Alat Angkat">Yard & Crane (4)</button>
-                    <button onclick="filterCategory('Cold Chain Reefer')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Cold Chain Reefer">Cold Chain (2)</button>
-                    <button onclick="filterCategory('Intermodal Rail Siding')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Intermodal Rail Siding">Rail Siding (3)</button>
-                    <button onclick="filterCategory('Keamanan & Bea Cukai')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Keamanan & Bea Cukai">Keamanan & Bea Cukai (5)</button>
-                    <button onclick="filterCategory('Core Datacenter & Jaringan')" class="filter-cat-btn px-3 py-1.5 rounded-lg text-xs font-semibold transition-all bg-gray-100 text-gray-600 hover:bg-gray-200" data-cat="Core Datacenter & Jaringan">Core Datacenter (4)</button>
-                </div>
-
-                <div class="flex items-center gap-2 min-w-[260px]">
-                    <div class="relative flex-1">
-                        <i class="fa-solid fa-magnifying-glass absolute left-3 top-1/2 -translate-y-1/2 text-gray-400 text-xs"></i>
-                        <input type="text" id="hardware-search" onkeyup="searchHardwareTable()" placeholder="Cari hardware, model, spesifikasi..." class="w-full pl-8 pr-3 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-blue-500 focus:bg-white transition-all">
-                    </div>
-                    <select id="hardwareLimitSelect" data-limit-target="#hardware-table" data-limit-callback="searchHardwareTable" class="px-2.5 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-700 focus:outline-none focus:ring-1 focus:ring-blue-500">
-                        <option value="10" selected>Tampil: 10</option>
-                        <option value="25">Tampil: 25</option>
-                        <option value="50">Tampil: 50</option>
-                        <option value="all">Semua</option>
-                    </select>
-                </div>
-            </div>
-        </div>
-
-        <!-- Tabel 26 Hardware -->
-        <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs" id="hardware-table">
-                    <thead>
-                        <tr class="bg-slate-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
-                            <th class="py-3.5 px-3 text-center w-12">No.</th>
-                            <th class="py-3.5 px-2 text-center w-16">Foto</th>
-                            <th class="py-3.5 px-3.5">Hardware</th>
-                            <th class="py-3.5 px-3.5">Klaster / Kategori</th>
-                            <th class="py-3.5 px-3.5">Tipe Integrasi</th>
-                            <th class="py-3.5 px-3.5">Contoh / Model</th>
-                            <th class="py-3.5 px-3.5">Spesifikasi Utama</th>
-                            <th class="py-3.5 px-3.5 text-right">Harga / Unit</th>
-                            <th class="py-3.5 px-3.5 text-center">Unit</th>
-                            <th class="py-3.5 px-3.5 text-right">Subtotal CAPEX</th>
-                            <th class="py-3.5 px-3.5 text-center">Tautan</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-gray-100 text-gray-700">
-                        <?php foreach ($hardware_list as $hw): ?>
-                        <tr id="hw-row-<?= $hw['no'] ?>" class="hardware-row hover:bg-slate-50/70 transition-colors" data-category="<?= htmlspecialchars($hw['kategori']) ?>">
-                            <td class="py-3 px-3 text-center font-bold text-gray-400" data-row-num><?= $hw['no'] ?></td>
-                            <td class="py-2 px-2 text-center">
-                                <div class="w-12 h-12 rounded-lg bg-slate-50 border border-gray-200 p-1 flex items-center justify-center overflow-hidden mx-auto shadow-2xs hover:shadow-md transition-shadow group/img relative">
-                                    <img src="assets/img/hardware/converted/item_<?= $hw['no'] ?>.png" alt="<?= htmlspecialchars($hw['nama']) ?>" class="max-w-full max-h-full object-contain group-hover/img:scale-125 transition-transform" loading="lazy">
-                                </div>
-                            </td>
-                            <td class="py-3 px-3.5 font-bold text-gray-900"><?= htmlspecialchars($hw['nama']) ?></td>
-                            <td class="py-3 px-3.5">
-                                <span class="px-2 py-0.5 rounded text-[11px] font-semibold bg-slate-100 text-slate-700">
-                                    <?= htmlspecialchars($hw['kategori']) ?>
-                                </span>
-                            </td>
-                            <td class="py-3 px-3.5">
-                                <?php if ($hw['tipe'] === 'live'): ?>
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center w-fit">
-                                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1.5"></span> Live Software
-                                    </span>
-                                <?php else: ?>
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200 flex items-center w-fit">
-                                        <span class="w-1.5 h-1.5 rounded-full bg-indigo-500 mr-1.5"></span> Blueprint Fisik
-                                    </span>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-3 px-3.5 font-medium text-slate-800"><?= htmlspecialchars($hw['model']) ?></td>
-                            <td class="py-3 px-3.5 text-gray-500 max-w-xs text-[11px] leading-relaxed"><?= htmlspecialchars($hw['spesifikasi']) ?></td>
-                            <td class="py-3 px-3.5 text-right font-mono font-semibold text-gray-800"><?= $hw['harga_label'] ?></td>
-                            <td class="py-3 px-3.5 text-center font-mono text-gray-600"><?= $hw['unit_label'] ?></td>
-                            <td class="py-3 px-3.5 text-right font-mono font-bold text-blue-700"><?= $hw['subtotal_label'] ?></td>
-                            <td class="py-3 px-3.5 text-center">
-                                <div class="flex items-center justify-center space-x-1">
-                                    <a href="dashboard.php?page=twin&view=gate&hw_id=<?= $hw['no'] ?>" class="p-1.5 text-amber-600 hover:text-amber-800 rounded hover:bg-amber-50 transition-colors inline-block" title="Pantau Lokasi Sensor Gerbang di Digital Twin 3D">
-                                        <i class="fa-solid fa-cube"></i>
-                                    </a>
-                                    <a href="<?= htmlspecialchars($hw['link']) ?>" target="_blank" rel="noopener noreferrer" class="p-1.5 text-[#0170b9] hover:text-[#004b87] rounded hover:bg-blue-50 transition-colors inline-block" title="Buka tautan spesifikasi resmi">
-                                        <i class="fa-solid fa-arrow-up-right-from-square"></i>
-                                    </a>
-                                </div>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <!-- ======================================================================= -->
-    <!-- TAB 3: TELEMETRI SENSOR IOT LAPANGAN -->
-    <!-- ======================================================================= -->
-    <div id="tab-telemetri" class="tab-content hidden space-y-6">
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
-            <!-- Telemetri Alat Angkat (Reach Stacker) -->
-            <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-                <div class="flex items-center justify-between border-b border-gray-100 pb-3">
-                    <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                        <i class="fa-solid fa-truck-ramp-box text-blue-600 mr-2"></i>
-                        Reach Stacker 01 (Kalmar DRG450)
-                    </h3>
-                    <span class="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[10px] font-bold border border-emerald-200">
-                        ONLINE - OPERATIONAL
-                    </span>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">DGPS / RTK Position</span>
-                        <p class="text-xs font-mono font-bold text-gray-900 mt-0.5">-6.284210, 107.142890</p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1"><i class="fa-solid fa-satellite mr-1"></i> RTK FIXED (&lt; 1.4 cm)</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Current Yard Slot</span>
-                        <p class="text-xs font-mono font-bold text-[#0170b9] mt-0.5">Block B - Bay 04 - Row 02</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Tier 3 (Stacking Height)</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Spreader Twistlock</span>
-                        <p class="text-xs font-bold text-emerald-700 mt-0.5 flex items-center">
-                            <i class="fa-solid fa-lock text-emerald-600 mr-1.5"></i> LOCKED (Loaded)
-                        </p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Bromma SmartSpreader Kit</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Load Cell Telemetry</span>
-                        <p class="text-xs font-mono font-bold text-gray-900 mt-0.5">28.520 kg (28.5 t)</p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1"><i class="fa-solid fa-check mr-1"></i> Beban Normal Aman</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Telemetri Cold Chain (Smart Reefer Monitoring) -->
-            <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-                <div class="flex items-center justify-between border-b border-gray-100 pb-3">
-                    <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                        <i class="fa-solid fa-snowflake text-cyan-600 mr-2"></i>
-                        Reefer Yard Monitoring (300 Titik Colokan)
-                    </h3>
-                    <span class="px-2 py-0.5 bg-blue-50 text-[#0170b9] rounded-full text-[10px] font-bold border border-blue-200">
-                        142 / 300 PLUGGED
-                    </span>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Total Konsumsi Daya</span>
-                        <p class="text-xs font-mono font-bold text-gray-900 mt-0.5">852 kW</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Rata-rata 6.0 kW / Reefer</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Suhu Rata-rata Cold Chain</span>
-                        <p class="text-xs font-mono font-bold text-cyan-700 mt-0.5">-18.4 °C</p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1"><i class="fa-solid fa-check mr-1"></i> Rentang Suhu Beku Stabil</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Status Trip Alarm Listrik</span>
-                        <p class="text-xs font-bold text-emerald-700 mt-0.5 flex items-center">
-                            <i class="fa-solid fa-shield-check mr-1.5"></i> 0 Peringatan
-                        </p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Semua socket beroperasi normal</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Kamera Thermal Inframerah</span>
-                        <p class="text-xs font-bold text-gray-900 mt-0.5">4 Unit Aktif</p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1"><i class="fa-solid fa-temperature-arrow-down mr-1"></i> Tidak Ada Overheat</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Telemetri Intermodal Rail Siding (Axle Counter) -->
-            <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-                <div class="flex items-center justify-between border-b border-gray-100 pb-3">
-                    <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                        <i class="fa-solid fa-train-subway text-indigo-600 mr-2"></i>
-                        Intermodal Rail Siding (Frauscher RSR123)
-                    </h3>
-                    <span class="px-2 py-0.5 bg-indigo-50 text-indigo-700 rounded-full text-[10px] font-bold border border-indigo-200">
-                        TRAIN DETECTED
-                    </span>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Identitas Kereta Api</span>
-                        <p class="text-xs font-bold text-gray-900 mt-0.5">KA 2501 (KAI Logistik)</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Rute: Tj. Priok &rarr; CIDP Siding</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Hitungan Gandar (Axle Count)</span>
-                        <p class="text-xs font-mono font-bold text-indigo-700 mt-0.5">120 Axles</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">30 Gerbong Datar (60 TEUs)</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Kecepatan Pendekatan</span>
-                        <p class="text-xs font-mono font-bold text-emerald-700 mt-0.5">12 km/h (Safe)</p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1">Dalam batas aman siding</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Status Jalur Siding</span>
-                        <p class="text-xs font-bold text-emerald-700 mt-0.5 flex items-center">
-                            <i class="fa-solid fa-circle-check mr-1.5"></i> Jalur 1 Siap Bongkar
-                        </p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Reach Stacker siap melayani</span>
-                    </div>
-                </div>
-            </div>
-
-            <!-- Telemetri E-Seal Bea Cukai (Jointech JT701) -->
-            <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-                <div class="flex items-center justify-between border-b border-gray-100 pb-3">
-                    <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                        <i class="fa-solid fa-lock text-amber-600 mr-2"></i>
-                        Bea Cukai CEISA 4.0 (Smart E-Seal Tracker)
-                    </h3>
-                    <span class="px-2 py-0.5 bg-emerald-50 text-emerald-700 rounded-full text-[10px] font-bold border border-emerald-200">
-                        ALL SEALS SECURED
-                    </span>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Kontainer Transit Aktif</span>
-                        <p class="text-xs font-mono font-bold text-gray-900 mt-0.5">18 Unit</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Koridor KA Priok - Cikarang</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Integritas Kawat Segel</span>
-                        <p class="text-xs font-bold text-emerald-700 mt-0.5 flex items-center">
-                            <i class="fa-solid fa-shield-check mr-1.5"></i> 0 Tamper Alert
-                        </p>
-                        <span class="text-[10px] text-emerald-600 font-semibold block mt-1">Semua segel utuh terkunci</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Kondisi Baterai Rata-rata</span>
-                        <p class="text-xs font-mono font-bold text-gray-900 mt-0.5">94%</p>
-                        <span class="text-[10px] text-gray-500 block mt-1">Masa pakai hingga 30 hari</span>
-                    </div>
-
-                    <div class="bg-slate-50 p-3 rounded-xl border border-slate-200/70">
-                        <span class="text-[10px] text-gray-400 font-bold uppercase block">Sinkronisasi CEISA 4.0</span>
-                        <p class="text-xs font-bold text-blue-700 mt-0.5 flex items-center">
-                            <i class="fa-solid fa-cloud-arrow-up mr-1.5"></i> Terhubung Real-Time
-                        </p>
-                        <span class="text-[10px] text-gray-500 block mt-1">PIC: Naufal Andika Heditya</span>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- ======================================================================= -->
-    <!-- TAB 5: DCSA EVENT LOG -->
+    <!-- TAB 3: DCSA EVENT LOG                                                   -->
     <!-- ======================================================================= -->
     <div id="tab-dcsa" class="tab-content hidden space-y-6">
         <!-- Header Info DCSA -->
@@ -2745,63 +2564,21 @@ function generateDcsaEventSim() {
 function checkDualClearanceLock(cRef, plate, cStat, bStat) {
     const isCustomsCleared = (cStat === 'SPPB_CLEARED');
     const isBillingPaid = (bStat === 'PAID');
-    
-    let msg = "=== DUAL-CLEARANCE CHECK (GERBANG KELUAR) ===\n\n";
-    msg += "Nomor Peti Kemas : " + cRef + "\n";
-    msg += "Plat Armada Truk  : " + plate + "\n\n";
-    msg += "1. Bea Cukai (CEISA) : " + cStat + " " + (isCustomsCleared ? "[✓ LOLOS]" : "[✗ TERTAHAN - Butuh SPPB]") + "\n";
-    msg += "2. Billing ERP (Odoo): " + bStat + " " + (isBillingPaid ? "[✓ LUNAS]" : "[✗ BELUM LUNAS - Butuh Pembayaran]") + "\n\n";
-    
+    let detail = `Peti Kemas ${cRef} (${plate}): Bea Cukai=${cStat} • Billing=${bStat}. `;
     if (!isCustomsCleared && !isBillingPaid) {
-        msg += "Palang gerbang keluar TERKUNCI OTOMATIS karena kedua syarat belum terpenuhi.";
+        detail += 'Palang keluar terkunci karena SPPB & pelunasan faktur belum selesai.';
     } else if (!isCustomsCleared) {
-        msg += "Palang keluar TERKUNCI: Selesaikan persetujuan SPPB di modul Bea Cukai.";
+        detail += 'Palang keluar terkunci: selesaikan SPPB di menu Bea Cukai.';
     } else if (!isBillingPaid) {
-        msg += "Palang keluar TERKUNCI: Selesaikan pelunasan invoice di modul Billing & ERP.";
+        detail += 'Palang keluar terkunci: selesaikan pembayaran di menu Tagihan & Bayar.';
     }
-    
-    alert(msg);
-}
-
-// Filter Kategori Hardware BOM
-function filterCategory(category) {
-    const buttons = document.querySelectorAll('.filter-cat-btn');
-    buttons.forEach(btn => {
-        if (btn.getAttribute('data-cat') === category) {
-            btn.classList.add('bg-[#0170b9]', 'text-white');
-            btn.classList.remove('bg-gray-100', 'text-gray-600');
-        } else {
-            btn.classList.remove('bg-[#0170b9]', 'text-white');
-            btn.classList.add('bg-gray-100', 'text-gray-600');
-        }
-    });
-
-    const rows = document.querySelectorAll('.hardware-row');
-    window._activeHwCategory = category;
-    searchHardwareTable();
-}
-
-// Quick Search Hardware Table
-function searchHardwareTable() {
-    const input = (document.getElementById('hardware-search')?.value || '').toLowerCase();
-    const cat = window._activeHwCategory || 'all';
-    const rows = document.querySelectorAll('.hardware-row');
-
-    rows.forEach(row => {
-        const text = row.textContent.toLowerCase();
-        const rowCat = row.getAttribute('data-category');
-        const matchCat = (cat === 'all' || rowCat === cat);
-        const matchQ = (!input || text.includes(input));
-        row.dataset.filteredOut = (matchCat && matchQ) ? '0' : '1';
-    });
-
-    if (window.CIDPTableTools) {
-        window.CIDPTableTools.apply('#hardware-table');
+    if (window.cidpToast) {
+        cidpToast('Dual-Clearance Interlock Gate-Out', detail, 'warning');
     }
 }
 
 // ===========================================================================
-// OCR ENGINE & ISO 6346 CHECK DIGIT JAVASCRIPT
+// DYNAMIC OCR ENGINE & ISO 6346 CHECK DIGIT (100% TERHUBUNG DATABASE MYSQL)
 // ===========================================================================
 const ISO_LETTER_VALUES = {
     'A': 10, 'B': 12, 'C': 13, 'D': 14, 'E': 15, 'F': 16, 'G': 17, 'H': 18, 'I': 19, 'J': 20,
@@ -2809,102 +2586,573 @@ const ISO_LETTER_VALUES = {
     'U': 32, 'V': 34, 'W': 35, 'X': 36, 'Y': 37, 'Z': 38
 };
 
-const ocrPresetsData = {
-    'MSKU': {
-        code: 'MSKU9821450',
-        displayMain: 'MSKU 982145',
-        checkDigit: '0',
-        sizeType: '45G1',
-        owner: 'MSK',
-        ownerName: 'Maersk Line A/S',
-        category: 'U',
-        serial: '982145',
-        maxGross: '32.500 KG / 71.650 LBS',
-        tare: '3.900 KG / 8.598 LBS',
-        payload: '28.600 KG / 63.052 LBS',
-        cube: '76.4 CU.M / 2.700 CU.FT',
-        seal: 'SEAL: ML-ID992810',
-        plate: 'B 9812 UIK',
-        weight: '32.450 kg',
-        receiver: 'MAERSK_LINE',
-        yardLoc: 'Block B - Bay 04 - Row 02'
-    },
-    'ONEU': {
-        code: 'ONEU6612988',
-        displayMain: 'ONEU 661298',
-        checkDigit: '8',
-        sizeType: '42G1',
-        owner: 'ONE',
-        ownerName: 'Ocean Network Express',
-        category: 'U',
-        serial: '661298',
-        maxGross: '30.480 KG / 67.200 LBS',
-        tare: '3.820 KG / 8.420 LBS',
-        payload: '26.660 KG / 58.780 LBS',
-        cube: '67.7 CU.M / 2.390 CU.FT',
-        seal: 'SEAL: ONE-JKT88120',
-        plate: 'B 9144 PXT',
-        weight: '24.120 kg',
-        receiver: 'OCEAN_NETWORK_EXPRESS',
-        yardLoc: 'Reefer Yard - Block R02 - Plug 14'
-    },
-    'EMCU': {
-        code: 'EMCU5518200',
-        displayMain: 'EMCU 551820',
-        checkDigit: '0',
-        sizeType: '22G1',
-        owner: 'EMC',
-        ownerName: 'Evergreen Marine Corp',
-        category: 'U',
-        serial: '551820',
-        maxGross: '24.000 KG / 52.910 LBS',
-        tare: '2.280 KG / 5.026 LBS',
-        payload: '21.720 KG / 47.884 LBS',
-        cube: '33.2 CU.M / 1.172 CU.FT',
-        seal: 'SEAL: EMC-TW77192',
-        plate: 'B 9033 BAA',
-        weight: '21.800 kg',
-        receiver: 'EVERGREEN_LINE',
-        yardLoc: 'Block A - Bay 02 - Row 01'
-    },
-    'INVALID': {
-        code: 'MSKU9821453',
-        displayMain: 'MSKU 982145',
-        checkDigit: '3',
-        sizeType: '45G1',
-        owner: 'MSK',
-        ownerName: 'Maersk Line A/S',
-        category: 'U',
-        serial: '982145',
-        maxGross: '32.500 KG / 71.650 LBS',
-        tare: '3.900 KG / 8.598 LBS',
-        payload: '28.600 KG / 63.052 LBS',
-        cube: '76.4 CU.M / 2.700 CU.FT',
-        seal: 'SEAL: ML-ID992810',
-        plate: 'B 9812 UIK',
-        weight: '32.450 kg',
-        receiver: 'MAERSK_LINE',
-        yardLoc: 'Area Behandle / Bea Cukai'
-    }
+const ISO_OWNER_DIRECTORY = {
+    'MSK': 'Maersk Line A/S',
+    'MAE': 'Maersk Line A/S',
+    'ONE': 'Ocean Network Express',
+    'EMC': 'Evergreen Marine Corp',
+    'EGH': 'Evergreen Marine Corp',
+    'TCL': 'Triton International',
+    'TGH': 'Textainer Group Holdings',
+    'CMA': 'CMA CGM Group',
+    'HLC': 'Hapag-Lloyd AG',
+    'HLX': 'Hapag-Lloyd AG',
+    'COS': 'COSCO Shipping Lines',
+    'MSC': 'Mediterranean Shipping Co',
+    'MED': 'Mediterranean Shipping Co',
+    'SUD': 'Hamburg Süd / Maersk',
+    'TEM': 'Textainer / Seaco',
+    'OOL': 'OOCL (Orient Overseas)',
+    'YML': 'Yang Ming Marine',
+    'SIT': 'SITC Container Lines',
+    'WAN': 'Wan Hai Lines',
+    'SAM': 'PT Samudera Indonesia'
 };
 
-let activePresetKey = 'MSKU';
+let ocrDbContainers = <?= json_encode($ocr_db_containers, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let ocrDbTrucks     = <?= json_encode($ocr_db_trucks, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let ocrDbPreadvice  = <?= json_encode($ocr_db_preadvice, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+
+let dynamicOcrCatalog = [];
+let filteredOcrItems = [];
+let activeOcrCategory = 'ALL';
+let activeOcrPage = 1;
+let activeOcrSample = null;
+const OCR_PAGE_SIZE = 8;
+
+function escapeGateHtml(s) {
+    return String(s ?? '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;')
+        .replace(/'/g, '&#39;');
+}
 
 function getIsoCharValue(ch) {
-    ch = ch.toUpperCase();
+    ch = String(ch || '').toUpperCase();
     if (ch >= '0' && ch <= '9') return parseInt(ch, 10);
     return ISO_LETTER_VALUES[ch] !== undefined ? ISO_LETTER_VALUES[ch] : 0;
 }
 
-function handleContainerInput(val) {
-    const clean = val.replace(/[^a-zA-Z0-9]/g, '').toUpperCase();
-    document.getElementById('iso-input-container').value = clean;
-    document.getElementById('iso-char-count').textContent = clean.length + '/11';
-    recalculateISO(clean);
+function calcIsoMod11Expected(first10) {
+    const clean10 = String(first10 || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!/^[A-Z]{4}[0-9]{6}$/.test(clean10)) return null;
+    let sum = 0;
+    for (let i = 0; i < 10; i++) {
+        sum += getIsoCharValue(clean10[i]) * Math.pow(2, i);
+    }
+    const rem = sum % 11;
+    return { sum, rem, digit: (rem === 10 ? 0 : rem) };
 }
 
-function recalculateISO(code) {
+function isStrictValidIso11(cntr) {
+    const c = String(cntr || '').replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (c.length !== 11) return false;
+    const calc = calcIsoMod11Expected(c.slice(0, 10));
+    return calc !== null && calc.digit === parseInt(c[10], 10);
+}
+
+function inferIsoSpecs(sizeTypeRaw, isoCodeRaw, cargoRaw, grossKgRaw) {
+    const st = String(sizeTypeRaw || '40HC').toUpperCase();
+    const cargo = String(cargoRaw || 'dry').toLowerCase();
+    const is20 = st.includes('20');
+    const isReefer = cargo === 'reefer' || st.includes('RF') || st.includes('RH') || String(isoCodeRaw || '').includes('R');
+    const isoCode = isoCodeRaw || (isReefer ? (is20 ? '22R1' : '45R1') : (is20 ? '22G1' : (st.includes('HC') ? '45G1' : '42G1')));
+    const tareKg = isReefer ? (is20 ? 3080 : 4800) : (is20 ? 2280 : 3900);
+    const grossKg = Math.max(tareKg + 1500, Math.round(parseFloat(grossKgRaw) || (is20 ? 21800 : 28400)));
+    const netKg = Math.max(0, grossKg - tareKg);
+    const cubeStr = isReefer ? (is20 ? '28.4 CBM (Reefer 20)' : '67.6 CBM (Reefer 40HC)') : (is20 ? '33.2 CBM (20GP)' : '76.4 CBM (40HC)');
+    return { sizeLabel: st, isoCode, tareKg, grossKg, netKg, cubeStr, isReefer };
+}
+
+function buildDynamicOcrCatalog() {
+    const truckByBox = {};
+    (ocrDbTrucks || []).forEach(t => {
+        if (t.container_number) truckByBox[String(t.container_number).toUpperCase()] = t;
+    });
+
+    const sortedDbContainers = [...(ocrDbContainers || [])].sort((a, b) => {
+        const va = isStrictValidIso11(a.container_number) ? 0 : 1;
+        const vb = isStrictValidIso11(b.container_number) ? 0 : 1;
+        return va - vb;
+    });
+
+    const yardItems = [];
+    const specialItems = [];
+
+    sortedDbContainers.forEach((c, idx) => {
+        const code = String(c.container_number || '').toUpperCase();
+        if (!code) return;
+        const trk = truckByBox[code] || (ocrDbTrucks[idx % Math.max(1, ocrDbTrucks.length)] || {});
+        const sp = inferIsoSpecs(c.size_type, c.iso_code, c.cargo_type, c.gross_weight_kg);
+        const loc = c.status === 'on_rail'
+            ? 'Siding Rel KA'
+            : `Blok ${c.block || 'A'}-${String(c.bay || 1).padStart(2, '0')}-${String(c.row || 1).padStart(2, '0')}-T${c.tier || 1}`;
+        const ownerName = c.owner_company || ISO_OWNER_DIRECTORY[code.slice(0, 3)] || 'Shipping Line';
+        const sealStr = (c.seal_number && c.seal_number !== '-') ? c.seal_number : `SL-${code.slice(0, 4)}-${8100 + idx}`;
+        const item = {
+            id: `YARD_${code}`,
+            category: 'YARD',
+            code,
+            manifestCode: code,
+            owner: code.slice(0, 3),
+            ownerName,
+            sizeLabel: sp.sizeLabel,
+            sizeType: sp.isoCode,
+            cargoType: String(c.cargo_type || 'dry').toUpperCase(),
+            grossKg: sp.grossKg,
+            tareKg: sp.tareKg,
+            netKg: sp.netKg,
+            cubeStr: sp.cubeStr,
+            seal: sealStr,
+            plate: trk.license_plate || 'B 9481 UIX',
+            driver: trk.driver_name || 'Sopir Ekspedisi',
+            lane: trk.gate_lane || 'IN-01',
+            yardLoc: loc,
+            customsStatus: c.customs_status || 'PENDING',
+            dbStatusLabel: c.status === 'on_rail' ? 'TERMUAT DI REL KA' : 'TERDATA DI YARD',
+            isAnomaly: false,
+            anomalyNote: '',
+            receiver: ownerName.toUpperCase().replace(/[^A-Z0-9]+/g, '_').slice(0, 22) || 'SHIPPING_LINE'
+        };
+        yardItems.push(item);
+
+        const cTypeLower = String(c.cargo_type || '').toLowerCase();
+        if (sp.isReefer || cTypeLower === 'dg' || cTypeLower === 'empty' || c.block === 'REEFER' || c.block === 'DG') {
+            specialItems.push({ ...item, id: `SPEC_${code}`, category: 'SPECIAL' });
+        }
+    });
+
+    // Antrean Truk Pra-Gate (dari tabel trucks queuing/scheduled + preadvice normal)
+    const pregateItems = [];
+    const seenPregate = new Set();
+    (ocrDbTrucks || []).filter(t => ['queuing', 'scheduled', 'at_gate'].includes(String(t.status || '').toLowerCase()) && t.container_number).forEach((t, i) => {
+        const code = String(t.container_number).toUpperCase();
+        if (seenPregate.has(code)) return;
+        seenPregate.add(code);
+        const sp = inferIsoSpecs('40HC', '45G1', 'dry', t.weight_gross || 31200);
+        pregateItems.push({
+            id: `PRE_TRK_${code}`,
+            category: 'PREGATE',
+            code,
+            manifestCode: code,
+            owner: code.slice(0, 3),
+            ownerName: t.company || ISO_OWNER_DIRECTORY[code.slice(0, 3)] || 'Armada Terjadwal',
+            sizeLabel: sp.sizeLabel,
+            sizeType: sp.isoCode,
+            cargoType: String(t.mission_type || 'INBOUND').toUpperCase(),
+            grossKg: sp.grossKg,
+            tareKg: sp.tareKg,
+            netKg: sp.netKg,
+            cubeStr: sp.cubeStr,
+            seal: `SL-${code.slice(0, 4)}-${9200 + i}`,
+            plate: t.license_plate,
+            driver: t.driver_name || 'Pengemudi Terjadwal',
+            lane: t.gate_lane || 'IN-01',
+            yardLoc: `Tujuan Blok ${t.target_block || 'B'}`,
+            customsStatus: 'PRE_ADVICE_OK',
+            dbStatusLabel: 'ANTREAN PRA-GATE',
+            isAnomaly: false,
+            anomalyNote: '',
+            receiver: 'CIDP_PREGATE_EDI'
+        });
+    });
+
+    (ocrDbPreadvice || []).filter(pa => !pa.anomaly_code && pa.container_number).forEach((pa) => {
+        const code = String(pa.container_number).toUpperCase();
+        if (seenPregate.has(code)) return;
+        seenPregate.add(code);
+        const sp = inferIsoSpecs(pa.size_type || '40HC', null, pa.cargo_type || 'dry', pa.declared_weight_kg || pa.declared_vgm_kg || 29500);
+        pregateItems.push({
+            id: `PRE_PA_${pa.pre_gate_code}`,
+            category: 'PREGATE',
+            code,
+            manifestCode: code,
+            owner: code.slice(0, 3),
+            ownerName: pa.owner_company || ISO_OWNER_DIRECTORY[code.slice(0, 3)] || 'Booking Pre-Advice',
+            sizeLabel: sp.sizeLabel,
+            sizeType: sp.isoCode,
+            cargoType: String(pa.cargo_type || 'DRY').toUpperCase(),
+            grossKg: sp.grossKg,
+            tareKg: sp.tareKg,
+            netKg: sp.netKg,
+            cubeStr: sp.cubeStr,
+            seal: pa.seal_number || `SL-${code.slice(0, 4)}-701`,
+            plate: pa.truck_plate || 'B 9102 KLP',
+            driver: pa.driver_name || 'Sopir Pre-Advice',
+            lane: 'IN-01',
+            yardLoc: `${pa.pre_gate_code} → Blok ${pa.target_block || 'B'}`,
+            customsStatus: pa.status || 'BOOKED',
+            dbStatusLabel: `BOOKING ${pa.pre_gate_code}`,
+            isAnomaly: false,
+            anomalyNote: '',
+            receiver: 'CIDP_PREGATE_EDI'
+        });
+    });
+
+    // Katalog Uji Stiker Rusak / Salah Check-Digit / Anomali Nyata Pre-Advice DB
+    const anomalyItems = [];
+    (ocrDbPreadvice || []).filter(pa => !!pa.anomaly_code).forEach((pa) => {
+        const manifestCode = String(pa.container_number || '').toUpperCase();
+        const ocrReadCode = String(pa.actual_container_ocr || pa.container_number || '').toUpperCase();
+        const sp = inferIsoSpecs(pa.size_type || '40HC', null, pa.cargo_type || 'dry', pa.actual_weight_kg || pa.declared_weight_kg || 32000);
+        anomalyItems.push({
+            id: `ANOM_DB_${pa.pre_gate_code}`,
+            category: 'ANOMALY',
+            code: ocrReadCode,
+            manifestCode: manifestCode,
+            owner: ocrReadCode.slice(0, 3),
+            ownerName: `${pa.owner_company || 'Importir'} (${pa.pre_gate_code})`,
+            sizeLabel: sp.sizeLabel,
+            sizeType: sp.isoCode,
+            cargoType: pa.anomaly_code,
+            grossKg: sp.grossKg,
+            tareKg: sp.tareKg,
+            netKg: sp.netKg,
+            cubeStr: sp.cubeStr,
+            seal: pa.actual_seal_ocr || pa.seal_number || 'TAMPERED',
+            plate: pa.truck_plate || 'B 3466 DPL',
+            driver: pa.driver_name || 'Sopir Pemeriksaan',
+            lane: 'IN-02',
+            yardLoc: 'TERTAHAN DI GATE / BEHANDLE',
+            customsStatus: 'HOLD_ANOMALY',
+            dbStatusLabel: `DB ANOMALI: ${pa.anomaly_code}`,
+            isAnomaly: true,
+            anomalyCode: pa.anomaly_code,
+            anomalyNote: pa.anomaly_title || 'Anomali Pre-Gate Terdeteksi',
+            receiver: 'GATE_EXCEPTION_DESK'
+        });
+    });
+
+    // Tambahkan 3 skenario salah baca optik kamera OCR (Stiker terkelupas / lumpur: 8 terbaca 3, 0 terbaca 6, kurang 1 digit)
+    const baseValid = yardItems[0] || { code: 'TGHU9191100', ownerName: 'Textainer Group', plate: 'B 9481 UIX', seal: 'SL-TGHU-8100', grossKg: 28400, tareKg: 3900, netKg: 24500, sizeLabel: '40HC', sizeType: '45G1', cubeStr: '76.4 CBM (40HC)' };
+    const calcBase = calcIsoMod11Expected(baseValid.code.slice(0, 10)) || { digit: 0 };
+    const wrongD1 = (calcBase.digit + 5) % 10;
+    const baseValid2 = yardItems[1] || { code: 'MSKU9821450', ownerName: 'Maersk Line', plate: 'B 9812 UIK', seal: 'SL-MSKU-8101', grossKg: 30200, tareKg: 3900, netKg: 26300, sizeLabel: '40HC', sizeType: '45G1', cubeStr: '76.4 CBM (40HC)' };
+    const calcBase2 = calcIsoMod11Expected(baseValid2.code.slice(0, 10)) || { digit: 0 };
+    const wrongD2 = (calcBase2.digit + 3) % 10;
+
+    anomalyItems.unshift(
+        {
+            id: 'ANOM_OCR_DIRTY_1',
+            category: 'ANOMALY',
+            code: baseValid.code.slice(0, 10) + String(wrongD1),
+            manifestCode: baseValid.code.slice(0, 10) + String(calcBase.digit),
+            owner: baseValid.code.slice(0, 3),
+            ownerName: `${baseValid.ownerName} (Cat Pintu Terkelupas)`,
+            sizeLabel: baseValid.sizeLabel,
+            sizeType: baseValid.sizeType,
+            cargoType: 'OCR_CHECKSUM_FAIL',
+            grossKg: baseValid.grossKg,
+            tareKg: baseValid.tareKg,
+            netKg: baseValid.netKg,
+            cubeStr: baseValid.cubeStr,
+            seal: baseValid.seal,
+            plate: baseValid.plate,
+            driver: 'Uji Kamera OCR',
+            lane: 'IN-01',
+            yardLoc: 'DITAHAN INTERLOCK OCR',
+            customsStatus: 'OCR_MISMATCH',
+            dbStatusLabel: 'CHECKSUM MOD-11 GAGAL',
+            isAnomaly: true,
+            anomalyCode: 'OCR_CHECKDIGIT_ERROR',
+            anomalyNote: `Kamera membaca digit ke-11 '${wrongD1}' akibat stiker kotor, padahal rumus ISO Modulo-11 mewajibkan angka '${calcBase.digit}'.`,
+            receiver: 'GATE_EXCEPTION_DESK'
+        },
+        {
+            id: 'ANOM_OCR_DIRTY_2',
+            category: 'ANOMALY',
+            code: baseValid2.code.slice(0, 10) + String(wrongD2),
+            manifestCode: baseValid2.code.slice(0, 10) + String(calcBase2.digit),
+            owner: baseValid2.code.slice(0, 3),
+            ownerName: `${baseValid2.ownerName} (Salah Ketik Sopir)`,
+            sizeLabel: baseValid2.sizeLabel,
+            sizeType: baseValid2.sizeType,
+            cargoType: 'OCR_CHECKSUM_FAIL',
+            grossKg: baseValid2.grossKg,
+            tareKg: baseValid2.tareKg,
+            netKg: baseValid2.netKg,
+            cubeStr: baseValid2.cubeStr,
+            seal: baseValid2.seal,
+            plate: baseValid2.plate,
+            driver: 'Uji Validasi Gate',
+            lane: 'IN-03',
+            yardLoc: 'DITAHAN INTERLOCK OCR',
+            customsStatus: 'OCR_MISMATCH',
+            dbStatusLabel: 'CHECKSUM MOD-11 GAGAL',
+            isAnomaly: true,
+            anomalyCode: 'OCR_CHECKDIGIT_ERROR',
+            anomalyNote: `Angka terakhir '${wrongD2}' ditolak otomatis oleh sistem Gate karena seharusnya '${calcBase2.digit}'.`,
+            receiver: 'GATE_EXCEPTION_DESK'
+        }
+    );
+
+    // Interleave untuk tab 'ALL' agar Halaman 1 langsung menampilkan variasi Kontainer Yard, Truk Pra-Gate, Reefer, & Anomali OCR
+    const interleaved = [];
+    const seenIds = new Set();
+    const pushUnique = (it) => {
+        if (it && !seenIds.has(it.id)) {
+            seenIds.add(it.id);
+            interleaved.push(it);
+        }
+    };
+    const maxLen = Math.max(yardItems.length, pregateItems.length, specialItems.length, anomalyItems.length);
+    for (let i = 0; i < maxLen; i++) {
+        if (yardItems[i]) pushUnique(yardItems[i]);
+        if (pregateItems[i]) pushUnique(pregateItems[i]);
+        if (specialItems[i]) pushUnique(specialItems[i]);
+        if (anomalyItems[i]) pushUnique(anomalyItems[i]);
+    }
+
+    dynamicOcrCatalog = interleaved;
+
+    const setCnt = (id, n) => { const el = document.getElementById(id); if (el) el.textContent = n; };
+    setCnt('cntOcr-ALL', dynamicOcrCatalog.length);
+    setCnt('cntOcr-YARD', yardItems.length);
+    setCnt('cntOcr-PREGATE', pregateItems.length);
+    setCnt('cntOcr-SPECIAL', specialItems.length);
+    setCnt('cntOcr-ANOMALY', anomalyItems.length);
+
+    const badge = document.getElementById('ocrDbTotalBadge');
+    if (badge) badge.textContent = `${dynamicOcrCatalog.length} Sampel DB Siap Uji OCR`;
+    const kpiEl = document.getElementById('kpiOcrDbCount');
+    if (kpiEl) kpiEl.textContent = `${ocrDbContainers.length} Kontainer`;
+}
+
+function setOcrCatalogCategory(cat) {
+    activeOcrCategory = cat || 'ALL';
+    ['ALL', 'YARD', 'PREGATE', 'SPECIAL', 'ANOMALY'].forEach(k => {
+        const btn = document.getElementById(`ocrTab-${k}`);
+        if (!btn) return;
+        if (k === activeOcrCategory) {
+            btn.className = (k === 'ANOMALY')
+                ? 'px-3 py-1.5 rounded-lg font-bold bg-rose-600 text-white shadow-2xs cursor-pointer transition'
+                : 'px-3 py-1.5 rounded-lg font-bold bg-[#0170b9] text-white shadow-2xs cursor-pointer transition';
+        } else {
+            btn.className = (k === 'ANOMALY')
+                ? 'px-3 py-1.5 rounded-lg font-semibold bg-rose-50 text-rose-700 border border-rose-200 hover:bg-rose-100 cursor-pointer transition'
+                : 'px-3 py-1.5 rounded-lg font-semibold bg-slate-100 text-slate-700 hover:bg-slate-200 cursor-pointer transition';
+        }
+    });
+    filterDynamicOcrCatalog(true);
+}
+
+function filterDynamicOcrCatalog(resetPage = false) {
+    if (resetPage) activeOcrPage = 1;
+    const q = (document.getElementById('ocrCatalogSearch')?.value || '').trim().toLowerCase();
+    filteredOcrItems = dynamicOcrCatalog.filter(it => {
+        if (activeOcrCategory !== 'ALL' && it.category !== activeOcrCategory) return false;
+        if (q !== '') {
+            const hay = `${it.code} ${it.manifestCode} ${it.ownerName} ${it.plate} ${it.yardLoc} ${it.dbStatusLabel} ${it.anomalyNote}`.toLowerCase();
+            if (!hay.includes(q)) return false;
+        }
+        return true;
+    });
+    renderDynamicOcrCatalogPage();
+}
+
+function changeOcrCatalogPage(delta) {
+    const totalPages = Math.max(1, Math.ceil(filteredOcrItems.length / OCR_PAGE_SIZE));
+    activeOcrPage = Math.max(1, Math.min(totalPages, activeOcrPage + delta));
+    renderDynamicOcrCatalogPage();
+}
+
+function renderDynamicOcrCatalogPage() {
+    const grid = document.getElementById('ocrDynamicCatalogGrid');
+    if (!grid) return;
+
+    const totalPages = Math.max(1, Math.ceil(filteredOcrItems.length / OCR_PAGE_SIZE));
+    if (activeOcrPage > totalPages) activeOcrPage = totalPages;
+
+    const pageInd = document.getElementById('ocrPageIndicator');
+    const prevBtn = document.getElementById('btnOcrPrev');
+    const nextBtn = document.getElementById('btnOcrNext');
+    if (pageInd) pageInd.textContent = `Hal ${activeOcrPage}/${totalPages}`;
+    if (prevBtn) prevBtn.disabled = (activeOcrPage <= 1);
+    if (nextBtn) nextBtn.disabled = (activeOcrPage >= totalPages);
+
+    if (filteredOcrItems.length === 0) {
+        grid.innerHTML = `<div class="col-span-full py-8 text-center text-slate-400 text-xs">Tidak ada kontainer atau armada yang cocok dengan pencarian Anda.</div>`;
+        return;
+    }
+
+    const startIdx = (activeOcrPage - 1) * OCR_PAGE_SIZE;
+    const slice = filteredOcrItems.slice(startIdx, startIdx + OCR_PAGE_SIZE);
+
+    grid.innerHTML = slice.map((it, localIdx) => {
+        const gIdx = startIdx + localIdx;
+        const isSelected = activeOcrSample && activeOcrSample.id === it.id;
+        const fmtCode = it.code.length === 11 ? `${it.code.slice(0, 4)} ${it.code.slice(4, 10)}-${it.code[10]}` : it.code;
+        const borderCls = isSelected
+            ? (it.isAnomaly ? 'border-2 border-rose-600 bg-rose-50/70 shadow-xs' : 'border-2 border-[#0170b9] bg-blue-50/50 shadow-xs')
+            : (it.isAnomaly ? 'border border-rose-200 bg-rose-50/30 hover:border-rose-400' : 'border border-slate-200 bg-white hover:border-blue-300');
+        const statusPill = it.isAnomaly
+            ? `<span class="px-1.5 py-0.5 bg-rose-100 text-rose-700 text-[9.5px] font-extrabold rounded shrink-0">Anomali</span>`
+            : `<span class="px-1.5 py-0.5 bg-emerald-100 text-emerald-700 text-[9.5px] font-extrabold rounded shrink-0">${escapeGateHtml(it.sizeLabel)}</span>`;
+
+        return `
+            <button type="button" onclick="selectDynamicOcrIdx(${gIdx})" class="p-3 rounded-xl ${borderCls} text-left transition-all flex flex-col justify-between gap-1.5 cursor-pointer">
+                <div class="flex items-start justify-between gap-1.5 w-full">
+                    <span class="text-[9.5px] font-bold ${it.isAnomaly ? 'text-rose-600' : 'text-[#0170b9]'} uppercase truncate">${escapeGateHtml(it.ownerName)}</span>
+                    ${statusPill}
+                </div>
+                <div class="font-mono font-black text-sm ${it.isAnomaly ? 'text-rose-800' : 'text-slate-900'} tracking-tight">${escapeGateHtml(fmtCode)}</div>
+                <div class="flex items-center justify-between text-[10px] text-slate-500 font-mono w-full pt-1 border-t border-slate-100">
+                    <span class="truncate"><i class="fa-solid fa-truck-front mr-1 text-slate-400"></i>${escapeGateHtml(it.plate)}</span>
+                    <span class="truncate font-sans font-semibold ${it.isAnomaly ? 'text-rose-600' : 'text-slate-600'}">${escapeGateHtml(it.yardLoc)}</span>
+                </div>
+            </button>
+        `;
+    }).join('');
+}
+
+function selectDynamicOcrIdx(globalFilteredIdx) {
+    const sample = filteredOcrItems[globalFilteredIdx];
+    if (!sample) return;
+    applyOcrSampleToPortal(sample, true);
+    renderDynamicOcrCatalogPage();
+}
+
+function pickRandomDbOcrSample() {
+    if (!dynamicOcrCatalog.length) return;
+    const rnd = dynamicOcrCatalog[Math.floor(Math.random() * dynamicOcrCatalog.length)];
+    applyOcrSampleToPortal(rnd, true);
+    renderDynamicOcrCatalogPage();
+}
+
+function applyOcrSampleToPortal(sample, runScanAnim = true) {
+    activeOcrSample = sample;
+    const code = String(sample.code || '').toUpperCase();
+    const main10 = code.length >= 10 ? `${code.slice(0, 4)} ${code.slice(4, 10)}` : code;
+    const chk = code.length >= 11 ? code[10] : '?';
+
+    // Update Rear Door & Front ANPR Graphics
+    const doorNo = document.getElementById('door-container-no');
+    if (doorNo) doorNo.innerHTML = `${escapeGateHtml(main10)}<span class="ml-1 px-1 border ${sample.isAnomaly ? 'border-rose-400 bg-rose-600/40 text-rose-200' : 'border-white/40 bg-white/10 text-white'} rounded">${escapeGateHtml(chk)}</span>`;
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('door-sizetype', sample.sizeType || '45G1');
+    setTxt('door-max-gross', `${Number(sample.grossKg || 28400).toLocaleString('id-ID')} KG`);
+    setTxt('door-tare', `${Number(sample.tareKg || 3900).toLocaleString('id-ID')} KG`);
+    setTxt('door-payload', `${Number(sample.netKg || 24500).toLocaleString('id-ID')} KG`);
+    setTxt('door-cube', sample.cubeStr || '76.4 CBM');
+    setTxt('door-bottom-code', code);
+    setTxt('door-yard-loc', sample.yardLoc || 'Gate Inbound');
+    setTxt('ocr-fps-tag', `LAJUR ${sample.lane || 'IN-01'} • 1080P HDR`);
+
+    const plateTag = document.getElementById('door-anpr-plate');
+    if (plateTag) plateTag.innerHTML = `<i class="fa-solid fa-truck-front mr-1"></i>ANPR: ${escapeGateHtml(sample.plate || 'B 9481 UIX')}`;
+
+    const sealTag = document.getElementById('door-seal-tag');
+    const isSealBroken = /TAMPER|BROKEN|PUTUS/i.test(sample.seal || '');
+    if (sealTag) {
+        sealTag.textContent = `SEAL: ${sample.seal || '-'}`;
+        sealTag.className = isSealBroken
+            ? 'text-[10px] font-mono font-bold px-1.5 py-0.5 rounded bg-rose-600 text-white animate-pulse'
+            : 'text-[10px] font-mono px-1.5 py-0.5 rounded bg-slate-800 border border-slate-600 text-slate-300';
+    }
+
+    const inp = document.getElementById('iso-input-container');
+    if (inp) inp.value = code;
+    setTxt('iso-char-count', `${code.length}/11`);
+
+    recalculateISO(code, sample);
+    if (runScanAnim) triggerOcrDoorScan(sample.isAnomaly);
+}
+
+function handleContainerInput(val) {
+    const clean = String(val || '').replace(/[^a-zA-Z0-9]/g, '').toUpperCase().slice(0, 11);
+    const inp = document.getElementById('iso-input-container');
+    if (inp) inp.value = clean;
+    const cnt = document.getElementById('iso-char-count');
+    if (cnt) cnt.textContent = clean.length + '/11';
+
+    // Cari apakah kode yang diketik ada di katalog DB
+    const matchedSample = dynamicOcrCatalog.find(it => it.code === clean);
+    if (matchedSample) {
+        applyOcrSampleToPortal(matchedSample, false);
+    } else {
+        activeOcrSample = {
+            id: 'CUSTOM',
+            code: clean,
+            manifestCode: clean,
+            owner: clean.slice(0, 3),
+            ownerName: ISO_OWNER_DIRECTORY[clean.slice(0, 3)] || 'Input Manual Operator',
+            sizeLabel: '40HC',
+            sizeType: '45G1',
+            grossKg: 28500,
+            tareKg: 3900,
+            netKg: 24600,
+            cubeStr: '76.4 CBM',
+            seal: 'SL-MANUAL-01',
+            plate: 'B 9812 UIK',
+            lane: 'IN-01',
+            yardLoc: 'Verifikasi Kalkulator OCR',
+            isAnomaly: false,
+            receiver: 'MANUAL_EDI_CHECK'
+        };
+        const doorNo = document.getElementById('door-container-no');
+        const main10 = clean.length >= 10 ? `${clean.slice(0, 4)} ${clean.slice(4, 10)}` : clean;
+        const chk = clean.length >= 11 ? clean[10] : '?';
+        if (doorNo) doorNo.innerHTML = `${escapeGateHtml(main10)}<span class="ml-1 px-1 border border-white/40 bg-white/10 rounded">${escapeGateHtml(chk)}</span>`;
+        const btm = document.getElementById('door-bottom-code');
+        if (btm) btm.textContent = clean || '-';
+        recalculateISO(clean, null);
+    }
+}
+
+function autoCompleteValidIsoDigit() {
+    const inp = document.getElementById('iso-input-container');
+    if (!inp) return;
+    let raw = inp.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (raw.length < 10) {
+        raw = (ocrDbContainers[0]?.container_number || 'TGHU9191100').slice(0, 10);
+    }
+    const first10 = raw.slice(0, 10);
+    const calc = calcIsoMod11Expected(first10);
+    if (!calc) {
+        if (window.cidpToast) window.cidpToast('Format Belum Sesuai', 'Masukkan 4 huruf kode pemilik + 6 angka seri (contoh: MSKU982145).', 'warning');
+        return;
+    }
+    const validFull = `${first10}${calc.digit}`;
+    handleContainerInput(validFull);
+    triggerOcrDoorScan(false);
+    if (window.cidpToast) window.cidpToast('Check Digit ISO 6346 Dihitung', `Kode valid lengkap: ${validFull} (Modulo-11 = ${calc.digit}).`, 'success');
+}
+
+function corruptOcrCheckDigit() {
+    const inp = document.getElementById('iso-input-container');
+    if (!inp) return;
+    let raw = inp.value.replace(/[^A-Za-z0-9]/g, '').toUpperCase();
+    if (!/^[A-Z]{4}[0-9]{6,7}$/.test(raw)) {
+        raw = ocrDbContainers[0]?.container_number || 'TGHU9191100';
+    }
+    const first10 = raw.slice(0, 10);
+    const calc = calcIsoMod11Expected(first10) || { digit: 0 };
+    let wrongDigit = (calc.digit + 5) % 10;
+    if ((ocrDbContainers || []).some(c => String(c.container_number || '').toUpperCase() === `${first10}${wrongDigit}`)) {
+        wrongDigit = (calc.digit + 7) % 10;
+    }
+    const corrupted = `${first10}${wrongDigit}`;
+    inp.value = corrupted;
+    document.getElementById('iso-char-count').textContent = '11/11';
+
+    const doorNo = document.getElementById('door-container-no');
+    if (doorNo) doorNo.innerHTML = `${escapeGateHtml(first10.slice(0, 4))} ${escapeGateHtml(first10.slice(4, 10))}<span class="ml-1 px-1 border border-rose-400 bg-rose-600/50 text-rose-100 rounded">${wrongDigit}</span>`;
+    document.getElementById('door-bottom-code').textContent = corrupted;
+
+    recalculateISO(corrupted, {
+        isAnomaly: true,
+        anomalyCode: 'OCR_CHECKDIGIT_ERROR',
+        manifestCode: `${first10}${calc.digit}`,
+        anomalyNote: `Simulasi stiker kontainer rusak/lumpur: kamera membaca angka ke-11 '${wrongDigit}', padahal rumus Modulo-11 mewajibkan '${calc.digit}'.`
+    });
+    triggerOcrDoorScan(true);
+}
+
+function recalculateISO(code, sampleCtx = null) {
     const tbody = document.getElementById('iso-calc-tbody');
+    if (!tbody) return;
     tbody.innerHTML = '';
 
     const ownerCodeEl = document.getElementById('iso-owner-code');
@@ -2915,11 +3163,18 @@ function recalculateISO(code) {
     const checkSubEl = document.getElementById('iso-check-sub');
     const checkBoxEl = document.getElementById('iso-check-box');
     const badgeStatus = document.getElementById('iso-badge-status');
-    const badgeText = document.getElementById('iso-badge-text');
     const sumTotalEl = document.getElementById('iso-sum-total');
     const modFormulaEl = document.getElementById('iso-mod-formula');
     const verdictCard = document.getElementById('iso-verdict-card');
     const verdictText = document.getElementById('iso-verdict-text');
+    const bbox = document.getElementById('bbox-container');
+    const bboxConf = document.getElementById('bbox-conf-label');
+
+    const matchedDbCntr = (ocrDbContainers || []).find(c => String(c.container_number || '').toUpperCase() === code);
+    const matchedDbTrk  = (ocrDbTrucks || []).find(t => String(t.container_number || '').toUpperCase() === code);
+    const matchedDbPreadviceAnom = (ocrDbPreadvice || []).find(pa =>
+        pa.anomaly_code && (String(pa.actual_container_ocr || '').toUpperCase() === code || (sampleCtx && sampleCtx.anomalyCode && String(pa.container_number || '').toUpperCase() === code))
+    );
 
     if (!code || code.length < 4) {
         ownerCodeEl.textContent = '---';
@@ -2930,24 +3185,13 @@ function recalculateISO(code) {
         checkSubEl.textContent = 'Belum Lengkap';
         sumTotalEl.textContent = '0';
         modFormulaEl.textContent = '-';
+        updateOcrDbCrossCheckCard(code, matchedDbCntr, sampleCtx, true, null);
         return;
     }
 
     const owner = code.substring(0, 3);
     ownerCodeEl.textContent = owner;
-    
-    // Lookup owner name
-    const ownerDirectory = {
-        'MSK': 'Maersk Line A/S',
-        'ONE': 'Ocean Network Express',
-        'EMC': 'Evergreen Marine',
-        'TCK': 'Trans Capital Korea',
-        'CMA': 'CMA CGM Group',
-        'HLC': 'Hapag-Lloyd AG',
-        'COS': 'COSCO Shipping',
-        'MSC': 'Mediterranean Shipping Co'
-    };
-    ownerNameEl.textContent = ownerDirectory[owner] || 'International BIC Owner';
+    ownerNameEl.textContent = matchedDbCntr?.owner_company || sampleCtx?.ownerName || ISO_OWNER_DIRECTORY[owner] || 'International BIC Owner';
 
     const cat = code.length >= 4 ? code[3] : '-';
     catCodeEl.textContent = cat;
@@ -2955,7 +3199,6 @@ function recalculateISO(code) {
     const serial = code.length >= 10 ? code.substring(4, 10) : (code.length > 4 ? code.substring(4) : '------');
     serialCodeEl.textContent = serial;
 
-    // Check calculation
     let totalSum = 0;
     const calcLen = Math.min(code.length, 10);
 
@@ -2970,135 +3213,246 @@ function recalculateISO(code) {
         tr.className = "hover:bg-slate-50 transition-colors";
         tr.innerHTML = `
             <td class="py-1.5 px-3 text-center text-gray-400 font-bold">${i}</td>
-            <td class="py-1.5 px-3 text-center font-bold text-gray-900 bg-slate-50/50">${char}</td>
+            <td class="py-1.5 px-3 text-center font-bold text-gray-900 bg-slate-50/50">${escapeGateHtml(char)}</td>
             <td class="py-1.5 px-3 text-center text-blue-600">${val}</td>
             <td class="py-1.5 px-3 text-center text-gray-500">2<sup>${i}</sup> = ${weight}</td>
-            <td class="py-1.5 px-3 text-right font-bold text-gray-800">${product.toLocaleString()}</td>
+            <td class="py-1.5 px-3 text-right font-bold text-gray-800">${product.toLocaleString('id-ID')}</td>
         `;
         tbody.appendChild(tr);
     }
 
-    sumTotalEl.textContent = totalSum.toLocaleString();
+    sumTotalEl.textContent = totalSum.toLocaleString('id-ID');
 
     if (code.length >= 10) {
         const rem = totalSum % 11;
         const expectedCheck = (rem === 10) ? 0 : rem;
-        modFormulaEl.textContent = `${totalSum.toLocaleString()} mod 11 = ${rem} (Harusnya: ${expectedCheck})`;
+        const suggestedValid = `${code.slice(0, 10)}${expectedCheck}`;
+        modFormulaEl.textContent = `${totalSum.toLocaleString('id-ID')} mod 11 = ${rem} → Check Digit Standar = ${expectedCheck}`;
 
         if (code.length >= 11) {
             const actualCheck = parseInt(code[10], 10);
-            checkDigitEl.textContent = actualCheck;
+            checkDigitEl.textContent = isNaN(actualCheck) ? code[10] : actualCheck;
+            const strictMatch = (actualCheck === expectedCheck);
+            const isExplicitAnomaly = Boolean((sampleCtx && sampleCtx.isAnomaly) || matchedDbPreadviceAnom);
 
-            if (actualCheck === expectedCheck) {
-                // Match
+            if (strictMatch && !isExplicitAnomaly) {
                 badgeStatus.className = "px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full font-bold text-xs self-start sm:self-auto flex items-center space-x-1";
                 badgeStatus.innerHTML = '<i class="fa-solid fa-circle-check"></i><span id="iso-badge-text">VALID ISO 6346</span>';
                 checkBoxEl.className = "bg-emerald-50 border border-emerald-200 rounded-xl p-2.5";
                 checkDigitEl.className = "font-mono font-extrabold text-sm text-emerald-700";
                 checkSubEl.className = "text-[10px] text-emerald-600 font-semibold block";
-                checkSubEl.textContent = `Cocok (Rem: ${expectedCheck})`;
-
+                checkSubEl.textContent = `Cocok (Modulo-11 = ${expectedCheck})`;
                 verdictCard.className = "bg-emerald-500 text-white px-4 py-2.5 rounded-xl text-center shadow-xs flex-shrink-0 min-w-[140px]";
                 verdictText.textContent = "VALID PASS";
+                if (bbox) bbox.className = "inline-block p-1.5 border-2 border-dashed border-emerald-400 bg-emerald-950/40 rounded transition-all";
+                if (bboxConf) { bboxConf.className = "text-[9px] font-mono text-emerald-300 text-left"; bboxConf.textContent = "OCR CONF: 99.6% [VALID]"; }
+                updateOcrDbCrossCheckCard(code, matchedDbCntr, sampleCtx, true, null);
+            } else if (!strictMatch && (matchedDbCntr || matchedDbTrk) && !isExplicitAnomaly) {
+                // Kontainer aktif terdaftar di tabel containers SSoT (Whitelisted Legacy Seed)
+                badgeStatus.className = "px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full font-bold text-xs self-start sm:self-auto flex items-center space-x-1";
+                badgeStatus.innerHTML = '<i class="fa-solid fa-database"></i><span id="iso-badge-text">TERDAFTAR MANIFEST DB</span>';
+                checkBoxEl.className = "bg-blue-50 border border-blue-200 rounded-xl p-2.5";
+                checkDigitEl.className = "font-mono font-extrabold text-sm text-[#0170b9]";
+                checkSubEl.className = "text-[10px] text-[#0170b9] font-semibold block";
+                checkSubEl.textContent = `Manifest SSoT (ISO=${expectedCheck})`;
+                verdictCard.className = "bg-[#0170b9] text-white px-4 py-2.5 rounded-xl text-center shadow-xs flex-shrink-0 min-w-[140px]";
+                verdictText.textContent = "SSoT VERIFIED";
+                if (bbox) bbox.className = "inline-block p-1.5 border-2 border-dashed border-emerald-400 bg-emerald-950/40 rounded transition-all";
+                if (bboxConf) { bboxConf.className = "text-[9px] font-mono text-emerald-300 text-left"; bboxConf.textContent = "OCR CONF: 99.4% [SSoT-DB]"; }
+                updateOcrDbCrossCheckCard(code, matchedDbCntr, sampleCtx, true, null);
             } else {
-                // Mismatch
+                // Gagal Checksum atau Kasus Anomali Pre-Gate!
                 badgeStatus.className = "px-3 py-1 bg-rose-100 text-rose-800 rounded-full font-bold text-xs self-start sm:self-auto flex items-center space-x-1";
-                badgeStatus.innerHTML = '<i class="fa-solid fa-circle-xmark"></i><span id="iso-badge-text">CHECKSUM GAGAL</span>';
+                badgeStatus.innerHTML = `<i class="fa-solid fa-triangle-exclamation"></i><span id="iso-badge-text">${strictMatch ? 'INTERLOCK ANOMALI GATE' : 'CHECKSUM GAGAL'}</span>`;
                 checkBoxEl.className = "bg-rose-50 border border-rose-200 rounded-xl p-2.5";
                 checkDigitEl.className = "font-mono font-extrabold text-sm text-rose-700";
                 checkSubEl.className = "text-[10px] text-rose-600 font-semibold block";
-                checkSubEl.textContent = `Salah! Sisa bagi: ${expectedCheck}`;
-
+                checkSubEl.textContent = strictMatch ? (sampleCtx?.anomalyCode || 'Tertahan SOP') : `Salah! Seharusnya ${expectedCheck}`;
                 verdictCard.className = "bg-rose-600 text-white px-4 py-2.5 rounded-xl text-center shadow-xs flex-shrink-0 min-w-[140px]";
-                verdictText.textContent = "MISMATCH (GAGAL)";
+                verdictText.textContent = strictMatch ? "HOLD INTERLOCK" : "MISMATCH (GAGAL)";
+                if (bbox) bbox.className = "inline-block p-1.5 border-2 border-dashed border-rose-400 bg-rose-950/60 rounded transition-all";
+                if (bboxConf) { bboxConf.className = "text-[9px] font-mono text-rose-300 text-left"; bboxConf.textContent = "ALERT: INTERLOCK / OCR ERROR!"; }
+                updateOcrDbCrossCheckCard(code, matchedDbCntr, sampleCtx || matchedDbPreadviceAnom, false, strictMatch ? null : suggestedValid);
             }
         } else {
-            checkDigitEl.textContent = expectedCheck + ' (Estimasi)';
-            checkSubEl.textContent = 'Digit ke-11 Belum Diisi';
+            checkDigitEl.textContent = expectedCheck;
+            checkSubEl.textContent = `Klik Hitung untuk lengkapi '${expectedCheck}'`;
+            verdictCard.className = "bg-amber-500 text-white px-4 py-2.5 rounded-xl text-center shadow-xs flex-shrink-0 min-w-[140px]";
+            verdictText.textContent = "KURANG 1 DIGIT";
+            updateOcrDbCrossCheckCard(code, null, sampleCtx, false, suggestedValid);
         }
     } else {
-        modFormulaEl.textContent = 'Minimal 10 karakter untuk hitung modulo 11';
+        modFormulaEl.textContent = 'Ketik minimal 10 karakter (4 huruf + 6 angka) untuk menghitung Modulo-11';
+        updateOcrDbCrossCheckCard(code, matchedDbCntr, sampleCtx, true, null);
     }
 }
 
-function selectOcrPreset(key) {
-    activePresetKey = key;
-    const preset = ocrPresetsData[key];
-    if (!preset) return;
+function updateOcrDbCrossCheckCard(code, dbCntr, sampleCtx, isPass, suggestedFix) {
+    const card = document.getElementById('ocrDbStatusCard');
+    const badge = document.getElementById('ocrDbMatchBadge');
+    const body = document.getElementById('ocrDbMatchBody');
+    if (!card || !badge || !body) return;
 
-    // Update preset buttons styling
-    document.querySelectorAll('.ocr-preset-btn').forEach(btn => {
-        btn.classList.remove('border-2', 'border-blue-500', 'bg-blue-50/50');
-        btn.classList.add('border', 'border-gray-200', 'bg-white');
-    });
-    const currentBtn = document.getElementById('preset-btn-' + key);
-    if (currentBtn) {
-        currentBtn.classList.remove('border', 'border-gray-200', 'bg-white');
-        currentBtn.classList.add('border-2', 'border-blue-500', 'bg-blue-50/50');
+    if (!isPass) {
+        card.className = "mt-3.5 p-3.5 rounded-xl border-2 border-rose-300 bg-rose-50 space-y-2 text-xs";
+        badge.className = "px-2 py-0.5 rounded text-[10px] font-extrabold bg-rose-600 text-white";
+        badge.textContent = "DITAHAN INTERLOCK GATE";
+        const note = sampleCtx?.anomalyNote || sampleCtx?.anomaly_title || `Kode '${code}' gagal uji matematis Check Digit ISO 6346 sehingga palang Gate otomatis mengunci.`;
+        body.innerHTML = `
+            <div class="text-rose-900 font-semibold leading-snug">${escapeGateHtml(note)}</div>
+            <div class="flex flex-wrap items-center gap-2 pt-1">
+                ${suggestedFix ? `<button type="button" onclick="handleContainerInput('${escapeGateHtml(suggestedFix)}'); triggerOcrDoorScan(false);" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-blue-800 text-white text-[11px] font-bold cursor-pointer"><i class="fa-solid fa-wand-magic-sparkles mr-1"></i>Koreksi Otomatis ke ${escapeGateHtml(suggestedFix)} &rarr;</button>` : ''}
+                <a href="dashboard.php?page=integration" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-300 text-[11px] font-bold">Buka Resolusi SOP &amp; BA</a>
+            </div>
+        `;
+    } else if (dbCntr) {
+        card.className = "mt-3.5 p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/60 space-y-1.5 text-xs";
+        badge.className = "px-2 py-0.5 rounded text-[10px] font-extrabold bg-emerald-100 text-emerald-800";
+        badge.textContent = dbCntr.status === 'on_rail' ? 'TERMUAT DI KERETA KA' : 'AKTIF DI DATABASE YARD';
+        const loc = dbCntr.status === 'on_rail' ? 'Siding Rel Pasoso' : `Blok ${dbCntr.block || 'A'}-${String(dbCntr.bay || 1).padStart(2, '0')}-${String(dbCntr.row || 1).padStart(2, '0')}-T${dbCntr.tier || 1}`;
+        body.innerHTML = `
+            <div class="grid grid-cols-2 gap-1.5 text-[11px]">
+                <div><span class="text-slate-500">Pemilik:</span> <strong class="text-slate-900">${escapeGateHtml(dbCntr.owner_company || '-')}</strong></div>
+                <div><span class="text-slate-500">Lokasi DB:</span> <strong class="font-mono text-[#0170b9]">${escapeGateHtml(loc)}</strong></div>
+                <div><span class="text-slate-500">Bea Cukai:</span> <strong class="text-emerald-700">${escapeGateHtml(dbCntr.customs_status || 'PENDING')}</strong></div>
+                <div><span class="text-slate-500">Berat DB:</span> <strong class="font-mono">${Number(dbCntr.gross_weight_kg || 28400).toLocaleString('id-ID')} kg</strong></div>
+            </div>
+        `;
+    } else if (sampleCtx && sampleCtx.category === 'PREGATE') {
+        card.className = "mt-3.5 p-3.5 rounded-xl border border-amber-200 bg-amber-50/60 space-y-1 text-xs";
+        badge.className = "px-2 py-0.5 rounded text-[10px] font-extrabold bg-amber-100 text-amber-800";
+        badge.textContent = "TERJADWAL PRA-GATE";
+        body.innerHTML = `<div class="text-slate-700">Armada <strong class="font-mono">${escapeGateHtml(sampleCtx.plate)}</strong> (${escapeGateHtml(sampleCtx.ownerName)}) siap diproses masuk menuju <strong>${escapeGateHtml(sampleCtx.yardLoc)}</strong>. Klik tombol oranye di bawah untuk eksekusi Gate-In!</div>`;
+    } else {
+        card.className = "mt-3.5 p-3.5 rounded-xl border border-blue-200 bg-blue-50/50 space-y-1 text-xs";
+        badge.className = "px-2 py-0.5 rounded text-[10px] font-extrabold bg-blue-100 text-[#0170b9]";
+        badge.textContent = "VALID ISO • SIap REGISTRASI";
+        body.innerHTML = `<div class="text-slate-700">Nomor kontainer sah secara standar internasional ISO 6346 dan belum tercatat di lapangan. Siap didaftarkan masuk melalui Gate-In.</div>`;
     }
-
-    // Update Door Graphics
-    document.getElementById('door-container-no').innerHTML = `${preset.displayMain}<span class="ml-1 px-1 border border-white/40 bg-white/10 rounded">${preset.checkDigit}</span>`;
-    document.getElementById('door-sizetype').textContent = preset.sizeType;
-    document.getElementById('door-max-gross').textContent = preset.maxGross;
-    document.getElementById('door-tare').textContent = preset.tare;
-    document.getElementById('door-payload').textContent = preset.payload;
-    document.getElementById('door-cube').textContent = preset.cube;
-    document.getElementById('door-seal-tag').textContent = preset.seal;
-    document.getElementById('door-bottom-code').textContent = preset.code;
-
-    // Trigger OCR Input
-    document.getElementById('iso-input-container').value = preset.code;
-    document.getElementById('iso-char-count').textContent = preset.code.length + '/11';
-    recalculateISO(preset.code);
-
-    triggerOcrDoorScan();
 }
 
-function triggerOcrDoorScan() {
+function triggerOcrDoorScan(isError = false) {
     const scanline = document.getElementById('ocr-scanline');
     const confTag = document.getElementById('ocr-overall-conf');
     const latencyTag = document.getElementById('ocr-latency-val');
+    const voteTag = document.getElementById('ocr-camera-vote');
     const bbox = document.getElementById('bbox-container');
 
-    // Animasi scanline
-    scanline.style.opacity = '1';
-    scanline.style.top = '0%';
-    scanline.style.transition = 'top 0.6s ease-in-out, opacity 0.3s ease';
-
-    setTimeout(() => {
-        scanline.style.top = '100%';
-    }, 50);
-
-    setTimeout(() => {
-        scanline.style.opacity = '0';
+    if (scanline) {
+        scanline.style.opacity = '1';
         scanline.style.top = '0%';
-    }, 700);
+        scanline.style.transition = 'top 0.55s ease-in-out, opacity 0.25s ease';
+        setTimeout(() => { scanline.style.top = '100%'; }, 40);
+        setTimeout(() => { scanline.style.opacity = '0'; scanline.style.top = '0%'; }, 650);
+    }
 
-    // Randomize telemetry
-    const latency = Math.floor(Math.random() * 40) + 165;
-    const conf = (99.1 + Math.random() * 0.7).toFixed(1);
+    const latency = Math.floor(Math.random() * 35) + 155;
+    const conf = isError ? (74.2 + Math.random() * 8.5).toFixed(1) : (99.1 + Math.random() * 0.7).toFixed(1);
     if (latencyTag) latencyTag.textContent = latency + ' ms';
-    if (confTag) confTag.textContent = conf + '%';
+    if (confTag) {
+        confTag.textContent = conf + '%';
+        confTag.className = isError ? 'font-bold text-rose-600 text-sm' : 'font-bold text-emerald-700 text-sm';
+    }
+    if (voteTag) voteTag.textContent = isError ? 'Check-Digit Ditolak!' : '4/4 Kamera Sinkron';
 
-    // Bbox highlight
     if (bbox) {
-        bbox.classList.add('ring-4', 'ring-emerald-400');
-        setTimeout(() => bbox.classList.remove('ring-4', 'ring-emerald-400'), 500);
+        const ringCls = isError ? 'ring-rose-400' : 'ring-emerald-400';
+        bbox.classList.add('ring-4', ringCls);
+        setTimeout(() => bbox.classList.remove('ring-4', ringCls), 500);
+    }
+}
+
+async function refreshOcrCatalogFromLiveDb() {
+    const btn = document.getElementById('btnSyncOcrDb');
+    if (btn) btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[11px]"></i><span>Sync...</span>';
+    try {
+        const res = await fetch('api/stream_twin.php?poll=1&force=1');
+        const st = await res.json();
+        if (st && st.physical) {
+            const liveBoxes = [].concat(st.physical.active_slots || [], st.physical.in_transit_containers || [], st.physical.on_rail_containers || []);
+            if (liveBoxes.length > 0) {
+                ocrDbContainers = liveBoxes.map(s => ({
+                    container_number: s.container_number,
+                    size_type: s.size_type,
+                    cargo_type: s.type,
+                    seal_number: s.seal_number,
+                    owner_company: s.owner,
+                    block: s.block,
+                    bay: s.bay,
+                    row: s.row,
+                    tier: s.tier,
+                    customs_status: s.customs,
+                    gross_weight_kg: s.weight,
+                    status: s.status
+                }));
+            }
+            if (Array.isArray(st.physical.trucks)) {
+                ocrDbTrucks = st.physical.trucks;
+            }
+            buildDynamicOcrCatalog();
+            filterDynamicOcrCatalog(false);
+            if (window.cidpToast) cidpToast('Katalog OCR Tersinkronisasi', `${ocrDbContainers.length} kontainer & armada terbaru berhasil ditarik dari MySQL.`, 'success');
+        }
+    } catch (e) {
+        if (window.cidpToast) cidpToast('Gagal Sync DB OCR', e.message, 'warning');
+    } finally {
+        if (btn) btn.innerHTML = '<i class="fa-solid fa-rotate text-[11px]"></i><span>Sync DB Terbaru</span>';
+    }
+}
+
+function sendOcrToLiveGateTrigger() {
+    const currentCode = (document.getElementById('iso-input-container')?.value || '').trim().toUpperCase();
+    const s = activeOcrSample || dynamicOcrCatalog[0] || {};
+    const plate = s.plate || 'B 9812 UIK';
+    const gross = Math.round(s.grossKg || 32450);
+    const lane = (s.lane && s.lane.startsWith('IN-')) ? s.lane : 'IN-01';
+
+    switchGateTab('tab-simulasi');
+    const drw = document.getElementById('manualSensorConsoleDrawer');
+    if (drw) drw.open = true;
+
+    const aPlate = document.getElementById('anprFormPlate');
+    const aCntr  = document.getElementById('anprFormContainer');
+    const aLane  = document.getElementById('anprFormLane');
+    const aDrv   = document.getElementById('anprFormDriver');
+    const aCmp   = document.getElementById('anprFormCompany');
+    if (aPlate) aPlate.value = plate;
+    if (aCntr)  aCntr.value  = currentCode;
+    if (aLane)  aLane.value  = lane;
+    if (aDrv && s.driver) aDrv.value = s.driver;
+    if (aCmp && s.ownerName) aCmp.value = s.ownerName;
+
+    const wPlate = document.getElementById('wbFormPlate');
+    const wCntr  = document.getElementById('wbFormContainer');
+    const wWgt   = document.getElementById('wbFormWeight');
+    if (wPlate) wPlate.value = plate;
+    if (wCntr)  wCntr.value  = currentCode;
+    if (wWgt)   wWgt.value   = gross;
+
+    const formCard = document.getElementById('anprTriggerCardForm');
+    if (formCard) {
+        formCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        formCard.parentElement.classList.add('ring-4', 'ring-orange-400');
+        setTimeout(() => formCard.parentElement.classList.remove('ring-4', 'ring-orange-400'), 2200);
+    }
+    if (window.cidpToast) {
+        cidpToast('Data OCR Dikirim ke Sensor Gate', `Kontainer ${currentCode} & Truk ${plate} siap dieksekusi pada kartu ANPR & Timbangan 80T.`, 'success');
     }
 }
 
 function transferOcrToGateLane() {
-    const preset = ocrPresetsData[activePresetKey] || ocrPresetsData['MSKU'];
-    const currentCode = document.getElementById('iso-input-container').value;
+    const s = activeOcrSample || dynamicOcrCatalog[0] || {};
+    const currentCode = (document.getElementById('iso-input-container')?.value || s.code || '').trim().toUpperCase();
 
     showGatePassModal();
     const contInput = document.getElementById('gp_container_number');
     if (contInput) contInput.value = currentCode;
     const plateInput = document.getElementById('gp_license_plate');
-    if (plateInput && preset.plate) plateInput.value = preset.plate;
-    const weightInput = document.getElementById('gp_weight');
-    if (weightInput && preset.weight) weightInput.value = parseInt(preset.weight.replace(/[^0-9]/g, '')) || 24000;
+    if (plateInput && s.plate) plateInput.value = s.plate;
+    const drvInput = document.getElementById('gp_driver_name');
+    if (drvInput && s.driver) drvInput.value = s.driver;
+    const cmpInput = document.getElementById('gp_company');
+    if (cmpInput && s.ownerName) cmpInput.value = s.ownerName;
 }
 
 // ===========================================================================
@@ -3107,43 +3461,45 @@ function transferOcrToGateLane() {
 let currentEdifactPayload = "";
 
 function generateEdifactCodecoString(preset) {
+    const s = preset || activeOcrSample || dynamicOcrCatalog[0] || { code: 'TGHU9191100', plate: 'B9481UIX', grossKg: 28400, owner: 'TGH', sizeType: '45G1', seal: 'SL-TGHU-01', receiver: 'SHIPPING_LINE' };
     const now = new Date();
-    const ymd = now.getFullYear().toString() + 
-                String(now.getMonth() + 1).padStart(2, '0') + 
+    const ymd = now.getFullYear().toString() +
+                String(now.getMonth() + 1).padStart(2, '0') +
                 String(now.getDate()).padStart(2, '0');
     const hm = String(now.getHours()).padStart(2, '0') + String(now.getMinutes()).padStart(2, '0');
     const refNum = 'CIDP' + ymd + hm;
-    const cleanPlate = (preset.plate || 'B9812UIK').replace(/\s+/g, '');
-    const cleanWeight = (preset.weight || '32.450 kg').replace(/[^0-9]/g, '');
+    const cleanPlate = String(s.plate || 'B9812UIK').replace(/\s+/g, '');
+    const cleanWeight = String(Math.round(s.grossKg || 28400));
+    const cleanSeal = String(s.seal || 'SL001').replace(/^SEAL:\s*/i, '');
 
     return `UNA:+.? '
-UNB+UNOA:2+CIDP_DRY_PORT+${preset.receiver || 'MAERSK_LINE'}+${ymd}:${hm}+${refNum}'
+UNB+UNOA:2+CIDP_DRY_PORT+${s.receiver || 'SHIPPING_LINE'}+${ymd}:${hm}+${refNum}'
 BGM+34+GP-${ymd}-0042+9'
 TDT+20++1++TRUCK:CIDP_GATE+${cleanPlate}'
 RFF+SI:CIDP-SI-${ymd}'
-NAD+CF+${preset.owner || 'MSK'}:172:20'
-EQD+CN+${preset.code}+${preset.sizeType}:102:5++2+5'
+NAD+CF+${s.owner || (s.code || 'MSK').slice(0, 3)}:172:20'
+EQD+CN+${s.code}+${s.sizeType || '45G1'}:102:5++2+5'
 MEA+WT++KGM:${cleanWeight}'
-SEL+${preset.seal.replace('SEAL: ', '')}+CA'
+SEL+${cleanSeal}+CA'
 UNT+9+${refNum}'
 UNZ+1+${refNum}'`;
 }
 
 function openEdifactModal(customPreset) {
-    const preset = customPreset || ocrPresetsData[activePresetKey] || ocrPresetsData['MSKU'];
+    const preset = customPreset || activeOcrSample || dynamicOcrCatalog[0];
     currentEdifactPayload = generateEdifactCodecoString(preset);
 
     const rawPre = document.getElementById('edifact-raw-text');
     const recvTag = document.getElementById('edi-receiver-tag');
     if (rawPre) rawPre.textContent = currentEdifactPayload;
-    if (recvTag) recvTag.textContent = preset.receiver || 'MAERSK_LINE';
+    if (recvTag) recvTag.textContent = preset?.receiver || 'SHIPPING_LINE';
 
     const modal = document.getElementById('edifactModal');
     if (modal) modal.classList.remove('hidden');
 }
 
 function openEdifactModalCurrent() {
-    openEdifactModal(ocrPresetsData[activePresetKey]);
+    openEdifactModal(activeOcrSample);
 }
 
 function closeEdifactModal() {
@@ -3161,15 +3517,15 @@ function copyEdifactText() {
                 btnText.textContent = "Salin Pesan EDI";
             }, 2000);
         }
-    }).catch(err => {
-        alert("Pesan EDIFACT:\n\n" + currentEdifactPayload);
+    }).catch(() => {
+        if (window.cidpToast) cidpToast('Info Salin EDI', 'Silakan blok dan salin teks EDI secara manual.', 'info');
     });
 }
 
 function downloadEdifactFile() {
     if (!currentEdifactPayload) return;
-    const preset = ocrPresetsData[activePresetKey] || ocrPresetsData['MSKU'];
-    const filename = `CODECO_${preset.code}.edi`;
+    const code = activeOcrSample?.code || document.getElementById('iso-input-container')?.value || 'CIDP';
+    const filename = `CODECO_${code}.edi`;
     const blob = new Blob([currentEdifactPayload], { type: 'text/plain;charset=utf-8' });
     const url = URL.createObjectURL(blob);
     const link = document.createElement('a');
@@ -3181,50 +3537,33 @@ function downloadEdifactFile() {
     URL.revokeObjectURL(url);
 }
 
-// Universal Inter-Module Deep-Linking Initializer (Gate Modul)
+// Universal Inter-Module Deep-Linking & Live DB OCR Initializer (Gate Modul)
 document.addEventListener('DOMContentLoaded', () => {
+    buildDynamicOcrCatalog();
+    filterDynamicOcrCatalog(true);
+
     const urlParams = new URLSearchParams(window.location.search);
     const tabParam = urlParams.get('tab');
-    const hwId = urlParams.get('hw_id');
     const actionParam = urlParams.get('action');
     const searchParam = urlParams.get('search') || urlParams.get('ctr');
 
-    // 1. Tab switching
     if (tabParam) {
-        let targetTab = tabParam;
-        if (!targetTab.startsWith('tab-')) {
-            targetTab = 'tab-' + targetTab;
-        }
-        if (['tab-simulasi', 'tab-ocr-iso', 'tab-katalog', 'tab-telemetri', 'tab-dcsa'].includes(targetTab)) {
+        let targetTab = tabParam.startsWith('tab-') ? tabParam : ('tab-' + tabParam);
+        if (['tab-simulasi', 'tab-ocr-iso', 'tab-dcsa'].includes(targetTab)) {
             switchGateTab(targetTab);
         }
     }
 
-    // 2. Hardware ID highlight in catalog
-    if (hwId) {
-        switchGateTab('tab-katalog');
-        filterCategory('all');
-        const row = document.getElementById('hw-row-' + hwId);
-        if (row) {
-            setTimeout(() => {
-                row.scrollIntoView({ behavior: 'smooth', block: 'center' });
-                row.classList.add('bg-blue-100', 'font-bold');
-                setTimeout(() => row.classList.remove('bg-blue-100', 'font-bold'), 4000);
-            }, 300);
-        }
-    }
-
-    // 3. Action modal opener
     if (actionParam === 'gate_pass') {
         showGatePassModal();
     }
 
-    // 4. Container ISO check calculation
     if (searchParam) {
         switchGateTab('tab-ocr-iso');
         handleContainerInput(searchParam);
-    } else {
-        recalculateISO('MSKU9821450');
+    } else if (dynamicOcrCatalog.length > 0) {
+        applyOcrSampleToPortal(dynamicOcrCatalog[0], false);
+        renderDynamicOcrCatalogPage();
     }
 });
 

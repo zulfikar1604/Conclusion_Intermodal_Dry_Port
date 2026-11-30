@@ -14,6 +14,21 @@ ensure_integration_schema($pdo);
 $oauth_clients = oauth_registered_clients();
 
 $bcp_state = cidp_get_bcp_state($pdo);
+$bookings_rows = [];
+$return_inst_rows = [];
+$net_sim_mode = 'ONLINE';
+$buffered_or_dlq_cnt = 0;
+$yard_hold_ctrs = [];
+try {
+    $nmVal = $pdo->query("SELECT setting_value FROM system_thresholds WHERE setting_key = 'network_sim_mode'")->fetchColumn();
+    if (in_array($nmVal, ['ONLINE','SERVER_LAG','SERVER_OFFLINE'], true)) {
+        $net_sim_mode = $nmVal;
+    }
+    $buffered_or_dlq_cnt = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('BUFFERED','QUARANTINED')")->fetchColumn();
+    $yard_hold_ctrs      = $pdo->query("SELECT container_number, flow_direction, hold_flags FROM containers WHERE status = 'in_yard' AND load_status = 'FULL' ORDER BY id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
+    $bookings_rows       = $pdo->query("SELECT * FROM bookings_bl ORDER BY FIELD(doc_type,'EXPORT_BOOKING','IMPORT_BL'), COALESCE(closing_time,'2099-12-31') ASC, id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
+    $return_inst_rows    = $pdo->query("SELECT * FROM return_instructions ORDER BY id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {}
 $init_stats = [
     'outside_scheduled'  => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='SCHEDULED'")->fetchColumn(),
     'arrived'            => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='ARRIVED'")->fetchColumn(),
@@ -34,24 +49,367 @@ $init_stats = [
             </div>
             <div>
                 <div class="flex items-center gap-2">
-                    <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi Data &amp; EDI</h1>
+                    <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi API, Booking Pre-Advice &amp; Proteksi Jaringan</h1>
                     <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                         <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
                     </span>
                 </div>
-                <p class="text-[11px] text-slate-500 font-medium">Gate OCR • CEISA Bea Cukai • Siding KA • Odoo ERP</p>
+                <p class="text-[11px] text-slate-500 font-medium">Pintu Data Awal (Zero Re-Entry) &bull; Anti-Double &amp; Karantina Error DLQ &bull; Koneksi Cloud Odoo</p>
             </div>
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="openPreGateModal()" class="px-3.5 py-2 rounded-xl bg-white hover:bg-slate-50 text-slate-800 border border-slate-300 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
-                <i class="fa-solid fa-plus text-indigo-600"></i> Pre-Gate
+            <button type="button" onclick="openPreGateModal()" class="px-3.5 py-2 rounded-xl bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
+                <i class="fa-solid fa-plus text-amber-300"></i> + Daftar Booking Pre-Advice
             </button>
-            <button type="button" onclick="runAutoCycleNext()" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
-                <i class="fa-solid fa-play"></i> Jalankan 1 Truk
-            </button>
+            <a href="dashboard.php?page=gate" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5">
+                <span>Ke Tahap 2: Gerbang &amp; Timbang</span>
+                <i class="fa-solid fa-arrow-right text-[10px]"></i>
+            </a>
         </div>
     </div>
+
+    <!-- ======================================================================= -->
+    <!-- PANEL SIMULASI GANGGUAN SERVER: LAG, OFFLINE BUFFER, SURGE & INPUT MANUAL -->
+    <!-- ======================================================================= -->
+    <div class="bg-white rounded-2xl p-4 border <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'border-rose-300 bg-rose-50/30' : ($net_sim_mode === 'SERVER_LAG' ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200') ?> shadow-2xs space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
+            <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-server <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'text-rose-600' : ($net_sim_mode === 'SERVER_LAG' ? 'text-amber-600' : 'text-emerald-600') ?>"></i>
+                    <span>Simulator Kondisi Server, Lag Jaringan, Putus Koneksi &amp; Mode Input Manual Ber-Audit</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Sesuai Bab 11 Exception: uji saat server melambat (Lag 1.500ms), putus koneksi (Offline Buffer), paket ganda, lonjakan trafik, &amp; input manual darurat dengan jejak audit.</p>
+            </div>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button type="button" onclick="setNetSimMode('ONLINE', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'ONLINE' ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50' ?>">
+                    <i class="fa-solid fa-wifi mr-1"></i>Normal Online (~24ms)
+                </button>
+                <button type="button" onclick="setNetSimMode('SERVER_LAG', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'SERVER_LAG' ? 'bg-amber-500 text-white shadow-2xs' : 'bg-white border border-amber-300 text-amber-800 hover:bg-amber-50' ?>">
+                    <i class="fa-solid fa-hourglass-half mr-1"></i>Simulasi Server Lag (1.5s)
+                </button>
+                <button type="button" onclick="setNetSimMode('SERVER_OFFLINE', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'bg-rose-600 text-white shadow-2xs' : 'bg-white border border-rose-300 text-rose-700 hover:bg-rose-50' ?>">
+                    <i class="fa-solid fa-plug-circle-xmark mr-1"></i>Simulasi Server Offline
+                </button>
+            </div>
+        </div>
+
+        <!-- Baris Uji Gangguan Spesifik + Pulihkan Buffer -->
+        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
+            <div class="flex flex-wrap items-center gap-1.5">
+                <span class="text-[11px] font-bold text-slate-600">Picu Insiden Teknis:</span>
+                <button type="button" onclick="triggerNetFault('TIMEOUT_CEISA', this)" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold cursor-pointer">
+                    Timeout 504 CEISA
+                </button>
+                <button type="button" onclick="triggerNetFault('DUPLICATE_PACKET', this)" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold cursor-pointer">
+                    Paket EDI Ganda (Anti-Double)
+                </button>
+                <button type="button" onclick="triggerNetFault('TRAFFIC_SURGE', this)" class="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-bold cursor-pointer">
+                    Lonjakan Trafik (Surge Buffer)
+                </button>
+            </div>
+            <div class="flex items-center gap-2">
+                <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-mono font-bold text-[11px]">
+                    Antrean Buffer / DLQ: <strong><?= $buffered_or_dlq_cnt ?></strong>
+                </span>
+                <?php if ($buffered_or_dlq_cnt > 0 || $net_sim_mode !== 'ONLINE'): ?>
+                <button type="button" onclick="recoverAndFlushBuffer(this)" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer">
+                    <i class="fa-solid fa-rotate mr-1"></i>Pulihkan Server &amp; Flush Buffer
+                </button>
+                <?php endif; ?>
+            </div>
+        </div>
+
+        <!-- Mode Input Manual Darurat dengan Jejak Audit Wajib (Bab 11 Exception #6) -->
+        <form onsubmit="submitManualAuditOverride(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Mode Darurat (Input Manual)</label>
+                <select id="manDocType" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
+                    <option value="SPPB_MANUAL">Input Manual SPPB (CEISA Down)</option>
+                    <option value="DO_MANUAL">Input Manual D/O (API Line Down)</option>
+                    <option value="NPE_MANUAL">Input Manual NPE Ekspor</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Kontainer di Yard *</label>
+                <input type="text" id="manCtr" list="manCtrList" required value="<?= htmlspecialchars($yard_hold_ctrs[0]['container_number'] ?? 'MSCU8100224') ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                <datalist id="manCtrList">
+                    <?php foreach ($yard_hold_ctrs as $yh): ?>
+                        <option value="<?= htmlspecialchars($yh['container_number']) ?>"><?= htmlspecialchars($yh['flow_direction'] . ' • ' . ($yh['hold_flags'] ?: 'READY')) ?></option>
+                    <?php endforeach; ?>
+                </datalist>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Dokumen Fisik *</label>
+                <input type="text" id="manRefNo" required value="SPPB-DARURAT-009" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Petugas Otorisasi *</label>
+                <input type="text" id="manOfficer" required value="Supervisor Gate & BC" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Alasan Jejak Audit *</label>
+                <input type="text" id="manReason" required value="Gangguan jaringan H2H CEISA, berkas cetak asli diverifikasi" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
+            </div>
+            <div class="flex items-end">
+                <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-[#004b87] text-white font-extrabold cursor-pointer">
+                    Simpan + Jejak Audit
+                </button>
+            </div>
+        </form>
+    </div>
+    <script>
+    window.setNetSimMode = function(mode, btn) {
+        return window.cidpTriggerAction({
+            title: 'Ubah Mode Simulasi Jaringan Server',
+            target: mode,
+            message: mode === 'SERVER_LAG'
+                ? 'Aktifkan simulasi Server Lag (latensi 1.500ms pada setiap aksi API)?'
+                : (mode === 'SERVER_OFFLINE'
+                    ? 'Aktifkan simulasi Server Eksternal Offline (transaksi masuk Edge Buffer & membuka Mode Input Manual Ber-Audit)?'
+                    : 'Kembalikan koneksi server ke Normal Online (~24ms)?'),
+            tone: mode === 'SERVER_OFFLINE' ? 'danger' : (mode === 'SERVER_LAG' ? 'warning' : 'primary'),
+            confirmText: 'Ya, Ubah Mode',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'set_network_sim_mode', mode: mode }
+        });
+    };
+    window.triggerNetFault = function(ft, btn) {
+        return window.cidpTriggerAction({
+            title: 'Picu Simulasi Insiden Jaringan / API',
+            target: ft,
+            message: 'Jalankan simulasi insiden (' + ft + ') dan rekam penanganannya ke antrean proteksi DLQ/Buffer tanpa refresh halaman?',
+            tone: 'warning',
+            confirmText: 'Ya, Picu Simulasi',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'simulate_network_fault', fault_type: ft }
+        });
+    };
+    window.recoverAndFlushBuffer = function(btn) {
+        return window.cidpTriggerAction({
+            title: 'Pulihkan Server & Sinkronkan Antrean Buffer',
+            target: 'AUTO-FLUSH 0% DATA LOSS',
+            message: 'Pulihkan server ke kondisi ONLINE dan kirim ulang seluruh transaksi tertunda di Edge Buffer / DLQ?',
+            confirmText: 'Ya, Pulihkan',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'flush_offline_buffer' }
+        });
+    };
+    window.submitManualAuditOverride = function(ev) {
+        ev.preventDefault();
+        const ctr = document.getElementById('manCtr').value.trim().toUpperCase();
+        const tp  = document.getElementById('manDocType').value;
+        return window.cidpTriggerAction({
+            title: 'Verifikasi Input Manual Darurat Ber-Jejak Audit',
+            target: ctr + ' • ' + tp,
+            message: 'Simpan persetujuan manual darurat untuk ' + ctr + ' beserta nama petugas & alasan audit permanen di Event Log?',
+            tone: 'warning',
+            confirmText: 'Ya, Simpan Audit',
+            cancelText: 'Tidak',
+            btn: ev.submitter,
+            payload: {
+                action: 'manual_override_with_audit',
+                manual_doc_type: tp,
+                container_number: ctr,
+                manual_ref_no: document.getElementById('manRefNo').value,
+                officer_name: document.getElementById('manOfficer').value,
+                audit_reason: document.getElementById('manReason').value
+            }
+        });
+    };
+    </script>
+
+    <!-- PANEL UTAMA 3 JENIS PRA-KEDATANGAN: PRE-ADVICE IMPOR, BOOKING EKSPOR (+CLOSING TIME), & INSTRUKSI RETURN EMPTY -->
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3.5">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-file-signature text-[#0170b9]"></i>
+                    <span>Registrasi Pre-Advice Impor, Booking Ekspor &amp; Instruksi Return Kosong</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Data awal dari Shipping Line / Agen sebelum fisik kontainer tiba di Dry Port lewat Kereta atau Truk (Status: <code>EXPECTED</code>).</p>
+            </div>
+            <a href="dashboard.php?page=trucking" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#004b87] border border-blue-200 text-xs font-bold transition inline-flex items-center gap-1.5 shrink-0">
+                <i class="fa-solid fa-calendar-check"></i>
+                <span>Atur Slot Appointment Truk &rarr;</span>
+            </a>
+        </div>
+
+        <form onsubmit="submitNewBookingPreAdvice(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-7 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Alur Pergerakan *</label>
+                <select id="paFlowDir" onchange="togglePaReturnLoc()" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                    <option value="IMPORT_FULL">3.1 Inbound Impor (Isi)</option>
+                    <option value="EXPORT_FULL">3.2 Outbound Ekspor (Isi)</option>
+                    <option value="EMPTY_RETURN">3.3 Empty Return (Kosong)</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Kontainer *</label>
+                <input type="text" id="paCtrNo" required placeholder="MAEU8812345" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">No. B/L atau Booking *</label>
+                <input type="text" id="paDocNo" required placeholder="BL-... / BKG-..." class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Shipping Line</label>
+                <select id="paShipLine" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                    <?php foreach (array_keys(cidp_shipping_lines_catalog()) as $sln): ?>
+                        <option value="<?= htmlspecialchars($sln) ?>"><?= htmlspecialchars($sln) ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Consignee / Shipper</label>
+                <input type="text" id="paParty" value="PT Industri Cikarang" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
+            </div>
+            <div id="wrapPaClosing">
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Moda / Closing Time</label>
+                <select id="paArrMode" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                    <option value="TRUCK">Tiba via Truk</option>
+                    <option value="RAIL">Tiba via Kereta</option>
+                </select>
+            </div>
+            <div id="wrapPaReturnLoc" class="hidden">
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Lokasi Return Diizinkan</label>
+                <select id="paAllowedLoc" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
+                    <option value="CIDP_DRY_PORT">CIDP Dry Port (Diizinkan)</option>
+                    <option value="EXTERNAL_DEPOT_CAKUNG">Depo Luar Cakung (Tolak di CIDP)</option>
+                </select>
+            </div>
+            <div class="flex items-end">
+                <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1">
+                    <i class="fa-solid fa-paper-plane text-[10px]"></i>
+                    <span>Simpan EDI</span>
+                </button>
+            </div>
+        </form>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 text-xs">
+            <!-- Tabel B/L Impor & Booking Ekspor (+Closing Time) -->
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
+                    <span>Daftar B/L Impor &amp; Booking Ekspor (+Closing Time Kapal)</span>
+                    <span class="text-[10px] text-slate-500 font-mono"><?= count($bookings_rows) ?> Dokumen</span>
+                </div>
+                <div class="overflow-x-auto max-h-56">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-white border-b border-slate-100 text-[10px] uppercase text-slate-500">
+                            <tr>
+                                <th class="py-1.5 px-2.5">Dokumen</th>
+                                <th class="py-1.5 px-2.5">Pelayaran &amp; Pihak</th>
+                                <th class="py-1.5 px-2.5">Closing Time</th>
+                                <th class="py-1.5 px-2.5">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php foreach ($bookings_rows as $bk):
+                                $hrsLeft = !empty($bk['closing_time']) ? round((strtotime($bk['closing_time']) - time()) / 3600) : null;
+                            ?>
+                            <tr class="hover:bg-slate-50">
+                                <td class="py-1.5 px-2.5 font-mono">
+                                    <span class="font-bold text-[#004b87]"><?= htmlspecialchars($bk['doc_number']) ?></span>
+                                    <span class="block text-[9.5px] <?= $bk['doc_type'] === 'EXPORT_BOOKING' ? 'text-orange-700 font-bold' : 'text-sky-700 font-bold' ?>"><?= htmlspecialchars($bk['doc_type']) ?></span>
+                                </td>
+                                <td class="py-1.5 px-2.5">
+                                    <div class="font-bold text-slate-800"><?= htmlspecialchars($bk['shipping_line']) ?></div>
+                                    <div class="text-[10px] text-slate-500 truncate max-w-[170px]"><?= htmlspecialchars($bk['shipper_consignee']) ?></div>
+                                </td>
+                                <td class="py-1.5 px-2.5 font-mono text-[10.5px]">
+                                    <?php if ($hrsLeft !== null): ?>
+                                        <span class="px-1.5 py-0.5 rounded font-bold <?= $hrsLeft <= 24 ? 'bg-rose-100 text-rose-800' : 'bg-amber-50 text-amber-800' ?>">
+                                            <?= $hrsLeft ?> jam lagi
+                                        </span>
+                                    <?php else: ?>
+                                        <span class="text-slate-400">Impor (N/A)</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td class="py-1.5 px-2.5">
+                                    <span class="px-2 py-0.5 rounded-full text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"><?= htmlspecialchars($bk['status']) ?></span>
+                                </td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Tabel Return Instructions Empty (Alur 3.3.1) -->
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
+                    <span>Instruksi Return Kontainer Kosong (Validasi Lokasi Gate)</span>
+                    <span class="text-[10px] text-slate-500 font-mono"><?= count($return_inst_rows) ?> Instruksi</span>
+                </div>
+                <div class="overflow-x-auto max-h-56">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-white border-b border-slate-100 text-[10px] uppercase text-slate-500">
+                            <tr>
+                                <th class="py-1.5 px-2.5">Kontainer</th>
+                                <th class="py-1.5 px-2.5">Shipping Line</th>
+                                <th class="py-1.5 px-2.5">Lokasi Return Diizinkan</th>
+                                <th class="py-1.5 px-2.5">Status</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php foreach ($return_inst_rows as $ri):
+                                $isAllowedCidp = ($ri['allowed_return_location'] === 'CIDP_DRY_PORT');
+                            ?>
+                            <tr class="hover:bg-slate-50">
+                                <td class="py-1.5 px-2.5 font-mono">
+                                    <span class="font-bold text-slate-900"><?= htmlspecialchars($ri['container_number']) ?></span>
+                                    <span class="block text-[9.5px] text-slate-500"><?= htmlspecialchars($ri['consignee']) ?></span>
+                                </td>
+                                <td class="py-1.5 px-2.5 font-semibold text-slate-800"><?= htmlspecialchars($ri['shipping_line']) ?></td>
+                                <td class="py-1.5 px-2.5">
+                                    <span class="px-2 py-0.5 rounded text-[10px] font-bold <?= $isAllowedCidp ? 'bg-emerald-50 text-emerald-800 border border-emerald-200' : 'bg-rose-50 text-rose-800 border border-rose-200' ?>">
+                                        <?= $isAllowedCidp ? 'CIDP DRY PORT (OK)' : htmlspecialchars($ri['allowed_return_location']) . ' (TOLAK)' ?>
+                                    </span>
+                                </td>
+                                <td class="py-1.5 px-2.5 font-mono text-[10px] font-bold text-slate-700"><?= htmlspecialchars($ri['status']) ?></td>
+                            </tr>
+                            <?php endforeach; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script>
+    window.togglePaReturnLoc = function() {
+        const f = document.getElementById('paFlowDir')?.value;
+        document.getElementById('wrapPaClosing')?.classList.toggle('hidden', f === 'EMPTY_RETURN');
+        document.getElementById('wrapPaReturnLoc')?.classList.toggle('hidden', f !== 'EMPTY_RETURN');
+    };
+    window.submitNewBookingPreAdvice = function(ev) {
+        ev.preventDefault();
+        const flow = document.getElementById('paFlowDir').value;
+        const ctr  = document.getElementById('paCtrNo').value.trim().toUpperCase();
+        const doc  = document.getElementById('paDocNo').value.trim().toUpperCase();
+        return window.cidpTriggerAction({
+            title: 'Picu Transmisi EDI Pre-Advice / Booking',
+            target: ctr + ' • ' + doc,
+            message: 'Kirim sinyal EDI (' + flow + ') untuk mendaftarkan kontainer ' + ctr + ' ke antrean Pre-Gate?',
+            confirmText: 'Ya, Kirim EDI',
+            cancelText: 'Tidak',
+            btn: ev.submitter,
+            payload: {
+                action: 'create_booking_or_preadvice',
+                flow_direction: flow,
+                container_number: ctr,
+                doc_number: doc,
+                shipping_line: document.getElementById('paShipLine').value,
+                shipper_consignee: document.getElementById('paParty').value,
+                arrival_mode: document.getElementById('paArrMode').value,
+                allowed_return_location: document.getElementById('paAllowedLoc').value,
+                closing_time: flow === 'EXPORT_FULL' ? new Date(Date.now() + 20 * 3600 * 1000).toISOString() : null
+            }
+        });
+    };
+    </script>
 
     <!-- VISUAL PIPELINE STATUS (ALUR DATA REAL-TIME TANPA BANYAK TULISAN) -->
     <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
@@ -117,21 +475,21 @@ $init_stats = [
         </div>
     </div>
 
-    <!-- NAVIGASI 3 TAB UTAMA + AKSI UTILITAS (SIMPEL ALA TOS PELABUHAN) -->
+    <!-- NAVIGASI 3 TAB UTAMA + AKSI UTILITAS (BATAS FUNGSI JELAS) -->
     <div class="bg-white rounded-xl p-1.5 border border-slate-200 shadow-2xs flex flex-wrap items-center justify-between gap-2">
         <div class="flex flex-wrap gap-1.5">
             <button type="button" onclick="switchIntegrationTab('tab-simulator')" id="btn-tab-simulator" class="int-tab-btn px-3.5 py-2 rounded-lg text-xs font-extrabold transition flex items-center gap-2 bg-slate-900 text-white shadow-2xs cursor-pointer">
-                <i class="fa-solid fa-satellite-dish text-sky-400"></i>
-                <span>Antrean &amp; Alur Gate</span>
+                <i class="fa-solid fa-file-import text-sky-400"></i>
+                <span>1. Daftar Booking Pre-Advice (EDI)</span>
             </button>
             <button type="button" onclick="switchIntegrationTab('tab-dlq')" id="btn-tab-dlq" class="int-tab-btn px-3.5 py-2 rounded-lg text-xs font-extrabold transition flex items-center gap-2 text-slate-600 hover:bg-slate-100 cursor-pointer">
                 <i class="fa-solid fa-triangle-exclamation text-rose-500"></i>
-                <span>Antrean Error (DLQ)</span>
+                <span>2. Proteksi Jaringan &amp; Error (DLQ)</span>
                 <span id="tabDlqBadge" class="px-1.5 py-0.5 rounded-full text-[10px] bg-rose-100 text-rose-700 font-black"><?= $init_stats['dlq_open'] + $init_stats['dlq_buffered'] ?></span>
             </button>
             <button type="button" onclick="switchIntegrationTab('tab-connectors')" id="btn-tab-connectors" class="int-tab-btn px-3.5 py-2 rounded-lg text-xs font-extrabold transition flex items-center gap-2 text-slate-600 hover:bg-slate-100 cursor-pointer">
                 <i class="fa-solid fa-plug-circle-check text-emerald-600"></i>
-                <span>Koneksi Odoo &amp; API</span>
+                <span>3. Koneksi Cloud Odoo &amp; Token API</span>
             </button>
         </div>
         <div class="flex items-center gap-1.5 pr-0.5">
@@ -145,135 +503,82 @@ $init_stats = [
     </div>
 
     <!-- =================================================================== -->
-    <!-- TAB 1: ANTREAN & ALUR GATE (SIMPEL & VISUAL)                        -->
+    <!-- TAB 1: BOOKING PRE-ADVICE EDI & MITIGASI ANOMALI DOKUMEN AWAL       -->
     <!-- =================================================================== -->
     <div id="tab-simulator" class="int-tab-pane space-y-4">
 
-        <!-- BARIS ALUR 6 TAHAP + AKSI CEPAT ZONA -->
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-2">
-                    <span class="text-xs font-extrabold text-slate-900">Alur Otomatis Gate → Yard</span>
-                    <span class="text-[11px] text-slate-400">Klik berurutan atau jalankan otomatis</span>
-                </div>
-                <div class="flex items-center gap-1.5">
-                    <a href="dashboard.php?page=scanner" target="_blank" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 text-[11px] font-bold transition flex items-center gap-1">
-                        <i class="fa-solid fa-camera"></i> Kamera OCR
-                    </a>
-                    <button type="button" onclick="runAutoCycleNext()" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer">
-                        <i class="fa-solid fa-bolt"></i> Auto 6-Tahap
-                    </button>
-                </div>
-            </div>
-
-            <!-- 6-Stage Horizontal Stepper -->
-            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                <button type="button" onclick="triggerStep(1)" class="p-2.5 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-sky-600">
-                        <span>TAHAP 1</span>
-                        <i class="fa-solid fa-archway"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-sky-700">Masuk Gate</div>
-                </button>
-                <button type="button" onclick="triggerStep(2)" class="p-2.5 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-sky-600">
-                        <span>TAHAP 2</span>
-                        <i class="fa-solid fa-weight-scale"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-sky-700">Timbang VGM</div>
-                </button>
-                <button type="button" onclick="triggerStep(3)" class="p-2.5 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-teal-600">
-                        <span>TAHAP 3</span>
-                        <i class="fa-solid fa-dolly"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-teal-700">Bongkar RS</div>
-                </button>
-                <button type="button" onclick="triggerStep(4)" class="p-2.5 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-teal-600">
-                        <span>TAHAP 4</span>
-                        <i class="fa-solid fa-layer-group"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-teal-700">Susun Yard</div>
-                </button>
-                <button type="button" onclick="triggerStep(5)" class="p-2.5 rounded-xl border border-slate-200 hover:border-purple-400 hover:bg-purple-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-purple-600">
-                        <span>TAHAP 5</span>
-                        <i class="fa-solid fa-file-shield"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-purple-700">Bea Cukai</div>
-                </button>
-                <button type="button" onclick="triggerStep(6)" class="p-2.5 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60 text-left transition cursor-pointer group">
-                    <div class="flex items-center justify-between text-[10px] font-bold text-emerald-600">
-                        <span>TAHAP 6</span>
-                        <i class="fa-solid fa-truck-fast"></i>
-                    </div>
-                    <div class="text-xs font-extrabold text-slate-800 mt-1 group-hover:text-emerald-700">Rilis Gate-Out</div>
-                </button>
-            </div>
-
-            <!-- Baris Aktivitas Lapangan Cepat (Ringkas 1 Klik) -->
-            <div class="pt-2.5 border-t border-slate-100 flex flex-wrap items-center gap-1.5">
-                <input type="text" id="activityTargetContainer" placeholder="No. Box (opsional)" class="w-36 px-2.5 py-1.5 rounded-lg border border-slate-200 text-[11px] font-mono bg-slate-50 focus:bg-white focus:outline-none focus:border-sky-400">
-                <button type="button" onclick="triggerActivity('relocate')" class="px-2.5 py-1.5 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-800 border border-teal-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-arrows-up-down-left-right"></i> Relokasi Slot
-                </button>
-                <button type="button" onclick="triggerActivity('cfs_cycle')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-barcode"></i> Stripping CFS
-                </button>
-                <button type="button" onclick="triggerActivity('cfs_dispatch')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-box-open"></i> Keluar CFS
-                </button>
-                <button type="button" onclick="triggerActivity('customs_inspect', '&result=ANOMALY')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-x-ray"></i> Jalur Merah
-                </button>
-                <button type="button" onclick="triggerActivity('customs_release')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-check-double"></i> Rilis SPPB
-                </button>
-                <button type="button" onclick="triggerActivity('reefer_plug')" class="px-2.5 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-plug-circle-bolt"></i> Plug Reefer
-                </button>
-                <button type="button" onclick="triggerActivity('reefer_telemetry')" class="px-2.5 py-1.5 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-temperature-low"></i> Suhu Normal
-                </button>
-                <button type="button" onclick="triggerActivity('reefer_telemetry', '&fault=1')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-bell"></i> Alarm Suhu
-                </button>
-                <button type="button" onclick="triggerActivity('rail_load')" class="px-2.5 py-1.5 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-train"></i> Muat Kereta
-                </button>
-                <button type="button" onclick="triggerActivity('gate_out')" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-right-from-bracket"></i> Gate-Out
-                </button>
-            </div>
-
+        <!-- BARIS TRIGGER MITIGASI ANOMALI + PINTASAN SANDBOX TERLIPAT RAPI -->
+        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-3.5 space-y-3">
             <!-- Baris Simulasi Trigger Anomali & Masalah Operasional Nyata (SOP Penolakan vs Penyelesaian) -->
-            <div class="pt-2.5 border-t border-rose-100 bg-rose-50/40 -mx-4 -mb-4 px-4 py-3 rounded-b-2xl flex flex-wrap items-center justify-between gap-2">
+            <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5">
-                    <span class="w-5 h-5 rounded-md bg-rose-600 text-white flex items-center justify-center text-[10px] shrink-0"><i class="fa-solid fa-triangle-exclamation"></i></span>
-                    <span class="text-[11px] font-extrabold text-rose-900">Trigger Kasus Anomali Lapangan (SOP Tolak / Atasi):</span>
+                    <span class="w-5 h-5 rounded-md bg-rose-600 text-white flex items-center justify-center text-[10px] shrink-0"><i class="fa-solid fa-shield-halved"></i></span>
+                    <span class="text-[11px] font-extrabold text-slate-900">Uji Mitigasi 6 Kasus Anomali EDI/Gate (SOP Tolak / Atasi):</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onclick="triggerAnomalyScenario('doc_expired')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Truk tiba dengan e-DO kadaluarsa & pajak PIB belum lunas">
+                    <button type="button" onclick="triggerAnomalyScenario('doc_expired')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Truk tiba dengan e-DO kadaluarsa & pajak PIB belum lunas">
                         <i class="fa-solid fa-file-circle-xmark"></i> 1. e-DO Expired
                     </button>
-                    <button type="button" onclick="triggerAnomalyScenario('container_mismatch')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Kamera OCR membaca nomor kontainer fisik berbeda dari manifest booking">
-                        <i class="fa-solid fa-boxes-packing"></i> 2. Salah Kontainer (OCR ≠ B/L)
+                    <button type="button" onclick="triggerAnomalyScenario('container_mismatch')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Kamera OCR membaca nomor kontainer fisik berbeda dari manifest booking">
+                        <i class="fa-solid fa-boxes-packing"></i> 2. Salah Kontainer
                     </button>
-                    <button type="button" onclick="triggerAnomalyScenario('vgm_overweight')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Timbangan 80T mendeteksi selisih berat SOLAS VGM > 5% (Overload 39,2 Ton)">
-                        <i class="fa-solid fa-weight-hanging"></i> 3. Overload Timbangan VGM (+51%)
+                    <button type="button" onclick="triggerAnomalyScenario('vgm_overweight')" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Timbangan 80T mendeteksi selisih berat SOLAS VGM > 5% (Overload 39,2 Ton)">
+                        <i class="fa-solid fa-weight-hanging"></i> 3. Overload VGM
                     </button>
-                    <button type="button" onclick="triggerAnomalyScenario('seal_tampered')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Segel pelayaran putus / tidak cocok & dinding kontainer penyok">
-                        <i class="fa-solid fa-link-slash"></i> 4. Segel Putus &amp; Cacat Fisik
+                    <button type="button" onclick="triggerAnomalyScenario('seal_tampered')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Segel pelayaran putus / tidak cocok & dinding kontainer penyok">
+                        <i class="fa-solid fa-link-slash"></i> 4. Segel Putus
                     </button>
-                    <button type="button" onclick="triggerAnomalyScenario('customs_mismatch')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Dokumen BC 2.3 / HS Code tidak cocok dengan Packing List CEISA 4.0">
-                        <i class="fa-solid fa-building-shield"></i> 5. BC 2.3 Tidak Cocok (Jalur Merah)
+                    <button type="button" onclick="triggerAnomalyScenario('customs_mismatch')" class="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Dokumen BC 2.3 / HS Code tidak cocok dengan Packing List CEISA 4.0">
+                        <i class="fa-solid fa-building-shield"></i> 5. BC 2.3 Mismatch
                     </button>
-                    <button type="button" onclick="triggerAnomalyScenario('gate_out_unpaid')" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1 shadow-2xs" title="Truk mencoba Gate-Out saat invoice belum lunas / belum SPPB">
-                        <i class="fa-solid fa-ban"></i> 6. Gate-Out Ditolak (Belum Lunas)
+                    <button type="button" onclick="triggerAnomalyScenario('gate_out_unpaid')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Truk mencoba Gate-Out saat invoice belum lunas / belum SPPB">
+                        <i class="fa-solid fa-ban"></i> 6. Belum Lunas
                     </button>
                 </div>
             </div>
+
+            <!-- Pintasan Simulasi Lintas Tahap Disimpan Rapi Agar Tidak Tumpang Tindih dengan Halaman Lain -->
+            <details class="pt-2 border-t border-slate-100 group">
+                <summary class="text-[11px] font-bold text-slate-500 hover:text-[#0170b9] cursor-pointer select-none flex items-center justify-between">
+                    <span><i class="fa-solid fa-flask text-indigo-500 mr-1"></i>Mode Uji Otomatis API Lintas Tahap (Khusus Demo Cepat — Alur Normal Gunakan Halaman Masing-Masing)</span>
+                    <span class="text-[10px] text-slate-400">Klik untuk buka/tutup</span>
+                </summary>
+                <div class="mt-2.5 space-y-2.5 pt-2 border-t border-dashed border-slate-200">
+                    <div class="flex flex-wrap items-center justify-between gap-2">
+                        <span class="text-[11px] text-slate-500">Menembak webhook API otomatis tanpa berpindah halaman:</span>
+                        <button type="button" onclick="runAutoCycleNext()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer">
+                            <i class="fa-solid fa-bolt"></i> Jalankan Auto 6-Tahap (1 Truk)
+                        </button>
+                    </div>
+                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
+                        <button type="button" onclick="triggerStep(1)" class="p-2 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-sky-600">WEBHOOK 1</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">Arrival Gate</div>
+                        </button>
+                        <button type="button" onclick="triggerStep(2)" class="p-2 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-sky-600">WEBHOOK 2</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">Timbang VGM</div>
+                        </button>
+                        <button type="button" onclick="triggerStep(3)" class="p-2 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-teal-600">WEBHOOK 3</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">Lift-Off Alat</div>
+                        </button>
+                        <button type="button" onclick="triggerStep(4)" class="p-2 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-teal-600">WEBHOOK 4</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">Stacking Yard</div>
+                        </button>
+                        <button type="button" onclick="triggerStep(5)" class="p-2 rounded-xl border border-slate-200 hover:border-purple-400 hover:bg-purple-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-purple-600">WEBHOOK 5</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">SPPB CEISA</div>
+                        </button>
+                        <button type="button" onclick="triggerStep(6)" class="p-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60 text-left transition cursor-pointer">
+                            <div class="text-[9.5px] font-bold text-emerald-600">WEBHOOK 6</div>
+                            <div class="text-[11px] font-extrabold text-slate-800">Lunas H2H</div>
+                        </button>
+                    </div>
+                    <input type="hidden" id="activityTargetContainer" value="">
+                </div>
+            </details>
         </div>
 
         <!-- PANEL RESOLUSI ANOMALI & KEPUTUSAN SOP (MUNCUL SAAT ADA INTERLOCK / MASALAH) -->
@@ -440,6 +745,9 @@ $init_stats = [
                         <option value="50">Tampil: 50</option>
                         <option value="all">Semua</option>
                     </select>
+                    <button type="button" onclick="exportPreadviceCsv()" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer flex items-center gap-1" title="Unduh Laporan Pre-Advice (Excel CSV)">
+                        <i class="fa-solid fa-file-excel"></i><span>Excel</span>
+                    </button>
                     <button type="button" onclick="exportPreadviceJson()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer" title="Export JSON">
                         <i class="fa-solid fa-download"></i>
                     </button>
@@ -1102,12 +1410,12 @@ function renderPreadviceFiltered() {
             `;
         } else if (isSched) {
             actionsHtml += `
-                <button type="button" onclick="triggerStep(1, '${r.pre_gate_code}')" class="px-2 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer">Masuk</button>
-                <button type="button" onclick="runAutoCycleForCode('${r.pre_gate_code}')" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer">Auto</button>
+                <button type="button" onclick="triggerStep(1, '${r.pre_gate_code}')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer" title="Kirim Truk ke Gate-In (Tahap 2)">Terima Gate-In</button>
+                <a href="dashboard.php?page=gate" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1" title="Buka Halaman Gerbang & Timbang">Ke Gate &rarr;</a>
             `;
         } else {
             actionsHtml += `
-                <button type="button" onclick="selectContainerForActivity('${r.container_number}')" class="px-2 py-1 rounded-lg bg-teal-50 hover:bg-teal-100 text-teal-700 border border-teal-200 text-[11px] font-bold cursor-pointer">Pilih</button>
+                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold inline-flex items-center gap-1">Stacking Yard &rarr;</a>
             `;
         }
 
@@ -1400,6 +1708,28 @@ function openBarcodeTicket(encodedJson) {
 }
 
 function exportPreadviceJson() { window.open('api/demo_control.php?action=export_json', '_blank'); }
+function exportPreadviceCsv() {
+    if (!Array.isArray(allPreadviceRows) || !allPreadviceRows.length) {
+        if (window.cidpToast) window.cidpToast('Data Kosong', 'Belum ada baris Pre-Advice untuk diekspor.', 'warning');
+        return;
+    }
+    const headers = ['Kode Pre-Gate', 'Plat Truk', 'Nomor Kontainer', 'Pengemudi', 'Perusahaan', 'Pelayaran', 'Jenis Kargo', 'Blok Tujuan', 'Status', 'Kode Anomali', 'No. Berita Acara'];
+    const lines = [headers.join(',')];
+    allPreadviceRows.forEach(r => {
+        const vals = [
+            r.pre_gate_code || '', r.truck_plate || '', r.container_number || '',
+            r.driver_name || '', r.company || '', r.owner_company || '',
+            r.cargo_type || '', r.target_block || '', r.status || '',
+            r.anomaly_code || 'NORMAL', r.ba_number || '-'
+        ].map(v => '"' + String(v).replace(/"/g, '""') + '"');
+        lines.push(vals.join(','));
+    });
+    const blob = new Blob(['\uFEFF' + lines.join('\r\n')], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'Laporan_Booking_PreAdvice_CIDP_' + new Date().toISOString().slice(0, 10) + '.csv';
+    a.click();
+}
 async function openImportJsonModal() {
     const r = await fetch('api/demo_control.php?action=generate_iso&prefix=CMAU');
     const d = await r.json();
@@ -1421,7 +1751,10 @@ async function submitImportJson() {
         body: document.getElementById('importJsonTextarea').value
     });
     const d = await r.json();
-    if (!d.success) { alert(d.error || 'Format JSON tidak valid'); return; }
+    if (!d.success) {
+        if (window.cidpToast) window.cidpToast('Format JSON Tidak Valid', d.error || 'Periksa format JSON.', 'error');
+        return;
+    }
     document.getElementById('importJsonModal').classList.add('hidden');
     updateLiveConsole(d, 'IMPORT JSON');
     await refreshIntegrationStats();

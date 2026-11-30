@@ -462,6 +462,165 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
 </style>
 
 <div class="space-y-3">
+    <!-- PANEL KONSOLIDASI CLOSING TIME EKSPOR, MANIFEST KERETA/TRUK & KONFIRMASI GATE-IN PELABUHAN (ALUR 3.2.6-8) -->
+    <?php
+    $export_consol_rows = [];
+    $manifests_list = [];
+    try {
+        ensure_integration_schema($pdo);
+        $export_consol_rows = $pdo->query("SELECT container_number, booking_bl_number, shipping_line, vessel_voyage, vessel_closing_time, customs_status, sppb_npe_no, status, lifecycle_state,
+            TIMESTAMPDIFF(HOUR, NOW(), vessel_closing_time) AS hrs_left
+            FROM containers
+            WHERE flow_direction = 'EXPORT_FULL'
+            ORDER BY COALESCE(vessel_closing_time, '2099-12-31') ASC, id DESC")->fetchAll(PDO::FETCH_ASSOC);
+        $manifests_list = $pdo->query("SELECT * FROM transport_manifests ORDER BY id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+    ?>
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-train-subway text-[#0170b9]"></i>
+                    <span>Konsolidasi Ekspor Berdasar Closing Time Kapal, Manifest &amp; Konfirmasi Pelabuhan</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Kontainer ekspor berstatus NPE diprioritaskan muat ke Kereta/Truk sesuai <strong>Closing Time</strong> agar tidak <em>Rolled</em>; konfirmasi Gate-In di Pelabuhan Laut menutup siklus &amp; memicu billing.</p>
+            </div>
+            <div class="flex flex-wrap gap-1.5 shrink-0">
+                <button type="button" onclick="dispatchPortManifest('RAIL', this)" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5">
+                    <i class="fa-solid fa-train"></i>
+                    <span>Berangkatkan Manifest Kereta (KA 2519)</span>
+                </button>
+                <button type="button" onclick="dispatchPortManifest('TRUCK', this)" class="px-3 py-1.5 rounded-xl bg-slate-800 hover:bg-slate-900 text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5">
+                    <i class="fa-solid fa-truck-fast"></i>
+                    <span>Manifest Truk ke Pelabuhan</span>
+                </button>
+            </div>
+        </div>
+
+        <div class="grid grid-cols-1 xl:grid-cols-2 gap-3 text-xs">
+            <!-- Antrean Konsolidasi Ekspor & Alert Risiko Rolled -->
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
+                    <span>Prioritas Muatan Ekspor &amp; Alert Risiko Rolled</span>
+                    <span class="font-mono text-[10px] text-slate-500"><?= count($export_consol_rows) ?> Kontainer</span>
+                </div>
+                <div class="overflow-x-auto max-h-56">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-white border-b border-slate-100 text-[10px] uppercase text-slate-500">
+                            <tr>
+                                <th class="py-1.5 px-2.5">Kontainer &amp; Booking</th>
+                                <th class="py-1.5 px-2.5">Closing Time Kapal</th>
+                                <th class="py-1.5 px-2.5">NPE</th>
+                                <th class="py-1.5 px-2.5">State</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php if (empty($export_consol_rows)): ?>
+                                <tr><td colspan="4" class="py-4 text-center text-slate-400">Belum ada kontainer ekspor isi.</td></tr>
+                            <?php else: foreach ($export_consol_rows as $ex):
+                                $hl = $ex['hrs_left'] !== null ? (int)$ex['hrs_left'] : null;
+                                $isAtRisk = ($hl !== null && $hl <= 24 && in_array($ex['status'], ['expected','in_transit','in_yard'], true));
+                            ?>
+                            <tr class="<?= $isAtRisk ? 'bg-rose-50/50' : 'hover:bg-slate-50' ?>">
+                                <td class="py-1.5 px-2.5 font-mono">
+                                    <div class="font-black text-slate-900"><?= htmlspecialchars($ex['container_number']) ?></div>
+                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars(($ex['booking_bl_number'] ?: '-') . ' • ' . ($ex['vessel_voyage'] ?: '')) ?></div>
+                                </td>
+                                <td class="py-1.5 px-2.5 font-mono text-[10.5px]">
+                                    <?php if ($hl !== null): ?>
+                                        <span class="px-1.5 py-0.5 rounded font-bold <?= $isAtRisk ? 'bg-rose-100 text-rose-800' : 'bg-emerald-50 text-emerald-800' ?>">
+                                            <?= $hl ?> jam <?= $isAtRisk ? '(RISIKO ROLLED!)' : '' ?>
+                                        </span>
+                                    <?php else: ?>
+                                        <span class="text-slate-400">-</span>
+                                    <?php endif; ?>
+                                </td>
+                                <td class="py-1.5 px-2.5">
+                                    <span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold <?= $ex['customs_status'] === 'SPPB_CLEARED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
+                                        <?= $ex['customs_status'] === 'SPPB_CLEARED' ? ($ex['sppb_npe_no'] ?: 'NPE OK') : 'TUNGGU NPE' ?>
+                                    </span>
+                                </td>
+                                <td class="py-1.5 px-2.5 font-mono text-[10px] font-bold text-[#004b87]"><?= htmlspecialchars($ex['lifecycle_state']) ?></td>
+                            </tr>
+                            <?php endforeach; endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+
+            <!-- Daftar Manifest Kereta / Truk & Konfirmasi Gate-In Pelabuhan -->
+            <div class="border border-slate-200 rounded-xl overflow-hidden">
+                <div class="bg-slate-50 px-3 py-2 border-b border-slate-200 font-extrabold text-slate-800 flex items-center justify-between">
+                    <span>Daftar Manifest Intermodal &amp; Konfirmasi Gate-In Pelabuhan</span>
+                    <span class="font-mono text-[10px] text-slate-500"><?= count($manifests_list) ?> Manifest</span>
+                </div>
+                <div class="overflow-x-auto max-h-56">
+                    <table class="w-full text-left border-collapse">
+                        <thead class="bg-white border-b border-slate-100 text-[10px] uppercase text-slate-500">
+                            <tr>
+                                <th class="py-1.5 px-2.5">No. Manifest</th>
+                                <th class="py-1.5 px-2.5">Moda &amp; Kontainer</th>
+                                <th class="py-1.5 px-2.5">Status</th>
+                                <th class="py-1.5 px-2.5 text-right">Konfirmasi Pelabuhan</th>
+                            </tr>
+                        </thead>
+                        <tbody class="divide-y divide-slate-100">
+                            <?php if (empty($manifests_list)): ?>
+                                <tr><td colspan="4" class="py-4 text-center text-slate-400">Belum ada manifest diterbitkan.</td></tr>
+                            <?php else: foreach ($manifests_list as $mn): ?>
+                            <tr class="hover:bg-slate-50">
+                                <td class="py-1.5 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($mn['manifest_number']) ?></td>
+                                <td class="py-1.5 px-2.5">
+                                    <div class="font-bold text-slate-800"><?= htmlspecialchars($mn['transport_mode'] . ' • ' . $mn['carrier_unit']) ?></div>
+                                    <div class="font-mono text-[10px] text-slate-500"><?= htmlspecialchars($mn['containers_csv'] ?: '-') ?></div>
+                                </td>
+                                <td class="py-1.5 px-2.5">
+                                    <span class="px-2 py-0.5 rounded-full text-[9.5px] font-bold <?= $mn['status'] === 'ARRIVED_AT_PORT' ? 'bg-emerald-100 text-emerald-800' : 'bg-blue-100 text-blue-800' ?>">
+                                        <?= htmlspecialchars($mn['status']) ?>
+                                    </span>
+                                </td>
+                                <td class="py-1.5 px-2.5 text-right">
+                                    <?php if ($mn['status'] !== 'ARRIVED_AT_PORT'): ?>
+                                        <button type="button" onclick="confirmSeaportArrival(<?= (int)$mn['id'] ?>, this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
+                                            Konfirmasi Gate-In Pelabuhan
+                                        </button>
+                                    <?php else: ?>
+                                        <span class="text-[10.5px] font-bold text-emerald-700">Siklus Selesai</span>
+                                    <?php endif; ?>
+                                </td>
+                            </tr>
+                            <?php endforeach; endif; ?>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+    <script>
+    window.dispatchPortManifest = function(mode, btn) {
+        return window.cidpTriggerAction({
+            title: 'Picu Keberangkatan Manifest ' + (mode === 'RAIL' ? 'Kereta Api' : 'Truk') + ' ke Pelabuhan',
+            target: mode === 'RAIL' ? 'KA 2519 -> Tanjung Priok' : 'Haulage -> Tanjung Priok',
+            message: 'Berangkatkan kontainer ekspor yang sudah NPE berdasarkan prioritas Closing Time kapal menuju Pelabuhan Laut tanpa me-refresh halaman?',
+            confirmText: 'Ya, Berangkatkan',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'dispatch_manifest_to_port', transport_mode: mode }
+        });
+    };
+    window.confirmSeaportArrival = function(mnfId, btn) {
+        return window.cidpTriggerAction({
+            title: 'Picu Sinyal Gate-In Pelabuhan Laut & Siklus Berikutnya',
+            target: 'Manifest #' + mnfId,
+            message: 'Konfirmasi kontainer telah Gate-In di Pelabuhan Laut? (Siklus ekspor ditutup, faktur angkutan terbit otomatis, dan kontainer berputar kembali ke antrean Pre-Advice Impor berikutnya).',
+            confirmText: 'Ya, Konfirmasi Gate-In Pelabuhan',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'confirm_port_gate_in', manifest_id: mnfId }
+        });
+    };
+    </script>
+
     <!-- Header Modul: Executive Compact -->
     <?php if (!empty($rail_alert)): ?>
     <div class="p-3.5 rounded-xl border flex items-start space-x-3 bg-emerald-50 border-emerald-200 text-emerald-900 shadow-2xs">

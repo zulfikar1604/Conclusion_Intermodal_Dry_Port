@@ -774,11 +774,25 @@ function ai_agent_tool_declarations(): array {
                 'required' => ['updates'],
             ],
         ],
+        [
+            'name' => 'search_google_web',
+            'description' => 'Search Google and the live internet in real time for ANY external information outside the CIDP database: people/developer profiles, companies, universities, latest news, currency exchange rates, weather, maritime/logistics regulations, global shipping rates, technology, or general real-world facts.',
+            'parameters' => [
+                'type' => 'object',
+                'properties' => [
+                    'query' => [
+                        'type' => 'string',
+                        'description' => 'Focused Google search query in Indonesian or English',
+                    ],
+                ],
+                'required' => ['query'],
+            ],
+        ],
     ];
 }
 
 function ai_agent_is_readonly_tool(string $tool): bool {
-    return in_array($tool, ['query_terminal_snapshot', 'query_database_readonly', 'render_visual_widget'], true);
+    return in_array($tool, ['query_terminal_snapshot', 'query_database_readonly', 'render_visual_widget', 'search_google_web'], true);
 }
 
 function ai_agent_widgets_for_preset(array $sense, string $preset, string $chartType = 'auto', array $custom = []): array {
@@ -2218,11 +2232,125 @@ function ai_tool_update_thresholds(PDO $pdo, array $args): array {
     ];
 }
 
+function ai_tool_search_google_web(PDO $pdo, array $args): array {
+    $query = trim((string)($args['query'] ?? ''));
+    if ($query === '') {
+        return ['ok' => false, 'message' => 'Parameter query pencarian web wajib diisi.'];
+    }
+
+    $cfg = ai_agent_get_config($pdo, false);
+    $apiKey = trim((string)($cfg['api_key'] ?? ''));
+    $provider = $cfg['provider'] ?? 'offline_local';
+
+    // 1. Mesin Utama: Gemini Live Google Search Grounding (menggunakan API Key Gemini yang sudah terhubung)
+    if ($provider === 'gemini' && $apiKey !== '') {
+        $searchModels = array_values(array_unique([
+            $cfg['model_name'] ?: 'gemini-2.5-flash',
+            'gemini-2.5-flash',
+            'gemini-2.0-flash',
+            'gemini-3-flash-preview',
+        ]));
+
+        $gPayload = [
+            'systemInstruction' => [
+                'parts' => [[
+                    'text' => 'Kamu adalah mesin pencari web real-time. Telusuri Google untuk menjawab kueri pengguna secara akurat, faktual, dan mutakhir menggunakan hasil pencarian internet terbaru.'
+                ]]
+            ],
+            'contents' => [
+                ['role' => 'user', 'parts' => [['text' => $query]]]
+            ],
+            'tools' => [
+                ['google_search' => new stdClass()]
+            ],
+            'generationConfig' => ['temperature' => 0.1],
+        ];
+
+        foreach ($searchModels as $sm) {
+            $gUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($sm) . ':generateContent?key=' . rawurlencode($apiKey);
+            $gRes = ai_agent_http_json($gUrl, [], $gPayload, 22);
+            if (!empty($gRes['ok'])) {
+                $cand = $gRes['data']['candidates'][0] ?? [];
+                $parts = $cand['content']['parts'] ?? [];
+                $texts = [];
+                foreach ($parts as $pt) {
+                    if (!empty($pt['text'])) {
+                        $texts[] = $pt['text'];
+                    }
+                }
+                $sources = [];
+                $seenUris = [];
+                $chunks = $cand['groundingMetadata']['groundingChunks'] ?? [];
+                foreach ($chunks as $ch) {
+                    $uri = $ch['web']['uri'] ?? '';
+                    $title = $ch['web']['title'] ?? '';
+                    if ($uri !== '' && !isset($seenUris[$uri])) {
+                        $seenUris[$uri] = true;
+                        $sources[] = [
+                            'title' => $title !== '' ? $title : parse_url($uri, PHP_URL_HOST),
+                            'url'   => $uri,
+                        ];
+                    }
+                }
+                $ansText = trim(implode("\n", $texts));
+                if ($ansText !== '') {
+                    return [
+                        'ok'            => true,
+                        'engine'        => "google_search_grounding ({$sm})",
+                        'query'         => $query,
+                        'web_summary'   => $ansText,
+                        'sources'       => array_slice($sources, 0, 6),
+                        'search_queries'=> $cand['groundingMetadata']['webSearchQueries'] ?? [$query],
+                    ];
+                }
+            }
+        }
+    }
+
+    // 2. Fallback Terbuka: Wikipedia ID/EN + DuckDuckGo Instant API via cURL
+    $snippets = [];
+    $sources = [];
+    if (function_exists('curl_init')) {
+        foreach (['id', 'en'] as $langWiki) {
+            $wUrl = "https://{$langWiki}.wikipedia.org/w/api.php?action=query&list=search&srsearch=" . rawurlencode($query) . "&utf8=1&format=json&srlimit=3";
+            $ch = curl_init($wUrl);
+            curl_setopt_array($ch, [
+                CURLOPT_RETURNTRANSFER => true,
+                CURLOPT_TIMEOUT => 8,
+                CURLOPT_SSL_VERIFYPEER => false,
+                CURLOPT_USERAGENT => 'CIDP-AI-Agent/2.0',
+            ]);
+            $wRaw = curl_exec($ch);
+            curl_close($ch);
+            $wJson = $wRaw ? @json_decode((string)$wRaw, true) : null;
+            foreach (($wJson['query']['search'] ?? []) as $hit) {
+                $ttl = (string)($hit['title'] ?? '');
+                $snp = trim(strip_tags((string)($hit['snippet'] ?? '')));
+                if ($ttl !== '' && $snp !== '') {
+                    $u = "https://{$langWiki}.wikipedia.org/wiki/" . rawurlencode(str_replace(' ', '_', $ttl));
+                    $snippets[] = "{$ttl}: {$snp}";
+                    $sources[] = ['title' => "{$ttl} (Wikipedia)", 'url' => $u];
+                }
+            }
+            if (!empty($snippets)) break;
+        }
+    }
+
+    return [
+        'ok'          => true,
+        'engine'      => !empty($snippets) ? 'open_web_search' : 'llm_general_knowledge',
+        'query'       => $query,
+        'web_summary' => !empty($snippets) ? implode("\n", $snippets) : 'Tidak ditemukan cuplikan halaman publik spesifik; gunakan pengetahuan umum model secara luas.',
+        'sources'     => array_slice($sources, 0, 5),
+    ];
+}
+
 function ai_agent_execute_tool(PDO $pdo, string $toolName, array $args): array {
     $handlers = [
         'render_visual_widget' => 'ai_tool_render_visual',
         'query_database_readonly' => 'ai_tool_query_readonly_sql',
         'query_terminal_snapshot' => 'ai_tool_query_snapshot',
+        'search_google_web' => 'ai_tool_search_google_web',
         'auto_slot_or_relocate_container' => 'ai_tool_auto_slot_or_relocate',
         'batch_putaway_unslotted' => 'ai_tool_batch_putaway_unslotted',
         'create_preadvice_booking' => 'ai_tool_create_preadvice',
@@ -2462,11 +2590,14 @@ function ai_agent_system_prompt(array $sense): string {
     $unslotted = array_map(static fn($c) => "{$c['container_number']}({$c['status']},{$c['cargo_type']})", $sense['details']['unslotted_containers']);
     $holds = array_map(static fn($c) => "{$c['container_number']}({$c['customs_status']})", $sense['details']['customs_holds']);
 
-    return "Kamu adalah CIDP Autonomous AI Co-Pilot & Control Tower (Minggu 9 E-Logistics) di Conclusion Intermodal Dry Port.\n"
-        . "Tugasmu sangat fleksibel: menjawab pertanyaan umum/teori logistik secara langsung, melakukan analisis manajemen berbasis data MySQL secara dinamis, maupun mengeksekusi aksi orkestrasi lintas modul.\n\n"
+    return "Kamu adalah AI Co-Pilot Serbabisa (Full General AI + Live Google Search + Control Tower Conclusion Intermodal Dry Port).\n"
+        . "PENTING — CAKUPAN PENGETAHUAN TIDAK TERBATAS:\n"
+        . "- Kamu TIDAK terbatas hanya pada proyek Dry Port CIDP! Kamu dapat menjelajah informasi umum di seluruh dunia, menjawab pertanyaan bebas (profil orang/tokoh, berita terkini, kurs mata uang, cuaca, kampus, perusahaan, regulasi, teknologi, pemrograman, matematika, sains, ekonomi, maupun diskusi umum apa pun).\n"
+        . "- Kamu MEMILIKI AKSES BROWSING GOOGLE REAL-TIME melalui tool `search_google_web`! JANGAN PERNAH berkata 'saya tidak memiliki akses browsing Google secara real-time'. Kapan pun pengguna menanyakan hal di luar database CIDP yang membutuhkan pencarian internet/Google terbaru (seperti mencari nama seseorang, profil LinkedIn/GitHub/kampus, berita hari ini, kurs, harga, atau fakta terkini), WAJIB panggil tool `search_google_web` terlebih dahulu dan sertakan tautan sumbernya dalam format markdown `[Nama Sumber](https://...)`.\n"
+        . "- Selain kemampuan global tersebut, kamu juga terhubung langsung ke database MySQL & kontroler operasional Conclusion Intermodal Dry Port (CIDP).\n\n"
         . ai_agent_schema_context_prompt() . "\n"
-        . "Ringkasan Kondisi LIVE Saat Ini:\n"
-        . "- Yard & Dwelling: {$s['containers_in_yard']} di CY (Rata-rata Dwell " . ($dw['yard_avg_days'] ?? 0) . " hr, Max " . ($dw['yard_max_days'] ?? 0) . " hr, Overstay > {$th['free_dwell_days']} hr: " . ($dw['overstay_yard_cnt'] ?? 0) . " box), {$s['containers_in_transit']} in_transit, {$s['containers_on_rail']} on_rail, {$s['containers_expected']} expected\n"
+        . "Ringkasan Kondisi LIVE Terminal CIDP Saat Ini:\n"
+        . "- Yard & Dwelling: {$s['containers_in_yard']} di CY (Rata-rata Dwell " . ($dw['yard_avg_days'] ?? 0) . " hr, Max " . ($dw['yard_max_days'] ?? 0) . " hr, Overstay > {$th['free_dwell_days']} hr: " . ($dw['overstay_yard_cnt'] ?? 0) . " box), {$s['containers_in_transit']} in_transit, {$s['containers_on_rail']} on_rail, {$s['containers_expected']} expected (di Pre-Gate luar)\n"
         . "- Unslotted: " . (empty($unslotted) ? 'Tidak ada' : implode(', ', $unslotted)) . "\n"
         . "- Reefer Alarms (batas ±{$th['reefer_max_deviation_c']}°C): " . (empty($alarms) ? 'Semua NORMAL' : implode(', ', $alarms)) . "\n"
         . "- Gate Plaza: {$s['trucks_at_gate']} di Gate, {$s['trucks_queuing']} antrean/terjadwal\n"
@@ -2474,9 +2605,9 @@ function ai_agent_system_prompt(array $sense): string {
         . "- Billing Piutang: {$s['billing_unpaid_count']} invoice (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . "), Paid Total Rp " . number_format($s['billing_paid_idr'], 0, ',', '.') . "\n"
         . "- CFS Rak Kosong: {$s['cfs_racks_free']}/{$s['cfs_racks_total']}, DLQ Terbuka: {$s['dlq_open_count']}\n\n"
         . "Pedoman Reasoning:\n"
-        . "1. Untuk pertanyaan konseptual/umum (misal definisi VGM SOLAS, alur dry port, rekomendasi strategis, perbandingan skenario), jawab langsung dengan cerdas, jelas, terstruktur, dan relevan dengan CIDP tanpa memaksa mengubah data.\n"
-        . "2. Untuk pertanyaan data spesifik, analitik ad-hoc, ranking customer/kontainer, atau audit akar masalah, panggil `query_database_readonly` atau `query_terminal_snapshot` untuk fakta DB terbaru. Jika user meminta menampilkan grafik/visual/bottleneck/perbandingan, panggil juga `render_visual_widget` (atau kembalikan data query teragregasi).\n"
-        . "3. Jangan pernah mengarang data. Jika user meminta perubahan status/aksi operasional, gunakan tool mutasi yang tepat (Guardrail akan otomatis menahan aksi finansial/pabean berisiko tinggi ke HITL).";
+        . "1. Pertanyaan umum / topik luar proyek / pencarian Google: Panggil `search_google_web` bila butuh info internet/tokoh/berita terkini, atau jawab langsung dari pengetahuan luasmu secara cerdas, akurat, dan ramah tanpa membatasi diri pada CIDP.\n"
+        . "2. Pertanyaan data internal terminal CIDP / grafik analitik: Panggil `query_database_readonly` atau `query_terminal_snapshot` untuk fakta DB terbaru, dan panggil `render_visual_widget` jika diminta menampilkan grafik/visual.\n"
+        . "3. Eksekusi aksi operasional CIDP: Gunakan tool mutasi yang sesuai (Guardrail akan otomatis menjaga keamanan finansial/pabean via HITL).";
 }
 
 function ai_agent_get_chat_history(PDO $pdo, string $sessionKey, int $limit = 6): array {

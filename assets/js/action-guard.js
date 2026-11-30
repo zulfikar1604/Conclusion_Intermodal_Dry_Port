@@ -368,7 +368,7 @@
     }
 
     function syncPageJsonGlobalsFromDoc(parsedDoc) {
-        const tracked = ['activeReefersData', 'customsData', 'wagonsInbound', 'wagonsOutbound', 'cfsPalletsData'];
+        const tracked = ['activeReefersData', 'customsData', 'wagonsInbound', 'wagonsOutbound', 'cfsPalletsData', 'EXPECTED_GATE_MAP'];
         const scripts = parsedDoc.querySelectorAll('#appFrame > main script');
         scripts.forEach(function (sc) {
             if (sc.src) return;
@@ -414,14 +414,17 @@
     function captureActiveTabs(mainWrap) {
         const active = {};
         const groups = [
-            { fn: 'switchGateTab', sel: '.gate-tab-content:not(.hidden)' },
+            { fn: 'switchGateTab', sel: '.gate-tab-content:not(.hidden), .tab-content:not(.hidden)' },
             { fn: 'switchCustomsTab', sel: '.customs-tab-content:not(.hidden)' },
             { fn: 'switchReeferTab', sel: '.reefer-tab-content:not(.hidden)' },
-            { fn: 'switchSettingsTab', sel: '.settings-tab-content:not(.hidden)' }
+            { fn: 'switchSettingsTab', sel: '.settings-tab-content:not(.hidden)' },
+            { fn: 'switchEmptyTab', sel: '.emp-pane:not(.hidden)', stripPrefix: 'empPane_' }
         ];
         groups.forEach(function (g) {
             const el = mainWrap.querySelector(g.sel);
-            if (el && el.id) active[g.fn] = el.id;
+            if (el && el.id) {
+                active[g.fn] = g.stripPrefix ? el.id.replace(g.stripPrefix, '') : el.id;
+            }
         });
         return active;
     }
@@ -488,7 +491,7 @@
         }
         Object.keys(activeTabs).forEach(function (fnName) {
             const targetTabId = explicitTab || activeTabs[fnName];
-            if (typeof window[fnName] === 'function' && targetTabId && document.getElementById(targetTabId)) {
+            if (typeof window[fnName] === 'function' && targetTabId) {
                 try { window[fnName](targetTabId); } catch (e) {}
             }
         });
@@ -540,13 +543,60 @@
         const res = await fetch(window.location.href, {
             method: 'GET',
             credentials: 'same-origin',
-            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh' }
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
         });
         if (!res.ok) throw new Error('HTTP ' + res.status);
         const htmlText = await res.text();
         const ok = window.cidpApplyHtmlSnapshot(htmlText, { toast: toastOpts });
         if (!ok) {
             window.location.reload();
+        }
+    };
+
+    /**
+     * Universal Hardware / EDI Signal Trigger:
+     * 1) Selalu memunculkan verifikasi "Ya / Tidak" (window.cidpConfirm)
+     * 2) Menjalankan request API secara asinkron
+     * 3) Memperbarui isi tabel/halaman di tempat (Zero Page Reload & kunci posisi scroll!)
+     */
+    window.cidpTriggerAction = async function (opts) {
+        const cfg = opts || {};
+        const ok = await window.cidpConfirm({
+            title: cfg.title || 'Verifikasi Pemicu Sinyal / Aksi',
+            target: cfg.target || '',
+            message: cfg.message || 'Apakah Anda yakin ingin menjalankan pemicu aksi ini?',
+            tone: cfg.tone || 'primary',
+            confirmText: cfg.confirmText || 'Ya, Proses',
+            cancelText: cfg.cancelText || 'Tidak'
+        });
+        if (!ok) return { cancelled: true };
+
+        const btn = cfg.btn || null;
+        if (btn) setButtonBusy(btn, true);
+        try {
+            const endpoint = cfg.endpoint || 'api/dryport_action.php';
+            const res = await fetch(endpoint, {
+                method: 'POST',
+                credentials: 'same-origin',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify(cfg.payload || {})
+            });
+            const data = await res.json();
+            if (!res.ok || !data.success) {
+                window.cidpToast(cfg.errorTitle || 'Ditolak Aturan Bisnis', data.message || 'Validasi gagal.', 'error');
+                return { success: false, data: data };
+            }
+            await window.cidpSoftRefreshContent({
+                title: cfg.successTitle || 'Sinyal Berhasil Diproses',
+                message: data.message || 'Status diperbarui tanpa refresh halaman.',
+                type: 'success'
+            });
+            return { success: true, data: data };
+        } catch (err) {
+            window.cidpToast('Gangguan Koneksi', err.message || 'Gagal menghubungi server.', 'error');
+            return { success: false, error: err };
+        } finally {
+            if (btn) setButtonBusy(btn, false);
         }
     };
 

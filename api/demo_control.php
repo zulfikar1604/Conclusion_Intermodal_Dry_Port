@@ -238,40 +238,8 @@ try {
             out(['success' => true, 'added' => $added, 'skipped' => $skipped, 'message' => "{$added} data pre-advice berhasil diimpor dari JSON."]);
 
         case 'reset':
-            // 1) Kosongkan semua data TRANSAKSI & master yang akan dibangun ulang
-            // Gunakan DELETE FROM (bukan TRUNCATE) agar aman dari crash tablespace .ibd InnoDB di Windows XAMPP saat reset beruntun
-            $pdo->exec("SET FOREIGN_KEY_CHECKS = 0");
-            foreach (['yard_events', 'billing_invoices', 'cfs_pallets', 'cfs_jobs', 'reefer_telemetry', 'trains', 'integration_dlq', 'processed_events', 'preadvice', 'trucks', 'containers'] as $t) {
-                $pdo->exec("DELETE FROM `$t`");
-            }
-            $pdo->exec("SET FOREIGN_KEY_CHECKS = 1");
-
-            // 2) Seluruh 15 armada & MHE (aset terminal) kembali idle di posisi zona operasionalnya
-            $pdo->exec("UPDATE equipment SET status='idle', current_container=NULL, last_updated=NOW()");
-            $stResetEq = $pdo->prepare("UPDATE equipment SET gps_x=?, gps_y=?, last_block=?, status='idle', current_container=NULL WHERE equipment_id=?");
-            foreach (cidp_master_equipment_fleet() as $fm) {
-                $stResetEq->execute([$fm['gps_x'], $fm['gps_y'], $fm['last_block'], $fm['equipment_id']]);
-            }
-
-            // 3) Pre-advice + truk & kontainer berstatus DI LUAR
-            $pdo->beginTransaction();
-            $seed = build_preadvice_seed();
-            foreach ($seed as $r) { insert_preadvice($pdo, $r); register_outside($pdo, $r); }
-
-            // 4) Seed Rangkaian Kereta Api Logistik Inbound (KA 2518) & Outbound (KA 2519)
-            $stmtTrSeed = $pdo->prepare("INSERT INTO trains (train_code, origin, destination, total_wagons, loaded_wagons, status, arrival_time, departure_time) VALUES (?, ?, ?, ?, ?, ?, ?, ?)");
-            $nowStr = date('Y-m-d H:i:s');
-            $depStr = date('Y-m-d H:i:s', strtotime('+2 hours'));
-            $stmtTrSeed->execute(['KA 2518', 'Pelabuhan Tanjung Priok (Pasoso)', 'CIDP Cikarang Hub', 30, 12, 'arrived', $nowStr, null]);
-            $stmtTrSeed->execute(['KA 2519', 'CIDP Cikarang Hub', 'Pelabuhan Tanjung Priok (Pasoso)', 30, 0, 'loading', null, $depStr]);
-
-            $pdo->commit();
-
-            cfs_sync_master_lokasi($pdo);
-            cidp_set_bcp_state(false, 'Reset database ke mode Primary Online normal.');
-            @unlink(cidp_rate_cache_file());
-            get_live_twin_state($pdo, true);
-            out(['success' => true, 'message' => 'Database di-reset. 30 truk + kontainer terdaftar (pre-advice) dan berstatus di luar dry port.', 'preadvice_seeded' => count($seed)]);
+            $resReset = cidp_reset_all_to_pregate($pdo);
+            out($resReset);
 
         case 'dlq':
             $rows = $pdo->query("SELECT id, event_id, event_type, source_device, reason, retry_count, status, anomaly_code, pre_gate_code, container_number, truck_plate, resolution_action, resolution_notes, ba_number, created_at, resolved_at FROM integration_dlq ORDER BY (status IN ('QUARANTINED','BUFFERED')) DESC, id DESC LIMIT 100")->fetchAll(PDO::FETCH_ASSOC);

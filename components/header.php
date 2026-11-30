@@ -391,17 +391,17 @@
 <div id="logoutConfirmModal" class="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm hidden flex items-center justify-center p-3.5">
     <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[360px] overflow-hidden text-slate-800 relative animate-fadeIn">
         <!-- Top Header Band -->
-        <div class="bg-slate-50 border-b border-slate-200 px-4.5 py-3 text-slate-900 flex items-center justify-between">
+        <div class="bg-slate-50 border-b border-slate-200 px-4 py-3 text-slate-900 flex items-center justify-between">
             <div class="flex items-center space-x-2">
-                <div class="w-6 h-6 rounded-md bg-white/10 backdrop-blur-xs flex items-center justify-center border border-white/20 p-0.5">
-                    <img src="assets/img/logo.png" alt="Conclusion Logo" class="w-full h-full object-contain">
+                <div class="w-6 h-6 rounded-md bg-white flex items-center justify-center border border-slate-200 p-0.5 shrink-0">
+                    <img src="assets/img/logo.png" alt="Conclusion Logo" width="20" height="20" class="w-5 h-5 object-contain">
                 </div>
                 <div>
-                    <h3 class="font-extrabold text-xs leading-tight">Konfirmasi Keluar Sesi</h3>
-                    <p class="text-[9px] text-blue-100 font-medium">Conclusion Intermodal DPMS</p>
+                    <h3 class="font-extrabold text-xs leading-tight text-slate-900">Konfirmasi Keluar Sesi</h3>
+                    <p class="text-[9px] text-slate-500 font-medium">Conclusion Intermodal DPMS</p>
                 </div>
             </div>
-            <button type="button" onclick="closeLogoutConfirmModal()" class="w-6 h-6 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition-colors">
+            <button type="button" onclick="closeLogoutConfirmModal()" class="w-6 h-6 rounded-full bg-slate-100 hover:bg-slate-200 text-slate-500 hover:text-slate-800 flex items-center justify-center transition-colors">
                 <i class="fa-solid fa-xmark text-[11px]"></i>
             </button>
         </div>

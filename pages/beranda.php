@@ -52,6 +52,32 @@ $cfs_weight_kg    = $kpi['cfs_weight_kg'] ?? 4250.0;
 $cfs_volume_cbm   = $kpi['cfs_volume_cbm'] ?? 10.8;
 $paid_rev        = $fin['paid_revenue'];
 $date_display    = !empty($tanggal_sekarang) ? $tanggal_sekarang : $beranda_data['date_display'];
+
+// Ringkasan Alur 5-Tahap & Mitigasi Live (ala conclusion-inventory)
+$flow_summary = [
+    'preadvice_total' => 0,
+    'dlq_issue'       => 0,
+    'gate_queue'      => 0,
+    'gate_anom'       => 0,
+    'storage_total'   => $containers_yard + $cfs_pallets_rack,
+    'reefer_alert'    => 0,
+    'customs_hold'    => 0,
+    'billing_unpaid'  => 0,
+    'gate_out_done'   => 0,
+];
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $flow_summary['preadvice_total'] = (int)$pdo->query("SELECT COUNT(*) FROM preadvice")->fetchColumn();
+        $flow_summary['dlq_issue']       = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
+        $flow_summary['gate_queue']      = (int)$pdo->query("SELECT COUNT(*) FROM trucks WHERE status IN ('scheduled','queuing','at_gate')")->fetchColumn();
+        $flow_summary['gate_anom']       = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''")->fetchColumn();
+        $flow_summary['reefer_alert']    = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry WHERE alarm_status != 'NORMAL' OR temp_celsius > -15")->fetchColumn();
+        $flow_summary['customs_hold']    = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit','on_rail') AND customs_status <> 'SPPB_CLEARED'")->fetchColumn();
+        $flow_summary['billing_unpaid']  = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status <> 'PAID'")->fetchColumn();
+        $flow_summary['gate_out_done']   = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'gate_out'")->fetchColumn();
+    } catch (Throwable $e) {}
+}
+$clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unpaid'];
 ?>
 
 <div class="relative animate-fadeIn pb-12">
@@ -157,6 +183,208 @@ $date_display    = !empty($tanggal_sekarang) ? $tanggal_sekarang : $beranda_data
         </div>
 
         <!-- ======================================================================= -->
+        <!-- PUSAT ALERT ATURAN BISNIS OTOMATIS + 5 ALUR OPERASIONAL + KPI UMUM/EMPTY -->
+        <!-- ======================================================================= -->
+        <?php
+        $dp_analytics = function_exists('cidp_compute_dryport_kpis_and_alerts')
+            ? cidp_compute_dryport_kpis_and_alerts($pdo)
+            : ['kpis' => [], 'alerts' => [], 'stock_by_line' => []];
+        $dp_kpis   = $dp_analytics['kpis'] ?? [];
+        $dp_alerts = $dp_analytics['alerts'] ?? [];
+        ?>
+        <div class="bg-white rounded-2xl p-4 shadow-2xs border border-slate-200 space-y-3.5">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+                <div>
+                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-compass text-[#0170b9]"></i>
+                        <span>5 Alur Operasional Dry Port Intermodal &amp; Modul Empty Container</span>
+                    </h2>
+                    <p class="text-[11px] text-slate-500">Berbasis objek kontainer, event bertimestamp, dan aturan bisnis tertanam (Klik alur untuk langsung menjalankan prosesnya).</p>
+                </div>
+                <div class="flex items-center gap-1.5 shrink-0">
+                    <a href="dashboard.php?page=empty_depot" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5">
+                        <i class="fa-solid fa-box-open"></i>
+                        <span>Buka Modul Kontainer Kosong &amp; Street Turn &rarr;</span>
+                    </a>
+                </div>
+            </div>
+
+            <!-- 5 Alur Operasional Cards -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
+                <a href="dashboard.php?page=gate" class="p-3 rounded-xl border border-blue-200 bg-blue-50/40 hover:border-blue-400 transition space-y-1">
+                    <div class="font-extrabold text-[#004b87] text-[11px]">3.1 Inbound Impor (Isi)</div>
+                    <p class="text-[10.5px] text-slate-600 leading-snug">Pre-Advice &rarr; Kereta/Truk &rarr; Yard &rarr; PIB/SPPB + D/O &rarr; Appointment &rarr; Gate-Out</p>
+                </a>
+                <a href="dashboard.php?page=intermodal" class="p-3 rounded-xl border border-orange-200 bg-orange-50/40 hover:border-orange-400 transition space-y-1">
+                    <div class="font-extrabold text-orange-800 text-[11px]">3.2 Outbound Ekspor (Isi)</div>
+                    <p class="text-[10.5px] text-slate-600 leading-snug">Booking &rarr; Gate-In (VGM+Seal) &rarr; PEB/NPE &rarr; Closing Time &rarr; Manifest &rarr; Pelabuhan</p>
+                </a>
+                <a href="dashboard.php?page=empty_depot&tab=inspection" class="p-3 rounded-xl border border-amber-200 bg-amber-50/40 hover:border-amber-400 transition space-y-1">
+                    <div class="font-extrabold text-amber-900 text-[11px]">3.3 Empty Return</div>
+                    <p class="text-[10.5px] text-slate-600 leading-snug">Validasi Lokasi Return &rarr; EIR &amp; Foto &rarr; Clean/Repair &rarr; Stop Detention &rarr; Blok EMPTY</p>
+                </a>
+                <a href="dashboard.php?page=empty_depot&tab=release" class="p-3 rounded-xl border border-sky-200 bg-sky-50/40 hover:border-sky-400 transition space-y-1">
+                    <div class="font-extrabold text-sky-900 text-[11px]">3.4 Empty Release</div>
+                    <p class="text-[10.5px] text-slate-600 leading-snug">Release Order &rarr; Alokasi FIFO (Reserved) &rarr; Appointment Pickup &rarr; Empty Gate-Out</p>
+                </a>
+                <a href="dashboard.php?page=empty_depot&tab=street_turn" class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 hover:border-emerald-400 transition space-y-1">
+                    <div class="font-extrabold text-emerald-900 text-[11px]">3.5 Street Turn &amp; Reposisi</div>
+                    <p class="text-[10.5px] text-slate-600 leading-snug">Matching Eks-Impor ke Ekspor (Approval Pelayaran) &amp; Reposisi Stok Min/Max</p>
+                </a>
+            </div>
+
+            <!-- Alert Otomatis Aturan Bisnis (Section 6: Free Time, Closing Time, Stok Empty Min/Max) -->
+            <?php if (!empty($dp_alerts)): ?>
+            <div class="grid grid-cols-1 lg:grid-cols-3 gap-2 text-xs">
+                <?php foreach (array_slice($dp_alerts, 0, 3) as $al):
+                    $aCls = $al['severity'] === 'critical' ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-amber-50 border-amber-300 text-amber-950';
+                ?>
+                <div class="p-2.5 rounded-xl border <?= $aCls ?> flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="font-extrabold text-[11px] truncate"><i class="fa-solid fa-bell mr-1"></i><?= htmlspecialchars($al['title']) ?></div>
+                        <div class="text-[10px] opacity-85 truncate"><?= htmlspecialchars($al['detail']) ?></div>
+                    </div>
+                    <a href="<?= htmlspecialchars($al['href']) ?>" class="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white text-slate-900 border border-slate-200 font-extrabold text-[10px] shrink-0">
+                        <?= htmlspecialchars($al['cta']) ?>
+                    </a>
+                </div>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+
+            <!-- KPI Umum & KPI Empty Container (Section 10) -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2 pt-1 text-xs">
+                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[9.5px] font-bold uppercase text-slate-400">Dwell Time Isi / Empty</div>
+                    <div class="font-black text-slate-900 text-sm mt-0.5"><?= number_format((float)($dp_kpis['avg_dwell_days'] ?? 0), 1) ?> hr / <span class="text-emerald-700"><?= number_format((float)($dp_kpis['empty_dwell_days'] ?? 0), 1) ?> hr</span></div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[9.5px] font-bold uppercase text-slate-400">Truck Turnaround</div>
+                    <div class="font-black text-slate-900 text-sm mt-0.5"><?= number_format((float)($dp_kpis['avg_turnaround_min'] ?? 18.5), 1) ?> mnt</div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[9.5px] font-bold uppercase text-slate-400">Modal Share (KA : Truk)</div>
+                    <div class="font-black text-[#004b87] text-sm mt-0.5"><?= number_format((float)($dp_kpis['modal_share_rail_pct'] ?? 0), 0) ?>% : <?= number_format((float)($dp_kpis['modal_share_truck_pct'] ?? 100), 0) ?>%</div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-slate-50 border border-slate-200">
+                    <div class="text-[9.5px] font-bold uppercase text-slate-400">Risiko Rolled / Rate</div>
+                    <div class="font-black text-rose-700 text-sm mt-0.5"><?= (int)($dp_kpis['at_risk_closing_cnt'] ?? 0) ?> Box (<?= number_format((float)($dp_kpis['rolled_rate_pct'] ?? 0), 1) ?>%)</div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-emerald-50/70 border border-emerald-200">
+                    <div class="text-[9.5px] font-bold uppercase text-emerald-700">Street Turn Rate</div>
+                    <div class="font-black text-emerald-800 text-sm mt-0.5"><?= number_format((float)($dp_kpis['street_turn_rate_pct'] ?? 0), 1) ?>%</div>
+                </div>
+                <div class="p-2.5 rounded-xl bg-amber-50/70 border border-amber-200">
+                    <div class="text-[9.5px] font-bold uppercase text-amber-800">Empty Damage &amp; Imbalance</div>
+                    <div class="font-black text-amber-900 text-sm mt-0.5"><?= number_format((float)($dp_kpis['damage_rate_pct'] ?? 0), 0) ?>% &bull; <?= htmlspecialchars((string)($dp_kpis['import_export_ratio'] ?? '1:1')) ?></div>
+                </div>
+            </div>
+        </div>
+
+        <!-- ======================================================================= -->
+        <!-- 1.2 PETA ALUR & MITIGASI 5-TAHAP (RINGKAS, JELAS, ANTI-BINGUNG)         -->
+        <!-- ======================================================================= -->
+        <div class="bg-white rounded-xl p-3 shadow-2xs border border-slate-200">
+            <div class="flex items-center justify-between gap-2 mb-2.5 px-1">
+                <div class="flex items-center gap-2">
+                    <span class="w-5 h-5 rounded-md bg-orange-600 text-white text-[10px] font-black flex items-center justify-center"><i class="fa-solid fa-route"></i></span>
+                    <span class="text-xs font-extrabold text-slate-900">Alur Kerja Dry Port (Klik Tahap untuk Buka Halaman / Atasi Masalah)</span>
+                </div>
+                <span class="text-[10px] font-mono text-slate-400 hidden sm:inline">1. Masuk &rarr; 2. Gerbang &rarr; 3. Simpan &rarr; 4. Pajak &amp; Bayar &rarr; 5. Keluar</span>
+            </div>
+
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
+                <!-- Tahap 1: Booking & API -->
+                <a href="dashboard.php?page=integration" class="group p-2.5 rounded-xl border <?= $flow_summary['dlq_issue'] > 0 ? 'border-rose-300 bg-rose-50/60 hover:border-rose-400' : 'border-slate-200 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/30' ?> transition flex flex-col justify-between gap-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black text-[#0170b9] uppercase">1. Booking &amp; API</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold <?= $flow_summary['dlq_issue'] > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-700' ?>">
+                            <?= $flow_summary['dlq_issue'] > 0 ? ($flow_summary['dlq_issue'] . ' Error DLQ') : 'Aman' ?>
+                        </span>
+                    </div>
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['preadvice_total'] ?></span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Pre-Advice</span>
+                    </div>
+                    <div class="text-[10px] font-bold <?= $flow_summary['dlq_issue'] > 0 ? 'text-rose-700' : 'text-slate-500 group-hover:text-[#0170b9]' ?> flex items-center justify-between border-t border-slate-200/70 pt-1">
+                        <span><?= $flow_summary['dlq_issue'] > 0 ? 'Mitigasi: Flush / Atasi DLQ' : 'Buka Integrasi API' ?></span>
+                        <span>&rarr;</span>
+                    </div>
+                </a>
+
+                <!-- Tahap 2: Gerbang Masuk -->
+                <a href="dashboard.php?page=gate" class="group p-2.5 rounded-xl border <?= $flow_summary['gate_anom'] > 0 ? 'border-amber-300 bg-amber-50/50 hover:border-amber-400' : 'border-slate-200 bg-slate-50/70 hover:border-orange-400 hover:bg-orange-50/30' ?> transition flex flex-col justify-between gap-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black text-orange-700 uppercase">2. Gerbang Masuk</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold <?= $flow_summary['gate_anom'] > 0 ? 'bg-amber-500 text-white' : 'bg-emerald-100 text-emerald-700' ?>">
+                            <?= $flow_summary['gate_anom'] > 0 ? ($flow_summary['gate_anom'] . ' Anomali') : 'Lancar' ?>
+                        </span>
+                    </div>
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['gate_queue'] ?></span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Truk Antre</span>
+                    </div>
+                    <div class="text-[10px] font-bold <?= $flow_summary['gate_anom'] > 0 ? 'text-amber-800' : 'text-slate-500 group-hover:text-orange-700' ?> flex items-center justify-between border-t border-slate-200/70 pt-1">
+                        <span><?= $flow_summary['gate_anom'] > 0 ? 'Mitigasi: OCR &amp; Timbang 80T' : 'Buka Gerbang &amp; Timbang' ?></span>
+                        <span>&rarr;</span>
+                    </div>
+                </a>
+
+                <!-- Tahap 3: Simpan / Bongkar -->
+                <a href="dashboard.php?page=<?= $flow_summary['reefer_alert'] > 0 ? 'reefer' : 'yard' ?>" class="group p-2.5 rounded-xl border <?= $flow_summary['reefer_alert'] > 0 ? 'border-rose-300 bg-rose-50/60 hover:border-rose-400' : 'border-slate-200 bg-slate-50/70 hover:border-blue-400 hover:bg-blue-50/30' ?> transition flex flex-col justify-between gap-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black text-indigo-700 uppercase">3. Simpan &amp; Bongkar</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold <?= $flow_summary['reefer_alert'] > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-700' ?>">
+                            <?= $flow_summary['reefer_alert'] > 0 ? ($flow_summary['reefer_alert'] . ' Alarm Suhu') : 'Stabil' ?>
+                        </span>
+                    </div>
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['storage_total'] ?></span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Box &amp; Palet</span>
+                    </div>
+                    <div class="text-[10px] font-bold <?= $flow_summary['reefer_alert'] > 0 ? 'text-rose-700' : 'text-slate-500 group-hover:text-indigo-700' ?> flex items-center justify-between border-t border-slate-200/70 pt-1">
+                        <span><?= $flow_summary['reefer_alert'] > 0 ? 'Mitigasi: Cek Pendingin' : 'Buka Lapangan Yard' ?></span>
+                        <span>&rarr;</span>
+                    </div>
+                </a>
+
+                <!-- Tahap 4: Pajak & Tagihan -->
+                <a href="dashboard.php?page=<?= $flow_summary['customs_hold'] > 0 ? 'customs' : 'billing' ?>" class="group p-2.5 rounded-xl border <?= $clear_issues_total > 0 ? 'border-amber-300 bg-amber-50/50 hover:border-amber-400' : 'border-slate-200 bg-slate-50/70 hover:border-emerald-400 hover:bg-emerald-50/30' ?> transition flex flex-col justify-between gap-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black text-purple-700 uppercase">4. Pajak &amp; Bayar</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold <?= $clear_issues_total > 0 ? 'bg-amber-600 text-white' : 'bg-emerald-100 text-emerald-700' ?>">
+                            <?= $clear_issues_total > 0 ? ($clear_issues_total . ' Tertahan') : 'Lunas' ?>
+                        </span>
+                    </div>
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['customs_hold'] ?> <span class="text-xs font-semibold text-slate-400">/ <?= $flow_summary['billing_unpaid'] ?></span></span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Hold / Tagih</span>
+                    </div>
+                    <div class="text-[10px] font-bold <?= $clear_issues_total > 0 ? 'text-amber-800' : 'text-slate-500 group-hover:text-purple-700' ?> flex items-center justify-between border-t border-slate-200/70 pt-1">
+                        <span><?= $flow_summary['customs_hold'] > 0 ? 'Mitigasi: Rilis SPPB' : ($flow_summary['billing_unpaid'] > 0 ? 'Mitigasi: Lunasi Billing' : 'Cek Bea Cukai &amp; Odoo') ?></span>
+                        <span>&rarr;</span>
+                    </div>
+                </a>
+
+                <!-- Tahap 5: Keluar Selesai -->
+                <a href="dashboard.php?page=gate" class="group p-2.5 rounded-xl border border-slate-200 bg-emerald-50/40 hover:border-emerald-400 transition flex flex-col justify-between gap-1.5">
+                    <div class="flex items-center justify-between">
+                        <span class="text-[10px] font-black text-emerald-700 uppercase">5. Keluar Selesai</span>
+                        <span class="px-1.5 py-0.5 rounded text-[9px] font-extrabold bg-emerald-100 text-emerald-800">Dual-Check</span>
+                    </div>
+                    <div class="flex items-baseline justify-between">
+                        <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['gate_out_done'] ?></span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Gate-Out</span>
+                    </div>
+                    <div class="text-[10px] font-bold text-emerald-700 flex items-center justify-between border-t border-emerald-200/60 pt-1">
+                        <span>Rilis Pintu Keluar</span>
+                        <span>&rarr;</span>
+                    </div>
+                </a>
+            </div>
+        </div>
+
+        <!-- ======================================================================= -->
         <!-- 1.5 TOC COMMAND CENTER: UNIVERSAL ASSET & CARGO LIVE LOCATOR (COMPACT)  -->
         <!-- ======================================================================= -->
         <div class="bg-white text-slate-800 rounded-xl px-4 py-3 shadow-2xs border border-slate-200 border-l-4 border-l-orange-500 relative overflow-hidden">
@@ -248,23 +476,22 @@ $date_display    = !empty($tanggal_sekarang) ? $tanggal_sekarang : $beranda_data
                         </div>
                     </div>
 
-                    <!-- Right: Journey Flow Status & Action Buttons (3 Cols) -->
-                    <div class="md:col-span-3 flex flex-col justify-between h-full gap-2 text-right">
-                        <div class="flex items-center justify-between md:justify-end gap-2">
-                            <div class="text-[9.5px] font-bold uppercase tracking-wider text-slate-500">Alur 6-Tahap</div>
-                            <div class="flex items-center gap-1">
-                                <span id="flowStep_OUTSIDE" class="w-2 h-2 rounded-full bg-slate-300 transition" title="Pre-Gate Outside"></span>
-                                <span class="w-1.5 h-0.5 bg-slate-200"></span>
-                                <span id="flowStep_Z1" class="w-2 h-2 rounded-full bg-slate-300 transition" title="Gate In / Scale"></span>
-                                <span class="w-1.5 h-0.5 bg-slate-200"></span>
-                                <span id="flowStep_Z2" class="w-2 h-2 rounded-full bg-slate-300 transition" title="Yard Stacking"></span>
-                                <span class="w-1.5 h-0.5 bg-slate-200"></span>
-                                <span id="flowStep_Z3" class="w-2 h-2 rounded-full bg-slate-300 transition" title="CFS Warehouse"></span>
-                                <span class="w-1.5 h-0.5 bg-slate-200"></span>
-                                <span id="flowStep_Z4" class="w-2 h-2 rounded-full bg-slate-300 transition" title="Reefer / Rail"></span>
-                                <span class="w-1.5 h-0.5 bg-slate-200"></span>
-                                <span id="flowStep_GATE_OUT" class="w-2 h-2 rounded-full bg-slate-300 transition" title="Gate Out"></span>
+                    <!-- Right: Clear 5-Step Checkpoint Track + Mitigation + Actions (3 Cols) -->
+                    <div class="md:col-span-3 flex flex-col justify-between h-full gap-2">
+                        <div>
+                            <div class="text-[9.5px] font-extrabold uppercase tracking-wider text-slate-500 mb-1 flex items-center justify-between">
+                                <span>Posisi Alur Saat Ini:</span>
+                                <span id="tocCurrentStepText" class="text-orange-600 font-black">-</span>
                             </div>
+                            <div class="grid grid-cols-5 gap-1 text-center text-[9px] font-bold">
+                                <span id="flowStep_OUTSIDE" class="px-1 py-1 rounded bg-slate-200 text-slate-500 truncate">1.PreGate</span>
+                                <span id="flowStep_Z1" class="px-1 py-1 rounded bg-slate-200 text-slate-500 truncate">2.Gate</span>
+                                <span id="flowStep_Z2" class="px-1 py-1 rounded bg-slate-200 text-slate-500 truncate">3.Yard</span>
+                                <span id="flowStep_Z3" class="px-1 py-1 rounded bg-slate-200 text-slate-500 truncate">3b.CFS</span>
+                                <span id="flowStep_Z4" class="px-1 py-1 rounded bg-slate-200 text-slate-500 truncate">3c.Reefer</span>
+                            </div>
+                            <div id="flowStep_GATE_OUT" class="mt-1 px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 text-[9px] font-bold text-center">5. Keluar (Gate-Out Selesai)</div>
+                            <div id="tocMitigationBox" class="hidden mt-1.5 p-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[10px] text-rose-800 font-bold text-left leading-snug"></div>
                         </div>
                         <div class="flex items-center justify-end gap-1.5 flex-wrap">
                             <button type="button" id="btnTocInspectDetail" onclick="inspectCurrentTocAsset()" class="px-2.5 py-1 rounded-lg bg-orange-600 hover:bg-orange-500 text-white text-[10.5px] font-bold transition flex items-center gap-1 cursor-pointer shadow-2xs">
@@ -2592,16 +2819,44 @@ function renderTocResult(data) {
         }
     }
 
-    ['OUTSIDE', 'Z1', 'Z2', 'Z3', 'Z4', 'GATE_OUT'].forEach(st => {
-        const dot = document.getElementById('flowStep_' + st);
-        if (dot) {
-            dot.className = 'w-2 h-2 rounded-full bg-slate-300 transition';
-        }
-    });
+    const stepLabels = {
+        'OUTSIDE': 'Tahap 1 • Pre-Gate',
+        'Z1': 'Tahap 2 • Gerbang Masuk',
+        'Z2': 'Tahap 3 • Di Lapangan Yard',
+        'Z3': 'Tahap 3 • Di Gudang CFS',
+        'Z4': 'Tahap 3 • Reefer / Rel KA',
+        'GATE_OUT': 'Tahap 5 • Keluar Selesai'
+    };
+    const curStepEl = document.getElementById('tocCurrentStepText');
+    if (curStepEl) curStepEl.innerText = stepLabels[p.zone_code] || p.zone_name || 'Aktif';
 
-    const activeStepDot = document.getElementById('flowStep_' + p.zone_code);
-    if (activeStepDot) {
-        activeStepDot.className = 'w-2 h-2 rounded-full bg-orange-600 ring-2 ring-orange-200 animate-pulse';
+    ['OUTSIDE', 'Z1', 'Z2', 'Z3', 'Z4'].forEach(st => {
+        const pill = document.getElementById('flowStep_' + st);
+        if (pill) pill.className = 'px-1 py-1 rounded bg-slate-200 text-slate-500 truncate';
+    });
+    const outPill = document.getElementById('flowStep_GATE_OUT');
+    if (outPill) outPill.className = 'mt-1 px-1.5 py-0.5 rounded bg-slate-200 text-slate-500 text-[9px] font-bold text-center';
+
+    const activeStepPill = document.getElementById('flowStep_' + p.zone_code);
+    if (activeStepPill) {
+        activeStepPill.className = (p.zone_code === 'GATE_OUT')
+            ? 'mt-1 px-1.5 py-0.5 rounded bg-emerald-600 text-white text-[9px] font-extrabold text-center shadow-2xs'
+            : 'px-1 py-1 rounded bg-orange-600 text-white font-extrabold truncate shadow-2xs';
+    }
+
+    const mitBox = document.getElementById('tocMitigationBox');
+    if (mitBox) {
+        const needsCustoms = a.customs_status !== 'SPPB_CLEARED' && p.zone_code !== 'GATE_OUT';
+        const needsPay = b.payment_status !== 'PAID' && p.zone_code !== 'GATE_OUT';
+        if (needsCustoms || needsPay) {
+            const links = [];
+            if (needsCustoms) links.push('<a href="dashboard.php?page=customs" class="underline text-[#0170b9]">Rilis Bea Cukai &rarr;</a>');
+            if (needsPay) links.push('<a href="dashboard.php?page=billing" class="underline text-emerald-700">Lunasi Tagihan &rarr;</a>');
+            mitBox.innerHTML = 'Mitigasi Keluar: ' + links.join(' &bull; ');
+            mitBox.classList.remove('hidden');
+        } else {
+            mitBox.classList.add('hidden');
+        }
     }
 }
 

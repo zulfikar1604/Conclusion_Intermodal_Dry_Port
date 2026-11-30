@@ -102,7 +102,7 @@ $initTools = array_map(static fn($d) => [
                         Apa yang ingin Anda tanyakan hari ini?
                     </h2>
                     <p class="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto">
-                        Tanya data terminal, analisis visualisasi grafik, atau jalankan perintah operasional CIDP.
+                        Bebas tanya topik umum apa saja, telusuri Google real-time, analisis grafik, atau jalankan perintah terminal CIDP.
                     </p>
                 </div>
 
@@ -400,9 +400,12 @@ $initTools = array_map(static fn($d) => [
         const safe = escHtml(raw);
         return safe
             .replace(/^###\s+(.+)$/gm, '<div class="text-xs sm:text-sm font-extrabold text-slate-900 mt-2.5 mb-1">$1</div>')
+            .replace(/^##\s+(.+)$/gm, '<div class="text-sm font-extrabold text-slate-900 mt-3 mb-1">$1</div>')
             .replace(/\*\*([^*]+)\*\*/g, '<strong class="font-bold text-slate-900">$1</strong>')
+            .replace(/(^|[^*])\*([^*\n]+)\*(?!\*)/g, '$1<em class="italic text-slate-800">$2</em>')
             .replace(/`([^`]+)`/g, '<code class="px-1.5 py-0.5 rounded bg-slate-100 text-indigo-700 font-mono text-[11px]">$1</code>')
-            .replace(/^(?:\*|\u2022)\s+/gm, '<span class="text-orange-600 font-bold">&bull;</span> ');
+            .replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer" class="text-[#0170b9] hover:underline font-semibold inline-flex items-center gap-0.5">$1 <i class="fa-solid fa-arrow-up-right-from-square text-[9px]"></i></a>')
+            .replace(/^(?:\*|\u2022|-)\s+/gm, '<span class="text-orange-600 font-bold">&bull;</span> ');
     }
 
     function notify(type, msg) {

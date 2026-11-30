@@ -9,6 +9,8 @@
  * sensor (ANPR/OCR/RFID) memicu event TRUCK_GATE_ARRIVAL.
  */
 
+require_once __DIR__ . '/dryport_flow_engine.php';
+
 /** Exception untuk payload yang ditolak (kontrak/validasi) -> masuk DLQ, HTTP 422 */
 class IngestRejection extends Exception {
     public array $anomalyMeta = [];
@@ -402,6 +404,11 @@ function ensure_integration_schema(PDO $pdo): void {
         $staleCnt = (int)$pdo->query("SELECT COUNT(*) FROM master_lokasi WHERE status = 'terisi' AND (pallet_sscc IS NULL OR pallet_sscc = '')")->fetchColumn();
         if ($staleCnt > 0) {
             cfs_sync_master_lokasi($pdo);
+        }
+
+        // Pastikan skema 15 entitas Dry Port Intermodal & Empty Container Management aktif penuh
+        if (function_exists('cidp_ensure_dryport_intermodal_schema')) {
+            cidp_ensure_dryport_intermodal_schema($pdo);
         }
     } catch (Throwable $e) {}
 }
@@ -1093,4 +1100,162 @@ function cidp_build_decision_report(PDO $pdo): array {
     }
 
     return $decisions;
+}
+
+/**
+ * Bangun 30 baris master Pre-Advice EDI deterministik (berada DI LUAR terminal / Pre-Gate)
+ */
+function cidp_build_preadvice_seed(): array {
+    $lines = [
+        ['MSCU', 'MSC Indonesia', '42G1', '40FT HIGH CUBE'],
+        ['MAEU', 'Maersk Line', '22G1', '20FT STANDARD'],
+        ['CMAU', 'CMA CGM', '42G1', '40FT HIGH CUBE'],
+        ['ONEU', 'Ocean Network Express', '22G1', '20FT STANDARD'],
+        ['HLCU', 'Hapag-Lloyd', '45G1', '40FT HIGH CUBE'],
+        ['TGHU', 'PT Samudera Logistik Prima', '22G1', '20FT STANDARD'],
+    ];
+    $drivers  = ['Rahmat Hidayat','Slamet Riyadi','Joko Susilo','Anton Wijaya','Bambang Hermawan','Dedi Kurniawan','Wahyu Pratama','Fajar Nugroho','Gunawan Saputra','Hendra Setiawan','Irwan Maulana','Yusuf Hakim','Taufik Hidayat','Bambang Supriyadi','Agus Salim'];
+    $trucking = ['PT Samudera Logistik Prima','PT Cikarang Trans Logistik','PT Bekasi Karya Angkut','PT Mitra Kontainer Nusantara','PT Jababeka Lintas Raya'];
+    $blocks   = ['A','B','C','D','E'];
+    $anomCatalog = cidp_preadvice_anomalies_catalog();
+    $rows = [];
+    for ($i = 1; $i <= 30; $i++) {
+        $ln = $lines[($i - 1) % count($lines)];
+        $cargo = 'dry';
+        $iso = $ln[2];
+        $size = $ln[3];
+        if (in_array($i, [4, 9, 14, 19, 24], true)) {
+            $cargo = 'reefer'; $iso = '45R1'; $size = '40FT HIGH CUBE REEFER';
+        } elseif (in_array($i, [7, 21], true)) {
+            $cargo = 'dg';
+        } elseif (in_array($i, [12, 26, 30], true)) {
+            $cargo = 'empty';
+        }
+        $anom = $anomCatalog[$i] ?? null;
+        $defSeal = 'SL-CIDP-' . str_pad((string)(80000 + $i), 5, '0', STR_PAD_LEFT);
+        $first10 = $ln[0] . str_pad((string)(918000 + $i * 37), 6, '0', STR_PAD_LEFT);
+        $cn = $first10 . iso6346_check_digit($first10);
+        $rows[] = [
+            'pre_gate_code'        => sprintf('PG-%s-%03d', date('ymd'), $i),
+            'truck_plate'          => sprintf('B %d %s', 1000 + ($i * 137) % 8999, ['UIX','KFA','TRB','DPL','CKR'][$i % 5]),
+            'rfid_tag'             => sprintf('E2801170000002048911%04d', $i),
+            'driver_name'          => $drivers[($i - 1) % count($drivers)],
+            'company'              => $trucking[($i - 1) % count($trucking)],
+            'job_type'             => 'drop_off',
+            'mission_type'         => $cargo === 'empty' ? 'empty_return' : 'drop_export',
+            'do_number'            => sprintf('DO-%s-%04d', date('Y'), 7000 + $i),
+            'container_number'     => $cn,
+            'iso_code'             => $iso,
+            'size_type'            => $size,
+            'cargo_type'           => $cargo,
+            'owner_company'        => $ln[1],
+            'target_block'         => $cargo === 'reefer' ? 'REEFER' : ($cargo === 'dg' ? 'DG' : ($cargo === 'empty' ? 'EMPTY' : $blocks[($i - 1) % count($blocks)])),
+            'eta'                  => date('Y-m-d H:i:s', strtotime('+' . (10 + $i * 7) . ' minutes')),
+            'anomaly_code'         => $anom['anomaly_code'] ?? null,
+            'anomaly_title'        => $anom['anomaly_title'] ?? null,
+            'anomaly_stage'        => $anom['anomaly_stage'] ?? null,
+            'anomaly_notes'        => $anom['anomaly_notes'] ?? null,
+            'declared_weight_kg'   => $anom['declared_weight_kg'] ?? 26500.00,
+            'actual_weight_kg'     => $anom['actual_weight_kg'] ?? 26750.00,
+            'seal_number'          => $anom['seal_number'] ?? $defSeal,
+            'actual_seal_ocr'      => $anom['actual_seal_ocr'] ?? $defSeal,
+            'actual_container_ocr' => $anom['actual_container_ocr'] ?? null,
+        ];
+    }
+    return $rows;
+}
+
+/**
+ * Kosongkan 100% isi di dalam terminal Dry Port & kembalikan seluruh kontainer/truk ke tahap awal Pre-Gate (di luar terminal).
+ */
+function cidp_reset_all_to_pregate(PDO $pdo): array {
+    if (function_exists('cidp_ensure_dryport_intermodal_schema')) {
+        cidp_ensure_dryport_intermodal_schema($pdo);
+        return cidp_seed_intermodal_5flows($pdo, false);
+    }
+    if (function_exists('cidp_ensure_gate_schema')) {
+        cidp_ensure_gate_schema($pdo);
+    }
+
+    $pdo->exec("SET FOREIGN_KEY_CHECKS = 0");
+    foreach (['yard_events', 'billing_invoices', 'cfs_pallets', 'cfs_jobs', 'reefer_telemetry', 'trains', 'integration_dlq', 'processed_events', 'preadvice', 'trucks', 'containers'] as $tbl) {
+        try {
+            $pdo->exec("DELETE FROM `{$tbl}`");
+        } catch (Throwable $e) {}
+    }
+    $pdo->exec("SET FOREIGN_KEY_CHECKS = 1");
+
+    // Seluruh 15 unit alat berat kembali idle tanpa muatan
+    try {
+        $pdo->exec("UPDATE equipment SET status='idle', current_container=NULL, hours_today=0.0, last_updated=NOW()");
+        $stResetEq = $pdo->prepare("UPDATE equipment SET gps_x=?, gps_y=?, last_block=?, status='idle', current_container=NULL WHERE equipment_id=?");
+        foreach (cidp_master_equipment_fleet() as $fm) {
+            $stResetEq->execute([$fm['gps_x'], $fm['gps_y'], $fm['last_block'], $fm['equipment_id']]);
+        }
+    } catch (Throwable $e) {}
+
+    // Kosongkan 100% slot rak Gudang CFS (master_lokasi)
+    try {
+        cfs_ensure_master_lokasi_grid($pdo);
+        $pdo->exec("UPDATE master_lokasi SET status='kosong', pallet_sscc=NULL, commodity_name=NULL");
+    } catch (Throwable $e) {}
+
+    // Tanam 30 booking Pre-Advice beserta truk ('scheduled') & kontainer ('expected') yang 100% masih di LUAR terminal
+    $seed = cidp_build_preadvice_seed();
+    $pdo->beginTransaction();
+    $insPa = $pdo->prepare("INSERT INTO preadvice (pre_gate_code, truck_plate, rfid_tag, driver_name, company, job_type, do_number, container_number, iso_code, size_type, cargo_type, owner_company, target_block, eta, status, source, anomaly_code, anomaly_title, anomaly_stage, anomaly_notes, declared_weight_kg, actual_weight_kg, seal_number, actual_seal_ocr, actual_container_ocr)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?, 'SCHEDULED', 'EDI-940', ?,?,?,?,?,?,?,?,?)");
+    $insTr = $pdo->prepare("INSERT INTO trucks (license_plate, rfid_tag, driver_name, company, job_type, mission_type, do_number, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status)
+        VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?, 'scheduled')");
+    $insCt = $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, rfid_tag, owner_company, seal_number, gross_weight_kg, customs_status, block, bay, `row`, tier, status)
+        VALUES (?,?,?,?,?,?,?,?, 'PENDING', 'OUTSIDE', NULL, NULL, NULL, 'expected')");
+
+    foreach ($seed as $idx => $r) {
+        $insPa->execute([
+            $r['pre_gate_code'], $r['truck_plate'], $r['rfid_tag'], $r['driver_name'], $r['company'],
+            $r['job_type'], $r['do_number'], $r['container_number'], $r['iso_code'], $r['size_type'],
+            $r['cargo_type'], $r['owner_company'], $r['target_block'], $r['eta'],
+            $r['anomaly_code'], $r['anomaly_title'], $r['anomaly_stage'], $r['anomaly_notes'],
+            $r['declared_weight_kg'], $r['actual_weight_kg'],
+            $r['seal_number'], $r['actual_seal_ocr'], $r['actual_container_ocr']
+        ]);
+
+        $tareKg  = 12500.00;
+        $grossKg = ($r['cargo_type'] === 'empty') ? ($tareKg + 2300.00) : ($tareKg + (float)$r['actual_weight_kg']);
+        $recLane = ($r['cargo_type'] === 'reefer' || $r['cargo_type'] === 'dg')
+            ? 'IN-06'
+            : ($r['cargo_type'] === 'empty' ? 'IN-05' : ('IN-0' . (($idx % 3) + 1)));
+
+        $insTr->execute([
+            $r['truck_plate'], $r['rfid_tag'], $r['driver_name'], $r['company'],
+            $r['job_type'], $r['mission_type'], $r['do_number'], $r['container_number'],
+            $r['target_block'], 'Menunggu di Pre-Gate -> Blok ' . $r['target_block'],
+            $grossKg, $tareKg, $recLane
+        ]);
+
+        $insCt->execute([
+            $r['container_number'], $r['iso_code'], $r['size_type'], $r['cargo_type'],
+            $r['rfid_tag'], $r['owner_company'], $r['seal_number'],
+            ($r['cargo_type'] === 'empty') ? 2300.00 : (float)$r['declared_weight_kg']
+        ]);
+    }
+
+    // Rangkaian kereta dijadwalkan kosong (0 gerbong terisi di dalam siding)
+    $stmtTrSeed = $pdo->prepare("INSERT INTO trains (train_code, origin, destination, total_wagons, loaded_wagons, status, arrival_time, departure_time) VALUES (?, ?, ?, 30, 0, 'scheduled', NULL, NULL)");
+    $stmtTrSeed->execute(['KA 2518', 'Pelabuhan Tanjung Priok (Pasoso)', 'CIDP Cikarang Hub']);
+    $stmtTrSeed->execute(['KA 2519', 'CIDP Cikarang Hub', 'Pelabuhan Tanjung Priok (Pasoso)']);
+    $pdo->commit();
+
+    cidp_set_bcp_state(false, 'Terminal dikosongkan & dimulai dari awal (Pre-Gate).');
+    @unlink(cidp_rate_cache_file());
+    if (function_exists('get_live_twin_state')) {
+        get_live_twin_state($pdo, true);
+    }
+
+    return [
+        'success'          => true,
+        'preadvice_seeded' => count($seed),
+        'inside_terminal'  => 0,
+        'message'          => 'Seluruh isi di dalam Dry Port telah dikosongkan (0 kontainer di Yard/CFS/Reefer, 0 tagihan, 0 riwayat). 30 kontainer & truk kini siap dari awal di Pre-Gate.'
+    ];
 }

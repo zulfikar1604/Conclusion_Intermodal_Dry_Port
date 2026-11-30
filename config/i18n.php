@@ -27,32 +27,33 @@ if (!isset($current_lang)) {
 
 $GLOBALS['cidp_lang_dict'] = [
     'id' => [
-        // Clusters (Singkat & jelas untuk sidebar dinamis)
-        'cluster_executive' => 'Ringkasan',
+        // Clusters (Urutan 9 Modul Sistem Dry Port Intermodal & Empty Container)
+        'cluster_executive' => '0. Dashboard & 3D',
         'cluster_spatial'   => 'Peta & 3D',
-        'cluster_tms'       => 'Transportasi',
-        'cluster_yms'       => 'Lapangan (Yard)',
-        'cluster_wms'       => 'Gudang & Scan',
-        'cluster_finance'   => 'Pabean & Tagihan',
+        'cluster_tms'       => '1. Booking, Gate & Rel',
+        'cluster_yms'       => '2. Yard, Alat & Empty',
+        'cluster_wms'       => '3. CFS LCL & Scan QR',
+        'cluster_finance'   => '4. Dokumen BC, D/O & Billing',
         'cluster_system'    => 'Sistem',
 
-        // Menu Items (Istilah umum, singkat, dan mudah dipahami)
-        'menu_beranda'     => 'Beranda Utama',
+        // Menu Items (Selaras dengan 9 Modul Sistem Dry Port Intermodal)
+        'menu_beranda'     => 'Dashboard & KPI',
         'menu_twin'        => 'Peta 3D (Live)',
-        'menu_integration' => 'Integrasi API',
+        'menu_integration' => 'Pre-Advice & Booking',
         'menu_ai_agent'    => 'AI Agent Otonom',
         'menu_denah'       => 'Denah 35 Ha',
         'menu_simulator'   => 'Simulator 3D',
-        'menu_gate'        => 'Gerbang & Timbang',
-        'menu_trucking'    => 'Truk & Antrean',
-        'menu_intermodal'  => 'Rel Kereta Api',
-        'menu_yard'        => 'Lapangan Yard',
-        'menu_alat'        => 'Alat Berat',
-        'menu_kontainer'   => 'Data Kontainer',
+        'menu_gate'        => 'Gate & EIR Digital',
+        'menu_trucking'    => 'Appointment Truk',
+        'menu_intermodal'  => 'Kereta & Manifest',
+        'menu_yard'        => 'Yard Planning',
+        'menu_alat'        => 'Alat & Work Order',
+        'menu_empty_depot' => 'Kontainer Kosong',
+        'menu_kontainer'   => 'State Kontainer',
         'menu_reefer'      => 'Pendingin (Reefer)',
-        'menu_cfs'         => 'Gudang CFS',
-        'menu_customs'     => 'Bea Cukai',
-        'menu_billing'     => 'Tagihan & Bayar',
+        'menu_cfs'         => 'Gudang CFS (LCL)',
+        'menu_customs'     => 'Bea Cukai & D/O',
+        'menu_billing'     => 'Billing & Tarif',
         'menu_scanner'     => 'Scan QR / Box',
         'menu_settings'    => 'Pengaturan',
 
@@ -182,32 +183,33 @@ $GLOBALS['cidp_lang_dict'] = [
     ],
 
     'en' => [
-        // Clusters
-        'cluster_executive' => 'Overview',
+        // Clusters (Ordered 0 -> 4 operational flow)
+        'cluster_executive' => '0. Dashboard & 3D',
         'cluster_spatial'   => 'Map & 3D',
-        'cluster_tms'       => 'Transport',
-        'cluster_yms'       => 'Container Yard',
-        'cluster_wms'       => 'Warehouse',
-        'cluster_finance'   => 'Customs & Billing',
+        'cluster_tms'       => '1. Booking, Gate & Rail',
+        'cluster_yms'       => '2. Yard, MHE & Empty',
+        'cluster_wms'       => '3. CFS & Scanner',
+        'cluster_finance'   => '4. Customs, D/O & Billing',
         'cluster_system'    => 'System',
 
         // Menu Items
-        'menu_beranda'     => 'Home Overview',
+        'menu_beranda'     => 'Dashboard & KPI',
         'menu_twin'        => '3D Live Map',
-        'menu_integration' => 'API Integration',
+        'menu_integration' => 'Pre-Advice & Booking',
         'menu_ai_agent'    => 'AI Agent',
         'menu_denah'       => '35 Ha Plan',
         'menu_simulator'   => '3D Simulator',
-        'menu_gate'        => 'Gate & Scale',
-        'menu_trucking'    => 'Trucks & Queue',
-        'menu_intermodal'  => 'Rail Siding',
-        'menu_yard'        => 'Yard Blocks',
-        'menu_alat'        => 'Equipment',
-        'menu_kontainer'   => 'Containers',
+        'menu_gate'        => 'Gate & Digital EIR',
+        'menu_trucking'    => 'Truck Appointments',
+        'menu_intermodal'  => 'Rail & Manifest',
+        'menu_yard'        => 'Yard Planning',
+        'menu_alat'        => 'MHE & Work Orders',
+        'menu_empty_depot' => 'Empty Containers',
+        'menu_kontainer'   => 'Container State',
         'menu_reefer'      => 'Reefer Units',
         'menu_cfs'         => 'CFS Warehouse',
-        'menu_customs'     => 'Customs',
-        'menu_billing'     => 'Billing & Pay',
+        'menu_customs'     => 'Customs & D/O',
+        'menu_billing'     => 'Billing & Tariffs',
         'menu_scanner'     => 'QR Scanner',
         'menu_settings'    => 'Settings',
 
@@ -373,19 +375,20 @@ function get_localized_menu_clusters($lang = null): array {
         __('cluster_executive') => [
             'beranda'     => ['icon' => 'fa-gauge-high', 'label' => __('menu_beranda'), 'zone' => 'EXEC'],
             'twin'        => ['icon' => 'fa-tower-broadcast', 'label' => __('menu_twin'), 'zone' => 'EXEC'],
-            'integration' => ['icon' => 'fa-network-wired', 'label' => __('menu_integration'), 'zone' => 'EXEC'],
             'ai_agent'    => ['icon' => 'fa-robot', 'label' => __('menu_ai_agent'), 'zone' => 'EXEC']
         ],
         __('cluster_tms') => [
-            'gate'       => ['icon' => 'fa-archway', 'label' => __('menu_gate'), 'zone' => 'TMS'],
-            'trucking'   => ['icon' => 'fa-truck-front', 'label' => __('menu_trucking'), 'zone' => 'TMS'],
-            'intermodal' => ['icon' => 'fa-train-subway', 'label' => __('menu_intermodal'), 'zone' => 'TMS']
+            'integration' => ['icon' => 'fa-file-contract', 'label' => __('menu_integration'), 'zone' => 'TMS'],
+            'trucking'    => ['icon' => 'fa-calendar-check', 'label' => __('menu_trucking'), 'zone' => 'TMS'],
+            'gate'        => ['icon' => 'fa-archway', 'label' => __('menu_gate'), 'zone' => 'TMS'],
+            'intermodal'  => ['icon' => 'fa-train-subway', 'label' => __('menu_intermodal'), 'zone' => 'TMS']
         ],
         __('cluster_yms') => [
-            'yard'      => ['icon' => 'fa-layer-group', 'label' => __('menu_yard'), 'zone' => 'YMS'],
-            'alat'      => ['icon' => 'fa-dolly', 'label' => __('menu_alat'), 'zone' => 'YMS'],
-            'kontainer' => ['icon' => 'fa-boxes-stacked', 'label' => __('menu_kontainer'), 'zone' => 'YMS'],
-            'reefer'    => ['icon' => 'fa-snowflake', 'label' => __('menu_reefer'), 'zone' => 'YMS']
+            'yard'        => ['icon' => 'fa-layer-group', 'label' => __('menu_yard'), 'zone' => 'YMS'],
+            'alat'        => ['icon' => 'fa-dolly', 'label' => __('menu_alat'), 'zone' => 'YMS'],
+            'empty_depot' => ['icon' => 'fa-box-open', 'label' => __('menu_empty_depot'), 'zone' => 'YMS'],
+            'kontainer'   => ['icon' => 'fa-boxes-stacked', 'label' => __('menu_kontainer'), 'zone' => 'YMS'],
+            'reefer'      => ['icon' => 'fa-snowflake', 'label' => __('menu_reefer'), 'zone' => 'YMS']
         ],
         __('cluster_wms') => [
             'cfs'     => ['icon' => 'fa-warehouse', 'label' => __('menu_cfs'), 'zone' => 'WMS'],

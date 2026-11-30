@@ -243,13 +243,58 @@ if (isset($pdo)) {
     } catch (Exception $e) {}
 }
 
-// Antrean Job Order Reach Stacker (VMT)
-$vmt_job_orders = [
-    ['id' => 'JO-8821', 'alat' => 'Reach Stacker 01', 'operator' => 'Bambang S.', 'aksi' => 'LIFT-ON KE TRUK', 'kontainer' => 'MSKU3412901', 'pos_asal' => 'Blok A - Bay 01 Row 01 Tier 2', 'tujuan' => 'Trailer B 9421 UIT (Lane 1)', 'status' => 'IN_PROGRESS', 'prioritas' => 'TINGGI'],
-    ['id' => 'JO-8822', 'alat' => 'Reach Stacker 02', 'operator' => 'Dedi Kurniawan', 'aksi' => 'RESHUFFLE (CRP)', 'kontainer' => 'ONEU7719023', 'pos_asal' => 'Blok B - Bay 03 Row 01 Tier 2', 'tujuan' => 'Bay 03 Row 02 Tier 2 (Temp)', 'status' => 'DISPATCHED', 'prioritas' => 'CRITICAL'],
-    ['id' => 'JO-8823', 'alat' => 'Reach Stacker 03', 'operator' => 'Agus Priyanto', 'aksi' => 'STACKING DARI GERBONG', 'kontainer' => 'TEMU4491024', 'pos_asal' => 'Flatcar KA #08 Siding Track 1', 'tujuan' => 'Blok D - Bay 07 Row 01 Tier 1', 'status' => 'PENDING', 'prioritas' => 'NORMAL'],
-    ['id' => 'JO-8824', 'alat' => 'Reach Stacker 04', 'operator' => 'Hendro W.', 'aksi' => 'REEFER PLUG-IN MOVE', 'kontainer' => 'MNBU9920194', 'pos_asal' => 'Trailer B 9912 KAA', 'tujuan' => 'Reefer Rack Slot #42 (Plug 380V)', 'status' => 'COMPLETED', 'prioritas' => 'TINGGI']
-];
+// Data Antrean Alokasi Slot Masuk (Yard Planner), Kontainer Sudah Dialokasikan (Menunggu Alat Berat), & Riwayat Penataan Yard
+$slot_unassigned_rows = [];
+$slot_assigned_rows   = [];
+$yard_history_logs    = [];
+
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        // 1. Kontainer baru masuk Gate/Rel (in_transit / on_rail): pisahkan yang BELUM punya koordinat slot vs SUDAH dialokasikan
+        $stmtPutQ = $pdo->query("
+            SELECT c.*,
+                   COALESCE((SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1),
+                            (SELECT p.truck_plate FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
+                            'Kereta / Gate') AS carrier_ref,
+                   COALESCE((SELECT t.target_block FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1),
+                            (SELECT p.target_block FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
+                            '') AS pref_block
+            FROM containers c
+            WHERE c.status IN ('in_transit', 'on_rail')
+            ORDER BY c.id DESC
+        ");
+        foreach ($stmtPutQ->fetchAll(PDO::FETCH_ASSOC) as $pq) {
+            if (!empty($pq['bay'])) {
+                $slot_assigned_rows[] = $pq;
+                continue;
+            }
+            $prefB = strtoupper(trim((string)($pq['pref_block'] ?: '')));
+            if (!in_array($prefB, ['A','B','C','D','E','DG','EMPTY','REEFER'], true)) {
+                $cg = strtolower((string)($pq['cargo_type'] ?? 'dry'));
+                $prefB = ($cg === 'reefer') ? 'REEFER' : (($cg === 'dg') ? 'DG' : (($cg === 'empty') ? 'EMPTY' : 'B'));
+            }
+            $recSlot = function_exists('cidp_recommend_yard_slot')
+                ? cidp_recommend_yard_slot($pdo, $pq, $prefB)
+                : ['block' => $prefB, 'bay' => 1, 'row' => 1, 'tier' => 1];
+            $pq['rec_block'] = $recSlot['block'] ?? $prefB;
+            $pq['rec_bay']   = (int)($recSlot['bay'] ?? 1);
+            $pq['rec_row']   = (int)($recSlot['row'] ?? 1);
+            $pq['rec_tier']  = (int)($recSlot['tier'] ?? 1);
+            $slot_unassigned_rows[] = $pq;
+        }
+
+        // 2. Laporan Riwayat Alokasi Slot & Penataan Yard
+        $stmtHist = $pdo->query("
+            SELECT id, event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier,
+                   to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at
+            FROM yard_events
+            WHERE event_type IN ('SLOT_ASSIGNED','STACKING','CONTAINER_STACK','RELOCATION','CRP_RESHUFFLE','LIFT_ON_OUTBOUND','PICKING_OUTBOUND')
+            ORDER BY id DESC
+            LIMIT 40
+        ");
+        $yard_history_logs = $stmtHist->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+}
 ?>
 
 <!-- Alert Feedback Pasca Aksi Relokasi -->
@@ -296,13 +341,13 @@ $vmt_job_orders = [
                 <i class="fa-solid fa-cubes text-[#0170b9] text-[10px]"></i>
                 <span>Digital Twin 3D</span>
             </a>
-            <button type="button" onclick="openYardPutawayModal()" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
-                <i class="fa-solid fa-layer-group text-[10px]"></i>
-                <span>+ Stack Antrean</span>
-            </button>
+            <a href="dashboard.php?page=alat" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5">
+                <i class="fa-solid fa-dolly text-amber-300 text-[10px]"></i>
+                <span>Ke Tahap 4: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
+            </a>
             <button onclick="openModalYardRelocate()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
                 <i class="fa-solid fa-arrows-up-down-left-right text-[10px]"></i>
-                <span>+ Relokasi (VMT)</span>
+                <span>Shifting / Relokasi Slot</span>
             </button>
         </div>
     </div>
@@ -324,6 +369,115 @@ $vmt_job_orders = [
                 </div>
             </div>
         <?php endforeach; ?>
+    </div>
+
+    <!-- ======================================================================= -->
+    <!-- STASIUN TAHAP 3 (YARD PLANNER): ALOKASI KOORDINAT SLOT BLOK-BAY-ROW-TIER -->
+    <!-- ======================================================================= -->
+    <div id="yardStationRelayPanel" class="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-xs space-y-3">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div class="flex items-center gap-2">
+                <span class="w-8 h-8 rounded-xl bg-blue-50 text-[#004b87] border border-blue-200 flex items-center justify-center text-xs shrink-0">
+                    <i class="fa-solid fa-map-pin"></i>
+                </span>
+                <div>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">Meja Kerja Yard Planner — Alokasi Koordinat Slot Kosong (Blok &ndash; Bay &ndash; Row &ndash; Tier)</h3>
+                        <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-100 text-amber-900 border border-amber-200"><?= count($slot_unassigned_rows) ?> Menunggu Slot</span>
+                    </div>
+                    <p class="text-[11px] text-slate-500">Halaman ini khusus menetapkan koordinat lokasi tumpuk; eksekusi fisik angkat dilakukan oleh operator di halaman <strong>4. Alat Berat</strong>.</p>
+                </div>
+            </div>
+            <div class="flex items-center gap-1.5 text-[11px]">
+                <a href="dashboard.php?page=alat" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold flex items-center gap-1.5">
+                    <span>4. Buka Alat Berat (Eksekusi Lift-Off)</span>
+                    <span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono text-[9.5px]"><?= count($slot_assigned_rows) ?></span>
+                    <i class="fa-solid fa-arrow-right text-[9px]"></i>
+                </a>
+            </div>
+        </div>
+
+        <?php if (!empty($slot_assigned_rows)): ?>
+        <div class="p-3 rounded-xl bg-emerald-50/80 border border-emerald-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 flex-wrap">
+                <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                <span class="font-bold text-emerald-950"><?= count($slot_assigned_rows) ?> kontainer sudah ditetapkan slotnya &amp; siap di-Lift-Off oleh Alat Berat:</span>
+                <?php foreach (array_slice($slot_assigned_rows, 0, 5) as $sa): ?>
+                    <span class="px-2 py-0.5 rounded bg-white border border-emerald-200 font-mono font-bold text-emerald-800 text-[10.5px]">
+                        <?= htmlspecialchars($sa['container_number']) ?> &rarr; <?= htmlspecialchars($sa['block']) ?>-B<?= str_pad((string)$sa['bay'], 2, '0', STR_PAD_LEFT) ?>-R<?= str_pad((string)$sa['row'], 2, '0', STR_PAD_LEFT) ?>-T<?= str_pad((string)$sa['tier'], 2, '0', STR_PAD_LEFT) ?>
+                    </span>
+                <?php endforeach; ?>
+            </div>
+            <a href="dashboard.php?page=alat" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
+                Eksekusi di Alat Berat &rarr;
+            </a>
+        </div>
+        <?php endif; ?>
+
+        <?php if (empty($slot_unassigned_rows)): ?>
+        <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
+            <div class="flex items-center gap-2.5">
+                <span class="w-8 h-8 rounded-lg bg-blue-50 text-[#0170b9] flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-check"></i></span>
+                <div>
+                    <strong class="text-slate-800 block">Tidak ada kontainer baru yang menunggu alokasi koordinat slot.</strong>
+                    <span class="text-slate-500 text-[11px]">Terima truk masuk di <strong>Tahap 2 (Gerbang &amp; Timbang)</strong> agar kontainer masuk ke meja alokasi slot Yard Planner ini.</span>
+                </div>
+            </div>
+            <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
+                <i class="fa-solid fa-door-open mr-1"></i>Ke 2. Gerbang &amp; Timbang
+            </a>
+        </div>
+        <?php else: ?>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                    <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
+                        <th class="py-2 px-2.5">Kontainer &amp; Truk Pengantar</th>
+                        <th class="py-2 px-2.5">Tipe Kargo &amp; Berat VGM</th>
+                        <th class="py-2 px-2.5">Tentukan Koordinat Kosong (Blok &bull; Bay &bull; Row &bull; Tier)</th>
+                        <th class="py-2 px-2.5 text-right">Kirim Work Order ke Alat Berat</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php foreach ($slot_unassigned_rows as $pIdx => $pq):
+                        $rowKey = 'pq_' . (int)$pIdx;
+                    ?>
+                    <tr class="hover:bg-blue-50/40 transition">
+                        <td class="py-2.5 px-2.5">
+                            <div class="font-mono font-black text-[#004b87] text-xs"><?= htmlspecialchars($pq['container_number']) ?></div>
+                            <div class="text-[10.5px] text-slate-500">Pengantar: <strong class="font-mono text-slate-800"><?= htmlspecialchars($pq['carrier_ref']) ?></strong> &bull; <?= $pq['status'] === 'on_rail' ? 'Asal Siding KA' : 'Habis Gate-In' ?></div>
+                        </td>
+                        <td class="py-2.5 px-2.5">
+                            <span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-200 font-bold uppercase text-[10px]"><?= htmlspecialchars($pq['cargo_type'] ?? 'dry') ?></span>
+                            <span class="font-mono font-bold text-slate-700 ml-1"><?= number_format((float)($pq['gross_weight_kg'] ?? 24000), 0, ',', '.') ?> kg</span>
+                        </td>
+                        <td class="py-2.5 px-2.5">
+                            <div class="inline-flex items-center gap-1.5">
+                                <select id="<?= $rowKey ?>_blk" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-extrabold text-slate-900">
+                                    <?php foreach (['A','B','C','D','E','REEFER','DG','EMPTY'] as $bOpt): ?>
+                                        <option value="<?= $bOpt ?>" <?= ($pq['rec_block'] === $bOpt) ? 'selected' : '' ?>>Blok <?= $bOpt ?></option>
+                                    <?php endforeach; ?>
+                                </select>
+                                <span class="text-[10px] text-slate-400 font-bold">Bay</span>
+                                <input type="number" id="<?= $rowKey ?>_bay" min="1" max="12" value="<?= (int)$pq['rec_bay'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
+                                <span class="text-[10px] text-slate-400 font-bold">Row</span>
+                                <input type="number" id="<?= $rowKey ?>_row" min="1" max="6" value="<?= (int)$pq['rec_row'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
+                                <span class="text-[10px] text-slate-400 font-bold">Tier</span>
+                                <input type="number" id="<?= $rowKey ?>_tier" min="1" max="5" value="<?= (int)$pq['rec_tier'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
+                            </div>
+                        </td>
+                        <td class="py-2.5 px-2.5 text-right">
+                            <button type="button" onclick="executeRowSlotAssign('<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', '<?= $rowKey ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1.5">
+                                <i class="fa-solid fa-thumbtack"></i>
+                                <span>Tetapkan Slot (&rarr; Alat Berat)</span>
+                            </button>
+                        </td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
     </div>
 
     <!-- ======================================================================= -->
@@ -464,29 +618,30 @@ $vmt_job_orders = [
     </div>
 
     <!-- ======================================================================= -->
-    <!-- TABEL ANTREAN JOB ORDER ALAT BERAT (VMT & RTK DISPATCH) -->
+    <!-- LAPORAN RIWAYAT PERGERAKAN BLOK, ALAT BERAT & OPERATOR (LIVE DB AUDIT)  -->
     <!-- ======================================================================= -->
-    <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-        
+    <div id="yardAuditHistorySection" class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm space-y-4">
         <div class="flex items-center justify-between border-b border-gray-100 pb-3 flex-wrap gap-2">
             <div class="flex items-center space-x-2.5">
                 <div class="w-8 h-8 rounded-lg bg-purple-100 text-purple-700 flex items-center justify-center font-bold text-sm">
-                    <i class="fa-solid fa-truck-monster"></i>
+                    <i class="fa-solid fa-clipboard-list"></i>
                 </div>
                 <div>
-                    <h3 class="font-bold text-sm text-gray-900">Antrean Work Order Alat Berat (VMT)</h3>
-                    <p class="text-xs text-gray-500">Zebra VC8300 &amp; sensor twistlock Bromma.</p>
+                    <h3 class="font-bold text-sm text-gray-900">Laporan Riwayat Pergerakan Lo-Lo Yard (Lift-Off, Stacking, Shifting &amp; Lift-On)</h3>
+                    <p class="text-xs text-gray-500">Merekam otomatis unit Reach Stacker / RTG, nama operator, slot asal &rarr; tujuan, waktu, serta tarif layanan.</p>
                 </div>
             </div>
 
-            <div class="flex items-center space-x-2">
-                <span class="px-2.5 py-1 rounded-full text-xs font-semibold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 inline-block mr-1.5 animate-pulse"></span>6 VMT Online
-                </span>
+            <div class="flex flex-wrap items-center gap-2">
+                <button type="button" onclick="exportYardHistoryCsv()" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer flex items-center gap-1">
+                    <i class="fa-solid fa-file-excel"></i><span>Export Excel</span>
+                </button>
+                <button type="button" onclick="window.print()" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer flex items-center gap-1">
+                    <i class="fa-solid fa-print text-[#0170b9]"></i><span>Cetak</span>
+                </button>
                 <select id="yardVmtLimitSelect" data-limit-target="#yardVmtTable" class="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700">
                     <option value="10" selected>Tampil: 10</option>
                     <option value="25">Tampil: 25</option>
-                    <option value="50">Tampil: 50</option>
                     <option value="all">Semua</option>
                 </select>
             </div>
@@ -496,66 +651,63 @@ $vmt_job_orders = [
             <table class="w-full text-left text-xs" id="yardVmtTable">
                 <thead>
                     <tr class="bg-slate-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
-                        <th class="py-3 px-2.5 text-center w-10">No</th>
-                        <th class="py-3 px-3.5">No. Job Order</th>
-                        <th class="py-3 px-3.5">Unit Alat & Operator</th>
-                        <th class="py-3 px-3.5">Instruksi Kerja</th>
-                        <th class="py-3 px-3.5">Nomor Kontainer</th>
-                        <th class="py-3 px-3.5">Posisi Asal</th>
-                        <th class="py-3 px-3.5">Lokasi Tujuan</th>
-                        <th class="py-3 px-3.5 text-center">Prioritas</th>
-                        <th class="py-3 px-3.5 text-center">Status VMT</th>
+                        <th class="py-2.5 px-2.5 text-center w-10">No</th>
+                        <th class="py-2.5 px-3">Waktu</th>
+                        <th class="py-2.5 px-3">Tahap / Aktivitas</th>
+                        <th class="py-2.5 px-3">Nomor Kontainer</th>
+                        <th class="py-2.5 px-3">Lokasi Asal &rarr; Tujuan</th>
+                        <th class="py-2.5 px-3">Alat Berat &amp; Eksekutor</th>
+                        <th class="py-2.5 px-3 text-right">Biaya Layanan</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 text-gray-700">
-                    <?php foreach ($vmt_job_orders as $v_idx => $jo): ?>
+                    <?php if (empty($yard_history_logs)): ?>
+                    <tr><td colspan="7" class="py-6 text-center text-slate-400">Belum ada riwayat aktivitas yard tercatat.</td></tr>
+                    <?php else: ?>
+                    <?php foreach ($yard_history_logs as $v_idx => $ev):
+                        $evType = strtoupper((string)($ev['event_type'] ?? ''));
+                        $evLabelMap = [
+                            'SLOT_ASSIGNED'    => ['ALOKASI SLOT YARD', 'bg-blue-50 text-[#004b87] border-blue-200'],
+                            'STACKING'         => ['LIFT-OFF ALAT BERAT', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
+                            'CONTAINER_STACK'  => ['LIFT-OFF ALAT BERAT', 'bg-emerald-50 text-emerald-700 border-emerald-200'],
+                            'RELOCATION'       => ['SHIFTING / RELOKASI', 'bg-amber-50 text-amber-800 border-amber-200'],
+                            'CRP_RESHUFFLE'    => ['RESHUFFLE CRP', 'bg-amber-50 text-amber-800 border-amber-200'],
+                            'LIFT_ON_OUTBOUND' => ['LIFT-ON TRUK OUT', 'bg-indigo-50 text-indigo-700 border-indigo-200'],
+                            'PICKING_OUTBOUND' => ['LIFT-ON TRUK OUT', 'bg-indigo-50 text-indigo-700 border-indigo-200'],
+                        ];
+                        $evMeta = $evLabelMap[$evType] ?? [$evType, 'bg-slate-100 text-slate-700 border-slate-200'];
+                        $fromTxt = !empty($ev['from_block'])
+                            ? ($ev['from_block'] . (!empty($ev['from_bay']) ? "-B{$ev['from_bay']}-R{$ev['from_row']}-T{$ev['from_tier']}" : ''))
+                            : 'GATE / TRUK';
+                        $toTxt = !empty($ev['to_block'])
+                            ? ($ev['to_block'] . (!empty($ev['to_bay']) ? "-B{$ev['to_bay']}-R{$ev['to_row']}-T{$ev['to_tier']}" : ''))
+                            : ($evType === 'GATE_OUT' ? 'KELUAR TERMINAL' : '-');
+                    ?>
                     <tr class="hover:bg-slate-50/70 transition-colors">
-                        <td class="py-3 px-2.5 text-center font-mono text-gray-400" data-row-num><?= $v_idx + 1 ?></td>
-                        <td class="py-3 px-3.5 font-mono font-bold text-blue-700"><?= $jo['id'] ?></td>
-                        <td class="py-3 px-3.5">
-                            <strong class="text-gray-900 block"><?= $jo['alat'] ?></strong>
-                            <span class="text-[11px] text-gray-500">Op: <?= $jo['operator'] ?></span>
+                        <td class="py-2.5 px-2.5 text-center font-mono text-gray-400" data-row-num><?= $v_idx + 1 ?></td>
+                        <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap"><?= !empty($ev['created_at']) ? date('d/m H:i:s', strtotime($ev['created_at'])) : '-' ?></td>
+                        <td class="py-2.5 px-3">
+                            <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border <?= $evMeta[1] ?>"><?= htmlspecialchars($evMeta[0]) ?></span>
                         </td>
-                        <td class="py-3 px-3.5">
-                            <span class="font-semibold text-slate-800 block"><?= $jo['aksi'] ?></span>
+                        <td class="py-2.5 px-3 font-mono font-bold text-blue-700"><?= htmlspecialchars($ev['container_number'] ?: '-') ?></td>
+                        <td class="py-2.5 px-3 font-mono text-[11px]">
+                            <span class="text-slate-500"><?= htmlspecialchars($fromTxt) ?></span>
+                            <i class="fa-solid fa-arrow-right text-[9px] text-orange-500 mx-1"></i>
+                            <strong class="text-slate-900"><?= htmlspecialchars($toTxt) ?></strong>
                         </td>
-                        <td class="py-3 px-3.5 font-mono font-bold text-blue-700"><?= $jo['kontainer'] ?></td>
-                        <td class="py-3 px-3.5 text-gray-600"><?= $jo['pos_asal'] ?></td>
-                        <td class="py-3 px-3.5 text-gray-900 font-medium"><?= $jo['tujuan'] ?></td>
-                        <td class="py-3 px-3.5 text-center">
-                            <?php if ($jo['prioritas'] === 'CRITICAL'): ?>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-700 border border-rose-200">KRITIKAL</span>
-                            <?php elseif ($jo['prioritas'] === 'TINGGI'): ?>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-700 border border-amber-200">TINGGI</span>
-                            <?php else: ?>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700">NORMAL</span>
-                            <?php endif; ?>
+                        <td class="py-2.5 px-3">
+                            <strong class="text-gray-900 font-mono"><?= htmlspecialchars($ev['equipment_id'] ?: '-') ?></strong>
+                            <span class="text-[11px] text-gray-500 block">Petugas: <?= htmlspecialchars($ev['operator_name'] ?: 'Operator Yard') ?></span>
                         </td>
-                        <td class="py-3 px-3.5 text-center">
-                            <?php if ($jo['status'] === 'IN_PROGRESS'): ?>
-                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-blue-50 text-blue-700 border border-blue-200 flex items-center justify-center w-fit mx-auto">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-blue-600 mr-1.5 animate-ping"></span>BERGERAK
-                                </span>
-                            <?php elseif ($jo['status'] === 'DISPATCHED'): ?>
-                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200 flex items-center justify-center w-fit mx-auto">
-                                    DISPATCHED
-                                </span>
-                            <?php elseif ($jo['status'] === 'COMPLETED'): ?>
-                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 flex items-center justify-center w-fit mx-auto">
-                                    <i class="fa-solid fa-check mr-1"></i>SELESAI
-                                </span>
-                            <?php else: ?>
-                                <span class="px-2.5 py-1 rounded-full text-[10px] font-bold bg-slate-100 text-slate-600 flex items-center justify-center w-fit mx-auto">
-                                    PENDING
-                                </span>
-                            <?php endif; ?>
+                        <td class="py-2.5 px-3 text-right font-mono font-bold text-slate-800">
+                            <?= ((float)($ev['billable_amount'] ?? 0) > 0) ? ('Rp ' . number_format((float)$ev['billable_amount'], 0, ',', '.')) : '-' ?>
                         </td>
                     </tr>
                     <?php endforeach; ?>
+                    <?php endif; ?>
                 </tbody>
             </table>
         </div>
-
     </div>
 
     <!-- MODAL PENAMPANG 2D BAY MATRIX (REAL-TIME SSoT DARI MYSQL) -->
@@ -654,8 +806,8 @@ $vmt_job_orders = [
                         <i class="fa-solid fa-layer-group"></i>
                     </div>
                     <div>
-                        <h3 class="text-base font-extrabold leading-tight">Stack / Tempatkan Peti Kemas ke Slot</h3>
-                        <p class="text-[11px] text-blue-100">Putaway dari Antrean Gate/Rail atau Pindahkan Kontainer Yard</p>
+                        <h3 class="text-base font-extrabold leading-tight">Alokasi Slot Peti Kemas (Yard Planner)</h3>
+                        <p class="text-[11px] text-blue-100">Tetapkan Koordinat Slot Kosong &amp; Kirim Work Order ke Alat Berat</p>
                     </div>
                 </div>
                 <button type="button" onclick="closeModalById('modalYardSlotPutaway')" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer">
@@ -665,27 +817,9 @@ $vmt_job_orders = [
 
             <form onsubmit="submitYardPutaway(event)" class="p-5 space-y-4">
                 <div>
-                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Pilih Kontainer (Antrean Gate / On-Rail / Yard) *</label>
+                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Pilih Kontainer (Antrean Gate / On-Rail / Relokasi Yard) *</label>
                     <select id="putawayContainerSelect" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl font-mono text-xs font-bold text-gray-900"></select>
-                    <span class="text-[10px] text-slate-500 mt-1 block">Kontainer <code>GATE / RAIL</code> memakai aksi <strong>Stacking Masuk CY</strong>; kontainer <code>YARD</code> memakai aksi <strong>Relokasi VMT</strong>.</span>
-                </div>
-
-                <div class="grid grid-cols-2 gap-3">
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Alat Eksekutor VMT</label>
-                        <select id="putawayEquipSelect" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold">
-                            <option value="RS-01">RS-01 (Kalmar Reach Stacker)</option>
-                            <option value="RS-02">RS-02 (Kalmar Reach Stacker)</option>
-                            <option value="RS-03">RS-03 (Sany Reefer / Buffer)</option>
-                            <option value="RS-04">RS-04 (Kalmar Domestik)</option>
-                            <option value="RTG-02">RTG-02 (E-RTG Blok A)</option>
-                            <option value="RTG-03">RTG-03 (E-RTG Blok B)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <label class="block text-[11px] font-bold text-gray-700 mb-1">Operator VMT</label>
-                        <input type="text" id="putawayOperatorInput" value="Juan Gamaliel" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs">
-                    </div>
+                    <span class="text-[10px] text-slate-500 mt-1 block">Kontainer <code>GATE / RAIL</code> dialokasikan slot kosong lalu <strong>Work Order Lift-Off</strong> otomatis masuk ke halaman <strong>Alat Berat</strong>.</span>
                 </div>
 
                 <div class="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2.5">
@@ -736,8 +870,8 @@ $vmt_job_orders = [
                 <div class="pt-2 border-t border-gray-100 flex items-center justify-end gap-2">
                     <button type="button" onclick="closeModalById('modalYardSlotPutaway')" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 font-bold rounded-xl transition cursor-pointer">Batal</button>
                     <button type="submit" id="btnSubmitYardPutaway" class="px-4 py-2 bg-[#0170b9] hover:bg-blue-700 text-white font-bold rounded-xl shadow-sm transition flex items-center gap-1.5 cursor-pointer">
-                        <i class="fa-solid fa-check"></i>
-                        <span>Eksekusi Penumpukan</span>
+                        <i class="fa-solid fa-location-crosshairs"></i>
+                        <span>Tetapkan Slot &amp; Kirim WO</span>
                     </button>
                 </div>
             </form>
@@ -895,19 +1029,19 @@ function openYardPutawayModal(blk = null, bay = 1, row = 1, tier = 1) {
             arr.forEach(item => {
                 const o = document.createElement('option');
                 o.value = item.container_number;
-                o.dataset.mode = (item.status === 'in_yard') ? 'relocate_container' : 'stack_container';
+                o.dataset.mode = (item.status === 'in_yard') ? 'relocate_container' : 'assign_slot';
                 const posInfo = item.status === 'in_yard'
                     ? `(${item.block}-B${pad2(item.bay)}-R${pad2(item.row)}-T${pad2(item.tier)})`
-                    : `(${tag} • ${item.customs || 'IN_TRANSIT'})`;
+                    : `(${tag} • ${item.customs || 'MENUNGGU ALOKASI'})`;
                 o.textContent = `${item.container_number} — ${item.size_type || '40ft'} ${posInfo}`;
                 grp.appendChild(o);
             });
             sel.appendChild(grp);
         };
 
-        addGroup('Antrean Gate / In-Transit (Stack Masuk CY)', gateArr, 'GATE');
-        addGroup('Antrean Rail Siding KA (Unloading ke CY)', railArr, 'RAIL');
-        addGroup('Kontainer Aktif di Yard (Pindah / Relokasi)', yardArr, 'YARD');
+        addGroup('Antrean Gate-In (Alokasi Slot Kosong)', gateArr, 'GATE');
+        addGroup('Antrean Kereta Api (Alokasi Slot Kosong)', railArr, 'RAIL');
+        addGroup('Kontainer Aktif di Yard (Pindah / Shifting)', yardArr, 'YARD');
 
         if (!sel.options.length) {
             const o = document.createElement('option');
@@ -1024,22 +1158,24 @@ async function submitYardPutaway(event) {
     const sel = document.getElementById('putawayContainerSelect');
     const ctr = sel ? sel.value : '';
     const opt = sel && sel.selectedIndex >= 0 ? sel.options[sel.selectedIndex] : null;
-    const apiAction = opt?.dataset?.mode || 'stack_container';
+    const apiAction = opt?.dataset?.mode || 'assign_slot';
 
     const blk = document.getElementById('putawayBlockSelect')?.value || 'A';
     const bay = parseInt(document.getElementById('putawayBayInput')?.value || '1', 10);
     const row = parseInt(document.getElementById('putawayRowInput')?.value || '1', 10);
     const tier = parseInt(document.getElementById('putawayTierInput')?.value || '1', 10);
-    const eqId = document.getElementById('putawayEquipSelect')?.value || 'RS-01';
-    const opName = document.getElementById('putawayOperatorInput')?.value || 'Juan Gamaliel';
+    const opName = 'Yard Planner CIDP';
 
     if (window.cidpConfirm) {
         const slotStr = `${blk}-B${String(bay).padStart(2, '0')}-R${String(row).padStart(2, '0')}-T${String(tier).padStart(2, '0')}`;
+        const isReloc = (apiAction === 'relocate_container');
         const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Putaway / Relokasi Yard',
+            title: isReloc ? 'Konfirmasi Relokasi / Shifting Yard' : 'Konfirmasi Alokasi Slot (Yard Planner)',
             target: `${ctr} → ${slotStr}`,
-            message: `Tugaskan unit ${eqId} (${opName}) menempatkan peti kemas ${ctr} ke slot ${slotStr}?`,
-            confirmText: 'Ya, Eksekusi',
+            message: isReloc
+                ? `Pindahkan posisi kontainer ${ctr} ke slot baru ${slotStr}?`
+                : `Tetapkan slot kosong ${slotStr} untuk kontainer ${ctr} dan teruskan Work Order Lift-Off ke halaman Alat Berat?`,
+            confirmText: isReloc ? 'Ya, Pindahkan' : 'Ya, Tetapkan Slot',
             cancelText: 'Tidak, Batal',
             tone: 'primary'
         });
@@ -1062,20 +1198,27 @@ async function submitYardPutaway(event) {
                 to_bay: bay,
                 to_row: row,
                 to_tier: tier,
-                equipment_id: eqId,
                 operator_name: opName
             })
         });
         const data = await res.json();
         if (!res.ok || !data.success) {
             if (errEl) {
-                errEl.textContent = data.message || 'Gagal menumpuk kontainer ke slot.';
+                errEl.textContent = data.message || 'Gagal menetapkan slot kontainer.';
                 errEl.classList.remove('hidden');
             }
             return;
         }
 
         closeModalById('modalYardSlotPutaway');
+        if (apiAction === 'assign_slot') {
+            if (window.cidpSoftRefreshContent) {
+                await window.cidpSoftRefreshContent({ title: 'Slot Ditetapkan & Work Order Terkirim', message: data.message, type: 'success' });
+            } else if (window.cidpToast) {
+                window.cidpToast('Slot Ditetapkan', data.message, 'success');
+            }
+            return;
+        }
         selectedMatrixBlock = blk;
         selectedMatrixBay = pad2(bay);
         const msg = data.gravity_warning ? `${data.message} (${data.gravity_warning})` : data.message;
@@ -1647,6 +1790,76 @@ function initYardLiveSync() {
     };
 
     connectSse();
+}
+
+function switchYardStationTab(tab) {
+    const pPut = document.getElementById('paneYardTabPutaway');
+    const pPck = document.getElementById('paneYardTabPicking');
+    const bPut = document.getElementById('btnYardTabPutaway');
+    const bPck = document.getElementById('btnYardTabPicking');
+    const isPut = (tab !== 'picking');
+    if (pPut) pPut.classList.toggle('hidden', !isPut);
+    if (pPck) pPck.classList.toggle('hidden', isPut);
+    if (bPut) bPut.className = isPut
+        ? 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 bg-[#004b87] text-white shadow-2xs cursor-pointer'
+        : 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer';
+    if (bPck) bPck.className = !isPut
+        ? 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 bg-[#004b87] text-white shadow-2xs cursor-pointer'
+        : 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 cursor-pointer';
+}
+
+function syncRowOperator(selEl, opInputId) {
+    const inp = document.getElementById(opInputId);
+    const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
+    if (inp && opt && opt.dataset.op) {
+        inp.value = opt.dataset.op;
+    }
+}
+
+window.executeRowSlotAssign = function(ctr, rowKey, btnEl) {
+    const blk  = document.getElementById(rowKey + '_blk')?.value || 'B';
+    const bay  = parseInt(document.getElementById(rowKey + '_bay')?.value || '1', 10);
+    const row  = parseInt(document.getElementById(rowKey + '_row')?.value || '1', 10);
+    const tier = parseInt(document.getElementById(rowKey + '_tier')?.value || '1', 10);
+    const slotTxt = `${blk}-B${String(bay).padStart(2,'0')}-R${String(row).padStart(2,'0')}-T${String(tier).padStart(2,'0')}`;
+
+    return window.cidpTriggerAction({
+        title: 'Konfirmasi Alokasi Slot Kosong (Yard Planner)',
+        target: `${ctr} -> ${slotTxt}`,
+        message: `Tetapkan koordinat slot ${slotTxt} untuk kontainer ${ctr} dan kirim Work Order ke Alat Berat tanpa me-refresh halaman?`,
+        confirmText: 'Ya, Tetapkan Slot',
+        cancelText: 'Tidak',
+        btn: btnEl,
+        endpoint: 'api/yard_action.php',
+        payload: { action: 'assign_slot', container_number: ctr, operator_name: 'Yard Planner CIDP', to_block: blk, to_bay: bay, to_row: row, to_tier: tier }
+    });
+};
+
+window.executeRowPicking = function(ctr, pkKey, btnEl) {
+    const eqId   = document.getElementById(pkKey + '_eq')?.value || 'RS-01';
+    const opName = document.getElementById(pkKey + '_op')?.value || 'Budi Santoso';
+    return window.cidpTriggerAction({
+        title: 'Picu Pemuatan Keluar (Lift-On)',
+        target: `${ctr} (${eqId})`,
+        message: `Tugaskan unit ${eqId} (${opName}) memuat kontainer ${ctr} tanpa me-refresh halaman?`,
+        confirmText: 'Ya, Proses',
+        cancelText: 'Tidak',
+        btn: btnEl,
+        endpoint: 'api/yard_action.php',
+        payload: { action: 'pick_for_outbound', container_number: ctr, equipment_id: eqId, operator_name: opName }
+    });
+};
+
+function exportYardHistoryCsv() {
+    const tbl = document.getElementById('yardVmtTable');
+    if (!tbl) return;
+    const rows = Array.from(tbl.querySelectorAll('tr'));
+    const csv = rows.map(tr => Array.from(tr.querySelectorAll('th,td')).map(td => '"' + td.innerText.replace(/\s+/g, ' ').trim().replace(/"/g, '""') + '"').join(',')).join('\r\n');
+    const blob = new Blob(['\uFEFF' + csv], { type: 'text/csv;charset=utf-8;' });
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob);
+    a.download = 'Laporan_Pergerakan_Blok_Yard_CIDP_' + new Date().toISOString().slice(0, 10) + '.csv';
+    a.click();
 }
 
 // Jalankan saat DOM siap

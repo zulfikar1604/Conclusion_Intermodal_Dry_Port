@@ -69,7 +69,7 @@ try {
         yard_json_out(['success' => false, 'message' => 'Nomor kontainer (ISO 6346) wajib dipilih.'], 400);
     }
 
-    $q = $pdo->prepare("SELECT id, container_number, status, block, bay, `row`, tier, customs_status, cargo_type, size_type, gross_weight_kg FROM containers WHERE container_number = ? LIMIT 1");
+    $q = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
     $q->execute([$ctr]);
     $cur = $q->fetch(PDO::FETCH_ASSOC);
     if (!$cur) {
@@ -78,7 +78,9 @@ try {
 
     if ($action === 'recommend_slot') {
         $prefBlk = trim((string)($in['preferred_block'] ?? ''));
-        $rec = cidp_recommend_yard_slot($pdo, $cur, $prefBlk !== '' ? $prefBlk : null);
+        $rec = function_exists('cidp_recommend_smart_slot') && $prefBlk === ''
+            ? cidp_recommend_smart_slot($pdo, $cur)
+            : cidp_recommend_yard_slot($pdo, $cur, $prefBlk !== '' ? $prefBlk : null);
         yard_json_out([
             'success' => true,
             'recommendation' => $rec
@@ -121,7 +123,47 @@ try {
             'gravity_warning' => $val['gravity_warning'],
             'state' => $state
         ]);
-    } elseif ($action === 'stack_container') {
+    } elseif ($action === 'assign_slot') {
+        // Tahap 3 (Yard Planner): Menetapkan koordinat slot tujuan (Blok-Bay-Row-Tier) TANPA mengeksekusi alat berat;
+        // status kontainer tetap 'in_transit'/'on_rail' agar muncul sebagai Work Order Lift-Off di halaman Alat Berat (Tahap 4)!
+        $val = yard_validate_slot($pdo, $toBlock, $toBay, $toRow, $toTier, $ctr);
+        if (!$val['ok']) {
+            yard_json_out(['success' => false, 'message' => $val['message']], 409);
+        }
+
+        // Cegah reservasi ganda oleh kontainer in_transit lain yang sudah memesan koordinat sama
+        $chkRes = $pdo->prepare("SELECT container_number FROM containers WHERE status IN ('in_transit','on_rail') AND UPPER(block) = ? AND CAST(bay AS UNSIGNED) = ? AND CAST(`row` AS UNSIGNED) = ? AND CAST(tier AS UNSIGNED) = ? AND container_number <> ? LIMIT 1");
+        $chkRes->execute([$val['block'], (int)$val['bay'], (int)$val['row'], (int)$val['tier'], $ctr]);
+        $otherRes = $chkRes->fetchColumn();
+        if ($otherRes) {
+            yard_json_out(['success' => false, 'message' => "Slot {$val['code']} sudah dialokasikan untuk Work Order kontainer {$otherRes}. Pilih slot kosong lain."], 409);
+        }
+
+        $nextStat = ($cur['status'] === 'on_rail') ? 'on_rail' : 'in_transit';
+        $planner  = trim((string)($in['operator_name'] ?? 'Yard Planner CIDP'));
+
+        $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE id = ?")
+            ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $nextStat, $cur['id']]);
+
+        // Pastikan Work Order tercatat di tabel work_orders
+        $woNo = 'WO-YRD-' . date('His') . '-' . rand(10, 99);
+        $woType = ($nextStat === 'on_rail') ? 'UNLOAD_RAIL_TO_YARD' : 'UNLOAD_TRUCK_TO_YARD';
+        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, status, notes)
+            VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, 'RS-01', 'QUEUED', ?)")
+            ->execute([$woNo, $ctr, $woType, $nextStat === 'on_rail' ? 'SIDING_KA' : 'GATE_IN', $val['block'], $val['bay'], $val['row'], $val['tier'], "Alokasi slot Yard Planner ({$val['code']})"]);
+
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('SLOT_ASSIGNED', ?, 'GATE', ?, ?, ?, ?, ?, 0, ?, NOW())")
+            ->execute([$ctr, $val['block'], $val['bay'], $val['row'], $val['tier'], $planner, "Yard Planner ({$planner}) mengalokasikan slot {$val['code']} -> Work Order {$woNo} dikirim ke halaman Alat Berat."]);
+
+        $state = get_live_twin_state($pdo, true);
+        yard_json_out([
+            'success' => true,
+            'message' => "Slot {$val['code']} berhasil ditetapkan untuk {$ctr}. Work Order Lift-Off telah dikirim ke halaman Alat Berat!",
+            'slot' => $val['code'],
+            'gravity_warning' => $val['gravity_warning'],
+            'state' => $state
+        ]);
+    } elseif ($action === 'stack_container' || $action === 'execute_lift_off') {
         $val = yard_validate_slot($pdo, $toBlock, $toBay, $toRow, $toTier, $ctr);
         if (!$val['ok']) {
             yard_json_out(['success' => false, 'message' => $val['message']], 409);
@@ -134,17 +176,50 @@ try {
 
         $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = 'in_yard', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE id = ?")
             ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $cur['id']]);
+        if (function_exists('cidp_recompute_container_holds')) {
+            cidp_recompute_container_holds($pdo, $ctr);
+        }
+
+        // LOGIKA FISIK REALISTIS: Begitu kontainer diturunkan (Lift-Off) ke Yard, truk pengantar (drop_off) langsung keluar sebagai CHASSIS KOSONG!
+        $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = 'OUT-03', gate_out_time = NOW(), weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = 'Selesai Antar -> Keluar Chassis Kosong', container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
+            ->execute([$ctr]);
+        $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') AND status <> 'COMPLETED'")
+            ->execute([$eqId, $opName, $ctr]);
 
         $updateEquipGps($pdo, $eqId, $val['block'], $toBay, $toRow);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('STACKING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 0, ?, NOW())")
-            ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $val['block'], $val['bay'], $val['row'], $val['tier'], $opName, "Stacking real-time oleh {$eqId} ({$opName}) dari {$fromBlock} ke {$val['code']}"]);
+        $stackFee = 325000.0;
+        $invNo = accrue_billing($pdo, $ctr, "Lift-Off Alat Berat ({$eqId}) & Stacking Blok {$val['block']}", 'storage_amount', $stackFee);
+
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('STACKING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
+            ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $val['block'], $val['bay'], $val['row'], $val['tier'], $opName, $stackFee, "Lift-Off oleh {$eqId} ({$opName}) ke {$val['code']}. Truk pengantar selesai tugas & langsung keluar sebagai chassis kosong."]);
 
         $state = get_live_twin_state($pdo, true);
         yard_json_out([
             'success' => true,
-            'message' => "Kontainer {$ctr} berhasil ditumpuk oleh {$eqId} di slot {$val['code']} (SSoT Matriks & 3D Twin tersinkron).",
+            'message' => "Lift-Off selesai: {$ctr} ditumpuk di {$val['code']} oleh {$eqId}. Truk pengantar langsung keluar kosong (tugas antar selesai).",
             'slot' => $val['code'],
             'gravity_warning' => $val['gravity_warning'],
+            'state' => $state
+        ]);
+    } elseif ($action === 'pick_for_outbound') {
+        $fromBlock = (string)($cur['block'] ?: 'A');
+        $fromBay   = (string)($cur['bay'] ?: '01');
+        $fromRow   = (string)($cur['row'] ?: '01');
+        $fromTier  = (string)($cur['tier'] ?: '01');
+        $fromStr   = "{$fromBlock}-B" . yard_format_coord($fromBay) . "-R" . yard_format_coord($fromRow) . "-T" . yard_format_coord($fromTier);
+
+        $updateEquipGps($pdo, $eqId, $fromBlock, (int)$fromBay, (int)$fromRow);
+        $pickFee = 250000.0;
+        $invNo = accrue_billing($pdo, $ctr, "Lift-On ({$eqId}) dari {$fromStr} ke Chassis Truk Outbound", 'lolo_amount', $pickFee);
+
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, operator_name, billable_amount, notes, created_at) VALUES ('LIFT_ON_OUTBOUND', ?, ?, ?, ?, ?, ?, 'GATE_OUT', ?, ?, ?, NOW())")
+            ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $opName, $pickFee, "Lift-On muat keluar oleh {$eqId} ({$opName}) dari slot {$fromStr} ke chassis truk menuju Gate-Out (Faktur {$invNo})"]);
+
+        $state = get_live_twin_state($pdo, true);
+        yard_json_out([
+            'success' => true,
+            'message' => "Lift-On selesai: {$ctr} dimuat ke chassis truk dari {$fromStr} oleh {$eqId} ({$opName}) & siap rilis Gate-Out.",
+            'from' => $fromStr,
             'state' => $state
         ]);
     } else {

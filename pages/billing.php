@@ -42,8 +42,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
 
             $billing_alert = [
                 'type' => 'success',
-                'title' => 'Pembayaran Faktur Dikonfirmasi (LUNAS / PAID)',
-                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas. Gate Out kini diizinkan merilis armada pengangkut."
+                'title' => 'Tahap 6 Selesai: Tagihan Terminal Lunas (PAID)',
+                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas. Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 7A: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
             ];
         } catch (Exception $e) {
             $billing_alert = ['type' => 'error', 'title' => 'Gagal Pembayaran Faktur', 'msg' => $e->getMessage()];
@@ -151,6 +151,115 @@ $billing_info = [
 <?php endif; ?>
 
 <div class="animate-fadeIn">
+    <!-- PANEL RINCIAN TAGIHAN OTOMATIS BERBASIS EVENT & FREE TIME (HANDLING, STORAGE, DEMURRAGE, DETENTION, CLEANING/REPAIR EIR) -->
+    <?php
+    $smart_invoices = [];
+    $tariffs_rows = [];
+    try {
+        ensure_integration_schema($pdo);
+        $smart_invoices = $pdo->query("SELECT * FROM billing_invoices ORDER BY (payment_status <> 'PAID') DESC, id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+        $tariffs_rows   = $pdo->query("SELECT * FROM billing_tariffs ORDER BY category")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+    ?>
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs mb-3 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-calculator text-[#0170b9]"></i>
+                    <span>Kalkulasi Otomatis Handling, Storage, Demurrage, Detention &amp; Repair (Sesuai EIR)</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Dihitung otomatis dari selisih timestamp Event terhadap Free Time; biaya kerusakan/cuci dibebankan langsung ke pihak yang tercatat pada <strong>EIR Digital</strong>.</p>
+            </div>
+            <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0">
+                Ke Rilis Gate-Out &rarr;
+            </a>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                    <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
+                        <th class="py-2 px-2.5">No. Invoice &amp; Kategori</th>
+                        <th class="py-2 px-2.5">Kontainer &amp; Pihak Tertagih</th>
+                        <th class="py-2 px-2.5 text-right">Handling / Storage</th>
+                        <th class="py-2 px-2.5 text-right">Demurrage / Detention</th>
+                        <th class="py-2 px-2.5 text-right">Cleaning / Repair (EIR)</th>
+                        <th class="py-2 px-2.5 text-right">Total (+PPN 11%)</th>
+                        <th class="py-2 px-2.5">Status</th>
+                        <th class="py-2 px-2.5 text-right">Pelunasan</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php if (empty($smart_invoices)): ?>
+                        <tr><td colspan="8" class="py-4 text-center text-slate-400">Belum ada faktur terbit.</td></tr>
+                    <?php else: foreach ($smart_invoices as $si):
+                        $hnd = (float)($si['lolo_amount'] ?? 0) + (float)($si['storage_amount'] ?? 0) + (float)($si['cfs_amount'] ?? 0) + (float)($si['reefer_amount'] ?? 0);
+                        $dd  = (float)($si['demurrage_amount'] ?? 0) + (float)($si['detention_amount'] ?? 0);
+                        $rep = (float)($si['cleaning_repair_amount'] ?? 0);
+                        $paid = ($si['payment_status'] === 'PAID');
+                    ?>
+                    <tr class="hover:bg-slate-50">
+                        <td class="py-2 px-2.5 font-mono">
+                            <div class="font-bold text-[#004b87]"><?= htmlspecialchars($si['invoice_number']) ?></div>
+                            <span class="text-[9.5px] font-bold text-slate-500"><?= htmlspecialchars($si['invoice_category'] ?? 'HANDLING') ?></span>
+                        </td>
+                        <td class="py-2 px-2.5">
+                            <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($si['container_number']) ?></div>
+                            <div class="text-[10.5px] text-slate-600 font-semibold">Beban: <?= htmlspecialchars($si['billable_party'] ?: $si['customer_name']) ?></div>
+                        </td>
+                        <td class="py-2 px-2.5 text-right font-mono">Rp <?= number_format($hnd, 0, ',', '.') ?></td>
+                        <td class="py-2 px-2.5 text-right font-mono <?= $dd > 0 ? 'font-bold text-amber-700' : 'text-slate-400' ?>">
+                            Rp <?= number_format($dd, 0, ',', '.') ?>
+                            <?php if ((int)($si['chargeable_days'] ?? 0) > 0): ?>
+                                <div class="text-[9.5px]">+<?= (int)$si['chargeable_days'] ?> hr (&gt;Free <?= (int)$si['free_time_days'] ?> hr)</div>
+                            <?php endif; ?>
+                        </td>
+                        <td class="py-2 px-2.5 text-right font-mono <?= $rep > 0 ? 'font-bold text-rose-700' : 'text-slate-400' ?>">Rp <?= number_format($rep, 0, ',', '.') ?></td>
+                        <td class="py-2 px-2.5 text-right font-mono font-black text-slate-900">Rp <?= number_format((float)$si['total_amount'], 0, ',', '.') ?></td>
+                        <td class="py-2 px-2.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold <?= $paid ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900' ?>">
+                                <?= $paid ? 'PAID (LUNAS)' : 'UNPAID (HOLD)' ?>
+                            </span>
+                        </td>
+                        <td class="py-2 px-2.5 text-right">
+                            <?php if (!$paid): ?>
+                                <button type="button" onclick="paySmartInvoice(<?= (int)$si['id'] ?>, '<?= htmlspecialchars($si['container_number'], ENT_QUOTES) ?>', this)" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
+                                    Bayar Lunas
+                                </button>
+                            <?php else: ?>
+                                <span class="text-[10.5px] font-bold text-emerald-700"><i class="fa-solid fa-check mr-1"></i>Lunas</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php endforeach; endif; ?>
+                </tbody>
+            </table>
+        </div>
+
+        <!-- Ringkasan Master Tarif & Free Time -->
+        <div class="pt-2 border-t border-slate-100 flex flex-wrap gap-2 text-[10.5px] text-slate-600">
+            <strong class="text-slate-800">Master Tarif &amp; Free Time:</strong>
+            <?php foreach ($tariffs_rows as $tf): ?>
+                <span class="px-2 py-0.5 rounded bg-slate-50 border border-slate-200 font-mono">
+                    <?= htmlspecialchars($tf['service_name']) ?>: 20'=Rp <?= number_format((float)$tf['rate_20ft']/1000, 0) ?>rb / 40'=Rp <?= number_format((float)$tf['rate_40ft']/1000, 0) ?>rb<?= (int)$tf['free_days'] > 0 ? " (Free {$tf['free_days']} hr)" : '' ?>
+                </span>
+            <?php endforeach; ?>
+        </div>
+    </div>
+    <script>
+    window.paySmartInvoice = function(invId, ctr, btn) {
+        return window.cidpTriggerAction({
+            title: 'Picu Callback Pembayaran Lunas (Payment Gateway)',
+            target: ctr + ' • Invoice #' + invId,
+            message: 'Konfirmasi pelunasan tagihan kontainer ' + ctr + ' dan lepas blokir BILLING_UNPAID tanpa me-refresh halaman?',
+            confirmText: 'Ya, Lunasi',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'pay_invoice_smart', invoice_id: invId, container_number: ctr }
+        });
+    };
+    </script>
+
     <!-- Header Modul: Compact Executive Style (Aligned with Sidebar) -->
     <div class="bg-white rounded-xl px-3 py-2 shadow-2xs border border-slate-200/80 mb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div class="flex items-center space-x-2.5">
@@ -258,6 +367,15 @@ $billing_info = [
                         </tr>
                     </thead>
                     <tbody class="text-[11.5px] text-slate-700 divide-y divide-slate-100">
+                        <?php if (empty($invoices)): ?>
+                        <tr data-empty-row>
+                            <td colspan="8" class="py-8 px-4 text-center text-slate-500">
+                                <i class="fa-solid fa-file-invoice-dollar text-2xl text-slate-300 mb-2 block"></i>
+                                <strong class="text-slate-800 block">Belum Ada Tagihan Layanan Terminal (Rp 0)</strong>
+                                <span class="text-xs text-slate-500">Terminal dimulai dari kondisi kosong. Faktur akan tercatat otomatis saat kontainer diproses mulai dari <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">Gerbang &amp; Timbang</a> dan <a href="dashboard.php?page=yard" class="text-[#0170b9] font-bold underline">Lapangan Yard</a>.</span>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
                         <?php foreach($invoices as $idx => $inv): ?>
                         <tr class="invoice-row hover:bg-orange-50/30 transition-colors" data-no="<?= strtolower($inv['no']) ?>" data-pelanggan="<?= strtolower($inv['pelanggan']) ?>" data-ctr="<?= strtolower($inv['ctr'] ?? '') ?>" data-status="<?= strtolower($inv['status']) ?>">
                             <td class="px-2.5 py-1.5 text-center font-mono text-slate-400" data-row-num><?= $idx + 1 ?></td>

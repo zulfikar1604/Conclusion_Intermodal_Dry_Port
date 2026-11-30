@@ -112,6 +112,27 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
             font-family: 'Plus Jakarta Sans', sans-serif;
         }
 
+        /* Anti-FOUC Mobile Logo Lock (mencegah logo membesar di layar HP sebelum JS selesai dimuat) */
+        .cidp-nav-logo {
+            height: 32px;
+            width: 32px;
+            max-height: 40px;
+            max-width: 40px;
+            object-fit: contain;
+        }
+        @media (min-width: 640px) {
+            .cidp-nav-logo {
+                height: 36px;
+                width: 36px;
+            }
+        }
+        @media (min-width: 1280px) {
+            .cidp-nav-logo {
+                height: 40px;
+                width: 40px;
+            }
+        }
+
         /* Custom Scrollbar */
         ::-webkit-scrollbar {
             width: 8px;
@@ -428,17 +449,17 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
         <div class="w-full max-w-[1840px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-14">
             
             <!-- BARIS ATAS: LOGO & UTILITAS PENCARIAN -->
-            <div class="flex items-center justify-between py-2 border-b border-slate-100">
+            <div class="flex items-center justify-between py-2.5 lg:py-2 lg:border-b lg:border-slate-100 gap-2">
                 
                 <!-- BRAND LOGO -->
-                <a href="index.php" class="flex items-center gap-2.5 sm:gap-3 group shrink-0">
-                    <img src="assets/img/logo.png" alt="Conclusion Logo" class="h-8.5 sm:h-9 xl:h-10 w-auto group-hover:scale-105 transition-transform">
-                    <div>
+                <a href="index.php" class="flex items-center gap-2 sm:gap-3 group min-w-0 shrink">
+                    <img src="assets/img/logo.png" alt="Conclusion Logo" width="36" height="36" class="cidp-nav-logo h-8 w-8 sm:h-9 sm:w-9 xl:h-10 xl:w-10 object-contain shrink-0 group-hover:scale-105 transition-transform">
+                    <div class="min-w-0">
                         <div class="flex items-center gap-1.5 sm:gap-2">
-                            <span class="font-black text-base xl:text-lg tracking-tight uppercase text-cdp-navy">CONCLUSION</span>
-                            <span class="text-[8.5px] xl:text-[9px] uppercase font-bold tracking-widest bg-orange-600 text-white px-2 py-0.5 rounded-full shadow-xs">CIDP</span>
+                            <span class="font-black text-sm sm:text-base xl:text-lg tracking-tight uppercase text-cdp-navy leading-none">CONCLUSION</span>
+                            <span class="text-[8px] sm:text-[8.5px] xl:text-[9px] uppercase font-bold tracking-widest bg-orange-600 text-white px-1.5 sm:px-2 py-0.5 rounded-full shadow-xs shrink-0">CIDP</span>
                         </div>
-                        <div class="text-[9.5px] xl:text-[10px] font-medium tracking-wide text-slate-500 whitespace-nowrap">Intermodal Dry Port &bull; 35 Ha Hub</div>
+                        <div class="text-[9px] sm:text-[9.5px] xl:text-[10px] font-medium tracking-wide text-slate-500 truncate mt-0.5">Intermodal Dry Port &bull; 35 Ha Hub</div>
                     </div>
                 </a>
 
@@ -465,10 +486,23 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                     </div>
                 </div>
 
-                <!-- BURGER MENU BUTTON (Mobile) -->
-                <button onclick="toggleMobileMenu()" class="lg:hidden p-2 text-slate-700 hover:text-orange-600 focus:outline-none">
-                    <i class="fa-solid fa-bars text-xl" id="burgerIcon"></i>
-                </button>
+                <!-- MOBILE CTA + BURGER MENU BUTTON -->
+                <div class="flex lg:hidden items-center gap-1.5 shrink-0">
+                    <?php if ($isLoggedIn): ?>
+                        <a href="dashboard.php" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] shadow-xs">
+                            <i class="fa-solid fa-gauge-high text-[10px]"></i>
+                            <span>Dashboard</span>
+                        </a>
+                    <?php else: ?>
+                        <button type="button" onclick="openLoginModal()" class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-full bg-orange-600 hover:bg-orange-700 text-white font-bold text-[11px] shadow-xs">
+                            <i class="fa-solid fa-right-to-bracket text-[10px]"></i>
+                            <span>Masuk</span>
+                        </button>
+                    <?php endif; ?>
+                    <button onclick="toggleMobileMenu()" class="p-2 text-slate-700 hover:text-orange-600 focus:outline-none" aria-label="Menu">
+                        <i class="fa-solid fa-bars text-xl" id="burgerIcon"></i>
+                    </button>
+                </div>
             </div>
 
             <!-- BARIS BAWAH: NAVIGASI UTAMA & TOMBOL MASUK PORTAL -->
@@ -1598,7 +1632,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 <!-- Col 1: Corporate Profile & Certifications (lg:col-span-4) -->
                 <div class="lg:col-span-4 space-y-4">
                     <div class="flex items-center gap-3">
-                        <img src="assets/img/logo.png" alt="Conclusion Logo" class="h-11 w-auto bg-white/10 rounded-xl p-1.5 border border-white/10">
+                        <img src="assets/img/logo.png" alt="Conclusion Logo" width="44" height="44" style="height:44px;width:44px;" class="h-11 w-11 object-contain shrink-0 bg-white/10 rounded-xl p-1.5 border border-white/10">
                         <div>
                             <span class="font-black text-lg tracking-tight uppercase text-white block leading-tight">CONCLUSION</span>
                             <div class="text-[10px] text-orange-400 font-bold uppercase tracking-wider" data-i18n-html="foot_platform">Intermodal Dry Port &bull; DPMS Platform</div>
@@ -1786,7 +1820,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
             </button>
 
             <div class="px-6 pt-6 pb-2 text-center">
-                <img src="assets/img/logo.png" alt="Conclusion Logo" class="w-10 h-10 object-contain mx-auto mb-2">
+                <img src="assets/img/logo.png" alt="Conclusion Logo" width="40" height="40" style="width:40px;height:40px;" class="w-10 h-10 object-contain mx-auto mb-2">
                 <h3 class="font-bold text-sm text-slate-900" data-i18n="login_modal_title">Masuk Portal DPMS</h3>
             </div>
 

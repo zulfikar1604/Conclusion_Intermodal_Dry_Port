@@ -13,6 +13,10 @@ if (!isset($_SESSION['login']) || $_SESSION['login'] !== true) {
 require_once __DIR__ . '/config/i18n.php';
 
 require_once __DIR__ . '/connection.php';
+require_once __DIR__ . '/api/preadvice_helper.php';
+if (isset($pdo) && $pdo instanceof PDO) {
+    ensure_integration_schema($pdo);
+}
 $db_stats = [
     'containers_in_yard' => 0,
     'total_containers' => 0,
@@ -351,8 +355,9 @@ $tanggal_sekarang = get_localized_date($current_lang);
         <main class="flex-1 overflow-x-hidden overflow-y-auto cdp-batik-canvas relative" style="container-type: inline-size; container-name: cidp-main;">
             <div class="p-3 sm:p-4 lg:p-5 xl:p-6 w-full space-y-3.5 sm:space-y-4">
 
-                <!-- Strip Status Eksekutif: "Apakah operasi sehat?" (khusus halaman operasional; AI Agent tampil clean chat) -->
-                <?php if ($page !== 'ai_agent') { include_once __DIR__ . '/components/exec_status.php'; } ?>
+                <!-- Strip Status Eksekutif untuk Pusat Kendali; Penunjuk Estafet Alur untuk Halaman Stasiun Operasional -->
+                <?php if (in_array($page, ['beranda', 'twin', 'simulator', 'settings'], true)) { include_once __DIR__ . '/components/exec_status.php'; } ?>
+                <?php include_once __DIR__ . '/components/flow_banner.php'; ?>
 
                 <?php if ($page === 'beranda'): ?>
                     <?php include_once __DIR__ . '/pages/beranda.php'; ?>
@@ -368,6 +373,8 @@ $tanggal_sekarang = get_localized_date($current_lang);
                     <?php include_once __DIR__ . '/pages/trucking.php'; ?>
                 <?php elseif ($page === 'alat'): ?>
                     <?php include_once __DIR__ . '/pages/alat.php'; ?>
+                <?php elseif ($page === 'empty_depot'): ?>
+                    <?php include_once __DIR__ . '/pages/empty_depot.php'; ?>
                 <?php elseif ($page === 'simulator'): ?>
                     <?php include_once __DIR__ . '/pages/simulator.php'; ?>
                 <?php elseif ($page === 'gate'): ?>
@@ -413,6 +420,6 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <!-- Dashboard UI & Live Clock Scripts -->
     <script src="assets/js/table-tools.js?v=20261118a"></script>
     <script src="assets/js/dashboard.js?v=20261118b"></script>
-    <script src="assets/js/action-guard.js?v=20261120a"></script>
+    <script src="assets/js/action-guard.js?v=20261130b"></script>
 </body>
 </html>

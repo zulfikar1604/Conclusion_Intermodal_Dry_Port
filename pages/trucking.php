@@ -98,7 +98,15 @@ foreach ($raw_trucks as $idx => $t) {
 }
 
 // 2. Head Truck Langsir Internal (Terminal Tractor / Shunting Truck CIDP 35 Ha)
-// Armada ini bekerja murni di dalam terminal (Siding KA ↔ Yard ↔ CFS) tanpa pernah keluar ke jalan raya
+// Hanya aktif membawa kontainer jika di dalam terminal sudah ada kontainer aktif; jika terminal kosong tampil Siaga Standby
+$active_inside_boxes = [];
+try {
+    $active_inside_boxes = $pdo->query("SELECT container_number, block FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id DESC LIMIT 2")->fetchAll(PDO::FETCH_ASSOC);
+} catch (Exception $e) {}
+
+$tt1_box = $active_inside_boxes[0]['container_number'] ?? null;
+$tt2_box = $active_inside_boxes[1]['container_number'] ?? null;
+
 $internal_trucks = [
     [
         'id' => 901,
@@ -110,21 +118,21 @@ $internal_trucks = [
         'driver_name' => 'Yusuf Hakim',
         'driver_sim' => 'Lisensi Operator VMT #OP-014',
         'company' => 'CIDP Terminal Fleet (Internal)',
-        'container_number' => 'TCLU8192031',
-        'status' => 'in_yard',
+        'container_number' => $tt1_box,
+        'status' => $tt1_box ? 'in_yard' : 'queuing',
         'mission_type' => 'shunting_rail_cfs',
-        'mission_label' => 'Langsir KA Siding ↔ CFS Rampa',
+        'mission_label' => $tt1_box ? 'Langsir KA Siding ↔ CFS Rampa' : 'Siaga Standby (Terminal Kosong)',
         'target_route' => 'Rel Siding Pasoso ↔ CFS Rampa D2',
-        'do_number' => 'SHNT-2026/KA-CFS/041',
+        'do_number' => $tt1_box ? 'SHNT-2026/KA-CFS/041' : '-',
         'gate_lane' => 'Jalur Sirkulasi Internal 35 Ha',
-        'current_location' => 'Jalur Sirkulasi Internal Siding KA ↔ CFS Gudang',
-        'handling_equipment' => 'RTG-01 Pasoso (Lift-On Rel)',
+        'current_location' => $tt1_box ? 'Jalur Sirkulasi Internal Siding KA ↔ CFS Gudang' : 'Pool Parkir Alat Berat (Idle)',
+        'handling_equipment' => $tt1_box ? 'RTG-01 Pasoso' : 'Standby Idle',
         'weight_tare' => 8200,
-        'weight_net' => 22400,
-        'weight_gross' => 30600,
-        'gate_in_time' => date('Y-m-d H:i:s', strtotime('-45 minutes')),
+        'weight_net' => $tt1_box ? 22400 : 0,
+        'weight_gross' => $tt1_box ? 30600 : 8200,
+        'gate_in_time' => $tt1_box ? date('Y-m-d H:i:s', strtotime('-15 minutes')) : null,
         'gate_out_time' => null,
-        'tat_text' => '8.5 Menit (Siklus Langsir)'
+        'tat_text' => $tt1_box ? '8.5 Menit (Siklus Langsir)' : 'Siaga Standby'
     ],
     [
         'id' => 902,
@@ -136,21 +144,21 @@ $internal_trucks = [
         'driver_name' => 'Bambang Hermawan',
         'driver_sim' => 'Lisensi Operator VMT #OP-015',
         'company' => 'CIDP Terminal Fleet (Internal)',
-        'container_number' => 'TEMU7718290',
-        'status' => 'in_yard',
+        'container_number' => $tt2_box,
+        'status' => $tt2_box ? 'in_yard' : 'queuing',
         'mission_type' => 'shunting_yard_cfs',
-        'mission_label' => 'Langsir Yard ↔ CFS Rampa',
+        'mission_label' => $tt2_box ? 'Langsir Yard ↔ CFS Rampa' : 'Siaga Standby (Terminal Kosong)',
         'target_route' => 'Stacking Blok C ↔ CFS Rampa D4',
-        'do_number' => 'SHNT-2026/YARD-CFS/089',
+        'do_number' => $tt2_box ? 'SHNT-2026/YARD-CFS/089' : '-',
         'gate_lane' => 'Jalur Sirkulasi Internal 35 Ha',
-        'current_location' => 'Rampa D4 Gudang Konsolidasi CFS',
-        'handling_equipment' => 'RS-02 (Agus Setiawan)',
+        'current_location' => $tt2_box ? 'Rampa D4 Gudang Konsolidasi CFS' : 'Pool Parkir Alat Berat (Idle)',
+        'handling_equipment' => $tt2_box ? 'RS-02 (Agus Setiawan)' : 'Standby Idle',
         'weight_tare' => 8400,
-        'weight_net' => 19800,
-        'weight_gross' => 28200,
-        'gate_in_time' => date('Y-m-d H:i:s', strtotime('-25 minutes')),
+        'weight_net' => $tt2_box ? 19800 : 0,
+        'weight_gross' => $tt2_box ? 28200 : 8400,
+        'gate_in_time' => $tt2_box ? date('Y-m-d H:i:s', strtotime('-10 minutes')) : null,
         'gate_out_time' => null,
-        'tat_text' => '7.2 Menit (Siklus Langsir)'
+        'tat_text' => $tt2_box ? '7.2 Menit (Siklus Langsir)' : 'Siaga Standby'
     ],
     [
         'id' => 903,
@@ -209,9 +217,147 @@ foreach ($trucks as $t) {
     }
 }
 $total_trucks = count($trucks);
+$appointments_list = [];
+$pickup_ready_ctrs = [];
+try {
+    ensure_integration_schema($pdo);
+    $appointments_list = $pdo->query("SELECT * FROM truck_appointments ORDER BY id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
+    $pickup_ready_ctrs = $pdo->query("SELECT container_number, flow_direction, load_status, lifecycle_state, shipping_line, booking_bl_number FROM containers WHERE status IN ('in_yard','expected') ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {}
 ?>
 
 <div class="space-y-4">
+
+    <!-- PANEL APPOINTMENT TRUK (MENCEGAH PENUMPUKAN ANTREAN GATE - ALUR 3.1.6 & 3.4.3) -->
+    <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-3">
+            <div>
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-calendar-check text-[#0170b9]"></i>
+                    <span>Appointment Slot Kedatangan &amp; Penjemputan Truk</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Perusahaan trucking wajib memesan jendela waktu (2 jam) untuk Jemput Impor, Antar Ekspor, Empty Return, atau Empty Pickup agar Gate tidak menumpuk.</p>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-bold shrink-0">
+                <?= count($appointments_list) ?> Slot Terdaftar
+            </span>
+        </div>
+
+        <form onsubmit="submitTruckAppointment(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Jenis Appointment</label>
+                <select id="aptType" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                    <option value="IMPORT_PICKUP">Jemput Kontainer Impor (Isi)</option>
+                    <option value="EMPTY_PICKUP">Jemput Empty Release (Ekspor)</option>
+                    <option value="EXPORT_DROP">Antar Kontainer Isi Ekspor</option>
+                    <option value="EMPTY_RETURN">Antar Empty Return (Eks-Impor)</option>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Nomor Truk *</label>
+                <input type="text" id="aptPlate" required placeholder="B 9788 CKR" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Sopir &amp; Perusahaan</label>
+                <input type="text" id="aptDriver" value="Dedi Kurniawan - PT Mitra Trans" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nomor Kontainer</label>
+                <input type="text" id="aptCtr" list="aptCtrList" placeholder="Pilih / ketik nomor box" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                <datalist id="aptCtrList">
+                    <?php foreach ($pickup_ready_ctrs as $pc): ?>
+                        <option value="<?= htmlspecialchars($pc['container_number']) ?>"><?= htmlspecialchars($pc['flow_direction'] . ' • ' . $pc['lifecycle_state']) ?></option>
+                    <?php endforeach; ?>
+                </datalist>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Ref D/O / Booking / RO</label>
+                <input type="text" id="aptRef" placeholder="DO-MAEU-701 / RO-..." class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+            </div>
+            <div class="flex items-end">
+                <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5">
+                    <i class="fa-solid fa-plus"></i>
+                    <span>Booking Slot</span>
+                </button>
+            </div>
+        </form>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                    <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10.5px] uppercase">
+                        <th class="py-2 px-2.5 font-extrabold">Kode Slot</th>
+                        <th class="py-2 px-2.5 font-extrabold">Jenis Pergerakan</th>
+                        <th class="py-2 px-2.5 font-extrabold">Armada &amp; Sopir</th>
+                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Dokumen</th>
+                        <th class="py-2 px-2.5 font-extrabold">Jendela Waktu</th>
+                        <th class="py-2 px-2.5 font-extrabold">Status</th>
+                        <th class="py-2 px-2.5 font-extrabold text-right">Lanjut</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php if (empty($appointments_list)): ?>
+                        <tr><td colspan="7" class="py-4 text-center text-slate-400">Belum ada slot appointment truk terjadwal.</td></tr>
+                    <?php else: foreach ($appointments_list as $ap): ?>
+                        <tr class="hover:bg-slate-50/80">
+                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($ap['appointment_code']) ?></td>
+                            <td class="py-2 px-2.5 font-bold text-slate-800"><?= htmlspecialchars($ap['appointment_type']) ?></td>
+                            <td class="py-2 px-2.5">
+                                <div class="font-mono font-bold text-slate-900"><?= htmlspecialchars($ap['truck_plate']) ?></div>
+                                <div class="text-[10.5px] text-slate-500"><?= htmlspecialchars($ap['driver_name'] . ' • ' . $ap['trucking_company']) ?></div>
+                            </td>
+                            <td class="py-2 px-2.5 font-mono">
+                                <span class="font-bold text-slate-900"><?= htmlspecialchars($ap['container_number'] ?: '-') ?></span>
+                                <?php if (!empty($ap['booking_or_ro_number'])): ?>
+                                    <span class="block text-[10px] text-slate-500"><?= htmlspecialchars($ap['booking_or_ro_number']) ?></span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="py-2 px-2.5 text-[11px] font-mono text-slate-700">
+                                <?= date('d/m H:i', strtotime($ap['slot_start'])) ?> &ndash; <?= date('H:i', strtotime($ap['slot_end'])) ?>
+                            </td>
+                            <td class="py-2 px-2.5">
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $ap['status'] === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : ($ap['status'] === 'CHECKED_IN' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800') ?>">
+                                    <?= htmlspecialchars($ap['status']) ?>
+                                </span>
+                            </td>
+                            <td class="py-2 px-2.5 text-right">
+                                <a href="dashboard.php?page=gate&ctr=<?= urlencode((string)$ap['container_number']) ?>&plate=<?= urlencode((string)$ap['truck_plate']) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1">
+                                    <span>Proses di Gate</span>
+                                    <i class="fa-solid fa-arrow-right text-[9px]"></i>
+                                </a>
+                            </td>
+                        </tr>
+                    <?php endforeach; endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <script>
+    window.submitTruckAppointment = function(ev) {
+        ev.preventDefault();
+        const rawDrv = document.getElementById('aptDriver').value || 'Sopir Mitra';
+        const parts = rawDrv.split('-');
+        const plate = document.getElementById('aptPlate').value.trim().toUpperCase();
+        const tp = document.getElementById('aptType').value;
+        return window.cidpTriggerAction({
+            title: 'Konfirmasi Booking Slot Appointment Truk',
+            target: plate + ' (' + tp + ')',
+            message: 'Daftarkan slot kedatangan/penjemputan untuk armada ' + plate + ' tanpa me-refresh halaman?',
+            confirmText: 'Ya, Booking Slot',
+            cancelText: 'Tidak',
+            btn: ev.submitter,
+            payload: {
+                action: 'create_appointment',
+                appointment_type: tp,
+                truck_plate: plate,
+                driver_name: (parts[0] || 'Sopir').trim(),
+                trucking_company: (parts[1] || 'PT Trucking Mitra').trim(),
+                container_number: document.getElementById('aptCtr').value,
+                booking_or_ro_number: document.getElementById('aptRef').value
+            }
+        });
+    };
+    </script>
 
     <!-- Header & Subtitle (Executive Compact) -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white px-3.5 py-2.5 rounded-xl border border-slate-200/80 shadow-2xs">

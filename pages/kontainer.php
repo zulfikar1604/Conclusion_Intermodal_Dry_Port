@@ -60,10 +60,33 @@ $destinations = [
 $gate_lanes_catalog = cidp_gate_lane_catalog();
 $inbound_lanes_list = array_values(array_filter($gate_lanes_catalog, fn($l) => $l['direction'] === 'IN'));
 $ctr_truck_lane_map = [];
+$ctr_last_event_map = [];
+$ctr_unpaid_map     = [];
 try {
-    $tl_stmt = $pdo->query("SELECT container_number, gate_lane FROM trucks WHERE container_number IS NOT NULL AND gate_lane IS NOT NULL ORDER BY id ASC");
+    $tl_stmt = $pdo->query("SELECT container_number, gate_lane, license_plate FROM trucks WHERE container_number IS NOT NULL ORDER BY id ASC");
     foreach ($tl_stmt->fetchAll(PDO::FETCH_ASSOC) as $tlr) {
-        $ctr_truck_lane_map[strtoupper(trim((string)$tlr['container_number']))] = cidp_normalize_gate_lane($tlr['gate_lane'], 'IN');
+        $kCn = strtoupper(trim((string)$tlr['container_number']));
+        if (!empty($tlr['gate_lane'])) {
+            $ctr_truck_lane_map[$kCn] = cidp_normalize_gate_lane($tlr['gate_lane'], 'IN');
+        }
+        if (!empty($tlr['license_plate'])) {
+            $ctr_last_event_map[$kCn]['plate'] = $tlr['license_plate'];
+        }
+    }
+    $ev_stmt = $pdo->query("SELECT container_number, event_type, equipment_id, operator_name, created_at FROM yard_events WHERE container_number IS NOT NULL AND container_number <> '-' ORDER BY id ASC");
+    foreach ($ev_stmt->fetchAll(PDO::FETCH_ASSOC) as $evr) {
+        $kCn = strtoupper(trim((string)$evr['container_number']));
+        $ctr_last_event_map[$kCn]['event_type'] = $evr['event_type'];
+        if (!empty($evr['equipment_id'])) $ctr_last_event_map[$kCn]['equip'] = $evr['equipment_id'];
+        if (!empty($evr['operator_name'])) $ctr_last_event_map[$kCn]['operator'] = $evr['operator_name'];
+        $ctr_last_event_map[$kCn]['time'] = $evr['created_at'];
+        if (in_array($evr['event_type'], ['LIFT_ON_OUTBOUND','PICKING_OUTBOUND'], true)) {
+            $ctr_last_event_map[$kCn]['lifton_done'] = true;
+        }
+    }
+    $ub_stmt = $pdo->query("SELECT container_number, COUNT(*) AS cnt FROM billing_invoices WHERE payment_status <> 'PAID' GROUP BY container_number");
+    foreach ($ub_stmt->fetchAll(PDO::FETCH_ASSOC) as $ubr) {
+        $ctr_unpaid_map[strtoupper(trim((string)$ubr['container_number']))] = (int)$ubr['cnt'];
     }
 } catch (Exception $e) {}
 
@@ -86,20 +109,99 @@ foreach ($containers as $idx => &$c) {
     $c['origin'] = $origins[$idx % count($origins)];
     $c['destination'] = $destinations[$idx % count($destinations)];
     $ctrKey = strtoupper(trim((string)($c['container_number'] ?? '')));
+    $evMeta = $ctr_last_event_map[$ctrKey] ?? [];
+    $unpaidCnt = $ctr_unpaid_map[$ctrKey] ?? 0;
     $laneCode = $ctr_truck_lane_map[$ctrKey]
         ?? (($c['cargo_type'] === 'reefer' || $c['cargo_type'] === 'dg')
             ? 'IN-06'
             : ($c['cargo_type'] === 'empty' ? 'IN-05' : $inbound_lanes_list[$idx % count($inbound_lanes_list)]['code']));
     $c['inbound_gate'] = $gate_lanes_catalog[$laneCode]['name'] ?? $laneCode;
-    $c['inbound_truck'] = $truck_plates[$idx % count($truck_plates)];
-    $c['handling_equipment'] = ($c['cargo_type'] === 'reefer') ? 'RS-03 (Rudi H.)' : $reach_stackers[$idx % count($reach_stackers)];
+    $c['inbound_truck'] = $evMeta['plate'] ?? $truck_plates[$idx % count($truck_plates)];
+    $c['handling_equipment'] = !empty($evMeta['equip'])
+        ? ($evMeta['equip'] . (!empty($evMeta['operator']) ? ' (' . $evMeta['operator'] . ')' : ''))
+        : (($c['cargo_type'] === 'reefer') ? 'RS-03 (Rudi H.)' : $reach_stackers[$idx % count($reach_stackers)]);
     $c['commodity'] = ($c['cargo_type'] === 'reefer') ? 'Frozen Seafood (-18.5°C)' : 
                       (($c['cargo_type'] === 'dg') ? 'Chemical Class 3 Flammable' : 
                       (($c['cargo_type'] === 'empty') ? 'Empty Container' : 'Automotive Spare Parts'));
+
+    // Penentuan State Machine Kontainer Isi vs Kontainer Kosong (Section 5)
+    $stRaw     = $c['status'] ?? 'in_yard';
+    $loadStat  = $c['load_status'] ?? (($c['cargo_type'] ?? '') === 'empty' ? 'EMPTY' : 'FULL');
+    $flowDir   = $c['flow_direction'] ?? ($loadStat === 'EMPTY' ? 'EMPTY_RETURN' : 'IMPORT_FULL');
+    $lifeState = $c['lifecycle_state'] ?? 'IN_YARD';
+    $holdsStr  = $c['hold_flags'] ?? '';
+    $sppbOk    = (($c['customs_status'] ?? '') === 'SPPB_CLEARED');
+    $doOk      = (($c['do_status'] ?? 'RELEASED') === 'RELEASED');
+
+    if ($loadStat === 'EMPTY') {
+        if ($lifeState === 'CLEANING' || $lifeState === 'REPAIR' || $lifeState === 'DAMAGED_HOLD') {
+            $c['stage_label'] = "EMPTY • {$lifeState} (Workshop)";
+            $c['stage_cls']   = 'bg-amber-100 text-amber-900 border-amber-300';
+            $c['next_action'] = ['lbl' => 'Selesai Repair', 'url' => 'dashboard.php?page=empty_depot&tab=inspection', 'cls' => 'bg-amber-600 hover:bg-amber-700 text-white'];
+        } elseif ($lifeState === 'AVAILABLE') {
+            $c['stage_label'] = 'EMPTY • AVAILABLE (Siap Alokasi / Street Turn)';
+            $c['stage_cls']   = 'bg-emerald-50 text-emerald-800 border-emerald-300';
+            $c['next_action'] = ['lbl' => 'Alokasi / Street Turn', 'url' => 'dashboard.php?page=empty_depot&tab=release', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
+        } elseif ($lifeState === 'RESERVED') {
+            $c['stage_label'] = 'EMPTY • RESERVED (Siap Empty Gate-Out)';
+            $c['stage_cls']   = 'bg-blue-50 text-[#004b87] border-blue-200';
+            $c['next_action'] = ['lbl' => 'Empty Gate-Out', 'url' => 'dashboard.php?page=gate', 'cls' => 'bg-[#004b87] hover:bg-[#0170b9] text-white'];
+        } elseif ($stRaw === 'gate_out' || $lifeState === 'EMPTY_GATE_OUT' || $lifeState === 'REPOSITION_OUTBOUND') {
+            $c['stage_label'] = "EMPTY • {$lifeState}";
+            $c['stage_cls']   = 'bg-slate-200 text-slate-800 border-slate-300';
+            $c['next_action'] = null;
+        } else {
+            $c['stage_label'] = "EMPTY • {$lifeState}";
+            $c['stage_cls']   = 'bg-sky-100 text-sky-900 border-sky-200';
+            $c['next_action'] = ['lbl' => 'Work Order Alat', 'url' => 'dashboard.php?page=alat', 'cls' => 'bg-[#0170b9] text-white'];
+        }
+    } else {
+        if ($lifeState === 'PORT_GATE_IN_CONFIRMED' || $stRaw === 'departed') {
+            $c['stage_label'] = "EKSPOR • {$lifeState}";
+            $c['stage_cls']   = 'bg-emerald-100 text-emerald-900 border-emerald-300';
+            $c['next_action'] = $lifeState === 'DEPARTED' ? ['lbl' => 'Konfirmasi Pelabuhan', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-emerald-600 text-white'] : null;
+        } elseif ($stRaw === 'gate_out') {
+            $c['stage_label'] = 'IMPOR • GATE_OUT (Detention Aktif)';
+            $c['stage_cls']   = 'bg-slate-200 text-slate-800 border-slate-300';
+            $c['next_action'] = ['lbl' => 'Cek Return Empty', 'url' => 'dashboard.php?page=empty_depot', 'cls' => 'bg-slate-700 text-white'];
+        } elseif ($stRaw === 'in_transit') {
+            $c['stage_label'] = "{$flowDir} • GATE_IN (Menunggu Alat)";
+            $c['stage_cls']   = 'bg-indigo-100 text-indigo-800 border-indigo-300';
+            $c['next_action'] = ['lbl' => 'Work Order Alat', 'url' => 'dashboard.php?page=alat', 'cls' => 'bg-indigo-600 hover:bg-indigo-700 text-white'];
+        } elseif ($stRaw === 'on_rail') {
+            $c['stage_label'] = "{$flowDir} • LOADED TO RAIL";
+            $c['stage_cls']   = 'bg-blue-100 text-[#004b87] border-blue-300';
+            $c['next_action'] = ['lbl' => 'Berangkatkan Manifest', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-[#004b87] text-white'];
+        } elseif (!$sppbOk || ($flowDir === 'IMPORT_FULL' && !$doOk)) {
+            $c['stage_label'] = "HOLD • " . ($holdsStr ?: 'Menunggu SPPB / D/O');
+            $c['stage_cls']   = 'bg-rose-50 text-rose-800 border-rose-200';
+            $c['next_action'] = ['lbl' => 'Urus BC / D/O', 'url' => 'dashboard.php?page=customs', 'cls' => 'bg-rose-600 hover:bg-rose-700 text-white'];
+        } elseif ($unpaidCnt > 0) {
+            $c['stage_label'] = 'HOLD • BILLING UNPAID';
+            $c['stage_cls']   = 'bg-amber-50 text-amber-800 border-amber-200';
+            $c['next_action'] = ['lbl' => 'Bayar Billing', 'url' => 'dashboard.php?page=billing&search=' . urlencode($c['container_number']), 'cls' => 'bg-amber-500 hover:bg-amber-600 text-white'];
+        } elseif ($flowDir === 'EXPORT_FULL') {
+            $c['stage_label'] = 'RELEASED • Siap Muat Kereta/Truk';
+            $c['stage_cls']   = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+            $c['next_action'] = ['lbl' => 'Muat Manifest', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
+        } else {
+            $c['stage_label'] = 'RELEASED • Siap Gate-Out Impor';
+            $c['stage_cls']   = 'bg-emerald-50 text-emerald-800 border-emerald-200';
+            $c['next_action'] = ['lbl' => 'Rilis Gate-Out', 'url' => 'dashboard.php?page=gate', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
+        }
+    }
 }
 unset($c);
 
 $total_containers = count($containers);
+$sum_dwell_h = 0;
+$cnt_sppb_ok = 0;
+foreach ($containers as $ccItem) {
+    $sum_dwell_h += (float)($ccItem['hours_in_yard'] ?? 0);
+    if (($ccItem['customs_status'] ?? '') === 'SPPB_CLEARED') $cnt_sppb_ok++;
+}
+$avg_dwell_days_disp = $total_containers > 0 ? number_format(round(($sum_dwell_h / $total_containers) / 24, 1), 1, '.', '') : '0.0';
+$sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok / $total_containers) * 100, 1), 1, '.', '') . '%' : '0%';
 ?>
 
 <div class="space-y-2.5 animate-fadeIn pb-12">
@@ -142,6 +244,37 @@ $total_containers = count($containers);
         </div>
     </div>
 
+    <!-- DIAGRAM STATE MACHINE KONTAINER ISI & KONTAINER KOSONG (SECTION 5) -->
+    <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5 mb-2.5 text-xs">
+        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
+            <div class="font-extrabold text-[#004b87] flex items-center justify-between">
+                <span><i class="fa-solid fa-box mr-1"></i>State Machine Kontainer Isi (Impor &amp; Ekspor)</span>
+                <span class="text-[10px] font-mono text-slate-500">HOLD memblokir Gate-Out</span>
+            </div>
+            <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700">Expected</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800">Gate-In</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">In Yard</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200">Hold &rightleftarrows; Released</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">Gate-Out / Loaded to Rail &rarr; Departed</span>
+            </div>
+        </div>
+        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
+            <div class="font-extrabold text-emerald-800 flex items-center justify-between">
+                <span><i class="fa-solid fa-box-open mr-1"></i>State Machine Kontainer Kosong (Empty Management)</span>
+                <a href="dashboard.php?page=empty_depot" class="text-[10.5px] text-[#0170b9] hover:underline">Buka Modul Empty &rarr;</a>
+            </div>
+            <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-900">Empty Gate-In</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900">Inspection EIR</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-900">Clean / Repair</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">Available</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">Reserved</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-purple-50 text-purple-900">Empty Gate-Out / Reposisi</span>
+            </div>
+        </div>
+    </div>
+
     <!-- 4 KPI Summary Cards (Compact Executive Grid) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-2.5">
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-orange-200 transition-all flex items-center justify-between">
@@ -173,7 +306,7 @@ $total_containers = count($containers);
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-amber-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Rata-Rata Dwell Time</p>
-                <h3 class="text-[13.5px] font-extrabold text-amber-600 leading-tight">1.8 <span class="text-[9px] font-normal text-slate-400">Hari</span></h3>
+                <h3 class="text-[13.5px] font-extrabold text-amber-600 leading-tight"><?= $avg_dwell_days_disp ?> <span class="text-[9px] font-normal text-slate-400">Hari</span></h3>
                 <div class="mt-0.5 text-[9px] text-emerald-600 font-semibold"><i class="fa-solid fa-circle-check mr-1 text-[8px]"></i>Target (&lt; 3 Hari)</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -184,8 +317,8 @@ $total_containers = count($containers);
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-purple-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Kliring SPPB Bea Cukai</p>
-                <h3 class="text-[13.5px] font-extrabold text-emerald-600 leading-tight">94.7% <span class="text-[9px] font-normal text-slate-400">Cleared</span></h3>
-                <div class="mt-0.5 text-[9px] text-purple-600 font-semibold"><i class="fa-solid fa-barcode mr-1 text-[8px]"></i>RFID UHF Valid</div>
+                <h3 class="text-[13.5px] font-extrabold text-emerald-600 leading-tight"><?= $sppb_pct_disp ?> <span class="text-[9px] font-normal text-slate-400">Cleared</span></h3>
+                <div class="mt-0.5 text-[9px] text-purple-600 font-semibold"><i class="fa-solid fa-barcode mr-1 text-[8px]"></i><?= count($expected_containers) ?> Box di Pre-Gate</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-solid fa-shield-halved"></i>
@@ -301,13 +434,22 @@ $total_containers = count($containers);
                         <th class="py-2 px-2.5 font-semibold text-center w-10">No</th>
                         <th class="py-2 px-3 font-semibold">Nomor Kontainer</th>
                         <th class="py-2 px-3 font-semibold">Pemilik / Pengirim</th>
-                        <th class="py-2 px-3 font-semibold">Posisi di Yard</th>
-                        <th class="py-2 px-3 font-semibold">Rute (Asal ➔ Tujuan)</th>
-                        <th class="py-2 px-3 font-semibold">Status &amp; Dwell</th>
-                        <th class="py-2 px-3 font-semibold text-right">Aksi</th>
+                        <th class="py-2 px-3 font-semibold">Posisi &amp; Alat Eksekutor</th>
+                        <th class="py-2 px-3 font-semibold">Tahap Alur Saat Ini</th>
+                        <th class="py-2 px-3 font-semibold">Dwell &amp; Status BC</th>
+                        <th class="py-2 px-3 font-semibold text-right">Jejak &amp; Lanjut Tahap</th>
                     </tr>
                 </thead>
                 <tbody class="text-[11.5px] divide-y divide-slate-100">
+                    <?php if (empty($containers)): ?>
+                    <tr data-empty-row>
+                        <td colspan="7" class="py-8 px-4 text-center text-slate-500">
+                            <i class="fa-solid fa-boxes-stacked text-2xl text-slate-300 mb-2 block"></i>
+                            <strong class="text-slate-800 block">Di Dalam Terminal Saat Ini Kosong (0 Kontainer)</strong>
+                            <span class="text-xs text-slate-500">Seluruh <strong><?= count($expected_containers) ?> kontainer Pre-Advice</strong> masih berada di luar gerbang (panel atas). Klik <strong>Trigger Gate ANPR</strong> di atas atau buka <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">Gerbang &amp; Timbang</a> untuk memulai alur masuk.</span>
+                        </td>
+                    </tr>
+                    <?php endif; ?>
                     <?php foreach ($containers as $idx => $c): ?>
                         <?php
                         $badge_cargo = 'bg-blue-50 text-blue-700 border-blue-200';
@@ -315,8 +457,16 @@ $total_containers = count($containers);
                         elseif ($c['cargo_type'] === 'dg') $badge_cargo = 'bg-red-50 text-red-700 border-red-200';
                         elseif ($c['cargo_type'] === 'empty') $badge_cargo = 'bg-gray-100 text-gray-700 border-gray-300';
 
-                        // Format posisi ringkas
-                        $pos_text = "Blok {$c['block']} / B{$c['bay']}-R{$c['row']}-T{$c['tier']}";
+                        // Format posisi ringkas sesuai tahap kontainer di Dry Port
+                        if (($c['status'] ?? '') === 'in_transit') {
+                            $pos_text = 'Koridor Gate -> Menunggu Lift-Off';
+                        } elseif (($c['status'] ?? '') === 'on_rail') {
+                            $pos_text = 'Siding KA -> Menunggu Unloading';
+                        } elseif (($c['status'] ?? '') === 'gate_out') {
+                            $pos_text = 'Telah Keluar Terminal (EIR Out)';
+                        } else {
+                            $pos_text = "Blok {$c['block']} / B{$c['bay']}-R{$c['row']}-T{$c['tier']}";
+                        }
 
                         $json_detail = htmlspecialchars(json_encode([
                             'container_number' => $c['container_number'],
@@ -373,20 +523,21 @@ $total_containers = count($containers);
                                 </span>
                             </td>
 
-                            <!-- Posisi di Yard -->
+                            <!-- Posisi & Alat Eksekutor -->
                             <td class="py-1.5 px-3 whitespace-nowrap">
-                                <span class="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded text-[10px] border border-slate-200">
-                                    <?= $pos_text ?>
+                                <span class="font-mono font-bold text-slate-700 bg-slate-100 px-2 py-0.5 rounded text-[10px] border border-slate-200 block w-fit">
+                                    <?= htmlspecialchars($pos_text) ?>
+                                </span>
+                                <span class="text-[10px] text-slate-500 font-medium block mt-0.5">
+                                    <i class="fa-solid fa-truck-monster text-orange-500 mr-1 text-[9px]"></i><?= htmlspecialchars($c['handling_equipment']) ?>
                                 </span>
                             </td>
 
-                            <!-- Rute (Asal ➔ Tujuan) -->
+                            <!-- Tahap Alur Saat Ini -->
                             <td class="py-1.5 px-3 whitespace-nowrap">
-                                <div class="flex items-center space-x-1 text-[11px] text-slate-600 font-medium">
-                                    <span><?= htmlspecialchars($c['origin']) ?></span>
-                                    <i class="fa-solid fa-arrow-right text-[8.5px] text-slate-400"></i>
-                                    <span class="text-orange-600 font-bold"><?= htmlspecialchars($c['destination']) ?></span>
-                                </div>
+                                <span class="inline-flex items-center px-2 py-0.5 rounded-md text-[10px] font-extrabold border <?= $c['stage_cls'] ?>">
+                                    <?= htmlspecialchars($c['stage_label']) ?>
+                                </span>
                             </td>
 
                             <!-- Status & Dwell -->
@@ -398,18 +549,24 @@ $total_containers = count($containers);
                                     <?php if ($c['customs_status'] === 'SPPB_CLEARED'): ?>
                                         <span class="text-[9px] font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">SPPB</span>
                                     <?php else: ?>
-                                        <span class="text-[9px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200">Cek Fisik</span>
+                                        <span class="text-[9px] font-bold text-amber-800 bg-amber-50 px-1.5 py-0.2 rounded border border-amber-200"><?= htmlspecialchars($c['customs_status'] ?: 'PENDING') ?></span>
                                     <?php endif; ?>
                                 </div>
                             </td>
 
-                            <!-- Tombol Aksi Detail & Aksi Pintas Lintas Modul -->
+                            <!-- Tombol Aksi Detail & Lanjut Tahap -->
                             <td class="py-1.5 px-3 text-right whitespace-nowrap">
                                 <div class="inline-flex items-center space-x-1" onclick="event.stopPropagation()">
+                                    <?php if (!empty($c['next_action'])): ?>
+                                    <a href="<?= htmlspecialchars($c['next_action']['url']) ?>" class="px-2 py-1 rounded-md text-[10px] font-bold transition shadow-2xs inline-flex items-center gap-1 <?= $c['next_action']['cls'] ?>">
+                                        <span><?= htmlspecialchars($c['next_action']['lbl']) ?></span>
+                                        <i class="fa-solid fa-arrow-right text-[8.5px]"></i>
+                                    </a>
+                                    <?php endif; ?>
                                     <!-- Detail Modal Button -->
-                                    <button onclick='showJourneyModal(<?= $json_detail ?>)' class="px-2 py-1 bg-slate-100 hover:bg-orange-600 text-slate-700 hover:text-white text-[10px] font-semibold rounded-md transition shadow-2xs inline-flex items-center space-x-1 cursor-pointer" title="Buka Detail Milestone">
+                                    <button onclick='showJourneyModal(<?= $json_detail ?>)' class="px-2 py-1 bg-slate-100 hover:bg-orange-600 text-slate-700 hover:text-white text-[10px] font-semibold rounded-md transition shadow-2xs inline-flex items-center space-x-1 cursor-pointer" title="Buka Detail Milestone Audit">
                                         <i class="fa-solid fa-timeline text-[9px]"></i>
-                                        <span>Milestone</span>
+                                        <span>Jejak</span>
                                     </button>
                                     <!-- Matriks Yard -->
                                     <a href="dashboard.php?page=yard&block=<?= urlencode(($c['block'] ?? '') === 'RAIL' ? 'D' : (($c['block'] ?? '') === 'R' ? 'REEFER' : ($c['block'] ?? 'A'))) ?>&focus_box=<?= urlencode($c['container_number'] ?? '') ?>" class="w-6 h-6 rounded-md bg-blue-50 hover:bg-[#0170b9] text-[#0170b9] hover:text-white flex items-center justify-center text-[10px] transition shadow-2xs" title="Lihat di Matriks Yard (Blok <?= htmlspecialchars($c['block'] ?? '-') ?>)">

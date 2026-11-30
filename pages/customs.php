@@ -44,8 +44,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['customs_ac
 
                 $customs_alert = [
                     'type' => 'success',
-                    'title' => 'SPPB Berhasil Diterbitkan (Jalur Hijau CEISA 4.0)',
-                    'msg' => "Peti kemas <strong>$ctr_num</strong> telah memperoleh status <strong>SPPB_CLEARED</strong> ($sppb_code). Pengeluaran gerbang di Gate Out kini telah diizinkan."
+                    'title' => 'Tahap 4 Selesai: SPPB Berhasil Diterbitkan (Jalur Hijau CEISA 4.0)',
+                    'msg' => "Peti kemas <strong>$ctr_num</strong> telah memperoleh status <strong>SPPB_CLEARED</strong> ($sppb_code). Syarat pabean terpenuhi!<br><a href='dashboard.php?page=billing&search=" . urlencode($ctr_num) . "' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 5: Cek &amp; Lunasi Tagihan Terminal ({$ctr_num}) &rarr;</a>"
                 ];
             } elseif ($c_action === 'hold_red_lane') {
                 $pdo->prepare("UPDATE containers SET customs_status = 'RED_LANE_CHECK', block = 'E' WHERE container_number = ?")->execute([$ctr_num]);
@@ -556,8 +556,8 @@ foreach ($customs_docs as $d) {
     $total_cif_idr  += $d['cif_idr'];
 }
 
-$persen_hijau = round(($count_hijau / $total_docs) * 100, 1);
-$persen_merah = round(($count_merah / $total_docs) * 100, 1);
+$persen_hijau = $total_docs > 0 ? round(($count_hijau / $total_docs) * 100, 1) : 0.0;
+$persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) : 0.0;
 ?>
 
 <!-- Alert Feedback Pasca Aksi Pabean CEISA -->
@@ -662,6 +662,146 @@ $persen_merah = round(($count_merah / $total_docs) * 100, 1);
             </div>
         </div>
     </div>
+
+    <!-- PANEL PELACAKAN DOKUMEN PIB/SPPB (IMPOR), PEB/NPE (EKSPOR) & DELIVERY ORDER (D/O SHIPPING LINE) -->
+    <?php
+    $full_doc_ctrs = [];
+    try {
+        ensure_integration_schema($pdo);
+        $full_doc_ctrs = $pdo->query("SELECT c.*,
+            d.valid_until AS do_exp_date, d.status AS do_tbl_status
+            FROM containers c
+            LEFT JOIN delivery_orders d ON d.container_number = c.container_number
+            WHERE c.load_status = 'FULL' AND c.status IN ('in_yard','in_transit','on_rail')
+            ORDER BY (c.lifecycle_state = 'HOLD') DESC, c.id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+    ?>
+    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs mb-3 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div>
+                <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-file-shield text-[#0170b9]"></i>
+                    <span>Meja Kendali PIB/SPPB (Impor), PEB/NPE (Ekspor) &amp; Rilis Delivery Order (D/O)</span>
+                </h2>
+                <p class="text-[11px] text-slate-500">Kontainer Impor wajib <strong>SPPB + D/O Released</strong> agar bebas status <code>HOLD</code>; Kontainer Ekspor wajib <strong>PEB &rarr; NPE</strong> sebelum dimuat ke Kereta/Truk.</p>
+            </div>
+            <a href="dashboard.php?page=billing" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0">
+                Lanjut ke Billing &amp; Tarif &rarr;
+            </a>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead>
+                    <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
+                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Alur</th>
+                        <th class="py-2 px-2.5 font-extrabold">Dokumen Pabean (PIB / PEB)</th>
+                        <th class="py-2 px-2.5 font-extrabold">Jalur &amp; SPPB / NPE</th>
+                        <th class="py-2 px-2.5 font-extrabold">Delivery Order (D/O Pelayaran)</th>
+                        <th class="py-2 px-2.5 font-extrabold">State &amp; Hold</th>
+                        <th class="py-2 px-2.5 font-extrabold text-right">Tindakan Petugas</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php if (empty($full_doc_ctrs)): ?>
+                        <tr><td colspan="6" class="py-4 text-center text-slate-400">Belum ada kontainer isi aktif di dalam terminal.</td></tr>
+                    <?php else: foreach ($full_doc_ctrs as $fc):
+                        $isExp = ($fc['flow_direction'] === 'EXPORT_FULL');
+                        $clrLabel = $isExp ? 'NPE' : 'SPPB';
+                        $isCleared = ($fc['customs_status'] === 'SPPB_CLEARED');
+                        $isRed = ($fc['customs_lane'] === 'RED' || $fc['customs_status'] === 'RED_LANE_CHECK');
+                        $doOk = ($fc['do_status'] === 'RELEASED');
+                    ?>
+                    <tr class="hover:bg-slate-50/80">
+                        <td class="py-2 px-2.5 font-mono">
+                            <div class="font-black text-slate-900"><?= htmlspecialchars($fc['container_number']) ?></div>
+                            <span class="px-1.5 py-0.2 rounded text-[9.5px] font-bold <?= $isExp ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-[#004b87]' ?>">
+                                <?= $isExp ? 'EKSPOR (PEB)' : 'IMPOR (PIB)' ?> &bull; Blok <?= htmlspecialchars($fc['block'] ?: '-') ?>
+                            </span>
+                        </td>
+                        <td class="py-2 px-2.5">
+                            <div class="font-mono font-bold text-slate-800"><?= htmlspecialchars($fc['customs_doc_no'] ?: ($isExp ? 'PEB-DRAFT' : 'PIB-SUBMITTED')) ?></div>
+                            <div class="text-[10px] text-slate-500"><?= htmlspecialchars($fc['consignee_shipper'] ?: $fc['owner_company']) ?></div>
+                        </td>
+                        <td class="py-2 px-2.5">
+                            <span class="px-2 py-0.5 rounded text-[10px] font-bold <?= $isRed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-50 text-emerald-800' ?>">
+                                Jalur <?= $isRed ? 'MERAH' : 'HIJAU' ?>
+                            </span>
+                            <div class="font-mono text-[10.5px] mt-0.5 font-bold <?= $isCleared ? 'text-emerald-700' : 'text-amber-700' ?>">
+                                <?= $isCleared ? htmlspecialchars($fc['sppb_npe_no'] ?: ($clrLabel . ' TERBIT')) : ('Menunggu ' . $clrLabel) ?>
+                            </div>
+                        </td>
+                        <td class="py-2 px-2.5">
+                            <?php if ($isExp): ?>
+                                <span class="text-[10.5px] text-slate-400">Ekspor (Booking: <?= htmlspecialchars((string)$fc['booking_bl_number']) ?>)</span>
+                            <?php else: ?>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold <?= $doOk ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900' ?>">
+                                    <?= htmlspecialchars($fc['do_number'] ?: 'DO-PENDING') ?>: <?= htmlspecialchars($fc['do_status']) ?>
+                                </span>
+                                <?php if (!empty($fc['do_valid_until'])): ?>
+                                    <div class="text-[10px] text-slate-500 font-mono mt-0.5">Berlaku s/d <?= htmlspecialchars($fc['do_valid_until']) ?></div>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                        </td>
+                        <td class="py-2 px-2.5">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold <?= $fc['lifecycle_state'] === 'RELEASED' ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">
+                                <?= htmlspecialchars($fc['lifecycle_state']) ?>
+                            </span>
+                            <?php if (!empty($fc['hold_flags'])): ?>
+                                <div class="text-[9.5px] font-mono text-rose-600 mt-0.5"><?= htmlspecialchars($fc['hold_flags']) ?></div>
+                            <?php endif; ?>
+                        </td>
+                        <td class="py-2 px-2.5 text-right space-x-1 whitespace-nowrap">
+                            <?php if (!$isCleared): ?>
+                                <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', 'APPROVE_CLEARANCE', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
+                                    Terbitkan <?= $clrLabel ?>
+                                </button>
+                                <?php if (!$isRed): ?>
+                                <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', 'SET_RED_LANE', this)" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px] cursor-pointer">
+                                    Jalur Merah
+                                </button>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                            <?php if (!$isExp && !$doOk): ?>
+                                <button type="button" onclick="actReleaseDo('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px] cursor-pointer">
+                                    Rilis D/O
+                                </button>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php endforeach; endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+    <script>
+    window.actCustomsDoc = function(ctr, act, btn) {
+        const isRed = (act === 'SET_RED_LANE');
+        return window.cidpTriggerAction({
+            title: isRed ? 'Picu Penetapan Jalur Merah Bea Cukai' : 'Picu Sinyal CEISA (Terbitkan SPPB / NPE)',
+            target: ctr,
+            message: isRed
+                ? 'Tetapkan kontainer ' + ctr + ' ke Jalur Merah (Hold) dan buat Work Order pemeriksaan fisik ke Blok E?'
+                : 'Picu sinyal persetujuan kepabeanan (SPPB / NPE) untuk kontainer ' + ctr + ' tanpa me-refresh halaman?',
+            tone: isRed ? 'danger' : 'primary',
+            confirmText: isRed ? 'Ya, Jalur Merah' : 'Ya, Terbitkan',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'update_customs_clearance', container_number: ctr, clearance_action: act }
+        });
+    };
+    window.actReleaseDo = function(ctr, btn) {
+        return window.cidpTriggerAction({
+            title: 'Picu Sinyal e-D/O Shipping Line',
+            target: ctr,
+            message: 'Rilis Delivery Order (D/O) dari Shipping Line untuk kontainer ' + ctr + ' tanpa me-refresh halaman?',
+            confirmText: 'Ya, Rilis D/O',
+            cancelText: 'Tidak',
+            btn: btn,
+            payload: { action: 'release_delivery_order', container_number: ctr }
+        });
+    };
+    </script>
 
     <!-- Pipeline Kanal Pabean CEISA 4.0 Bar (Compact) -->
     <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs mb-2.5">
@@ -789,6 +929,15 @@ $persen_merah = round(($count_merah / $total_docs) * 100, 1);
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-100 text-gray-700">
+                        <?php if (empty($customs_docs)): ?>
+                        <tr data-empty-row>
+                            <td colspan="9" class="py-8 px-4 text-center text-slate-500">
+                                <i class="fa-solid fa-shield-halved text-2xl text-slate-300 mb-2 block"></i>
+                                <strong class="text-slate-800 block">Terminal Saat Ini Kosong (0 Kontainer di Dalam Kawasan Pabean)</strong>
+                                <span class="text-xs text-slate-500">Seluruh data kontainer berada di luar pada tahap <strong>Pre-Gate</strong>. Terima truk di <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">2. Gerbang &amp; Timbang</a> lalu tumpuk di <a href="dashboard.php?page=yard" class="text-[#0170b9] font-bold underline">3. Lapangan Yard</a>.</span>
+                            </td>
+                        </tr>
+                        <?php endif; ?>
                         <?php foreach ($customs_docs as $idx => $doc): ?>
                             <?php 
                                 $is_hijau = ($doc['jalur'] === 'HIJAU');
@@ -807,6 +956,8 @@ $persen_merah = round(($count_merah / $total_docs) * 100, 1);
                                     $badge_status = '<span class="px-2 py-0.5 bg-purple-50 text-purple-700 rounded-full font-bold text-[10px] inline-flex items-center animate-pulse"><i class="fa-solid fa-microscope mr-1"></i>Di Behandle</span>';
                                 } elseif ($doc['status'] === 'LHP_SELESAI') {
                                     $badge_status = '<span class="px-2 py-0.5 bg-teal-50 text-teal-700 rounded-full font-bold text-[10px] inline-flex items-center"><i class="fa-solid fa-clipboard-check mr-1"></i>LHP Approved</span>';
+                                } else {
+                                    $badge_status = '<span class="px-2 py-0.5 bg-amber-50 text-amber-800 border border-amber-200 rounded-full font-bold text-[10px] inline-flex items-center"><i class="fa-solid fa-hourglass-half mr-1"></i>Menunggu SPPB</span>';
                                 }
                             ?>
                             <tr class="hover:bg-slate-50/70 transition doc-row" data-id="<?= $doc['id'] ?>" data-jalur="<?= $doc['jalur'] ?>" data-status="<?= $doc['status'] ?>" data-search="<?= strtolower($doc['no_aju'] . ' ' . $doc['no_kontainer'] . ' ' . $doc['importir'] . ' ' . $doc['no_sppb'] . ' ' . $doc['hs_code']) ?>">
@@ -878,19 +1029,28 @@ $persen_merah = round(($count_merah / $total_docs) * 100, 1);
                                                     <i class="fa-solid fa-ban text-xs"></i>
                                                 </button>
                                             </form>
-                                        <?php elseif ($doc['status'] === 'SPJM_TERBIT' || $doc['status'] === 'DALAM_BEHANDLE'): ?>
-                                            <!-- Quick Action: Rilis SPPB Hijau -->
-                                            <form method="POST" data-confirm="Konfirmasi rilis SPPB Jalur Hijau untuk kontainer <?= htmlspecialchars($doc['no_kontainer']) ?>?" data-confirm-title="Konfirmasi Rilis SPPB Hijau" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="primary" class="inline">
+                                        <?php else: ?>
+                                            <!-- Quick Action: Rilis SPPB Hijau (untuk Menunggu Verifikasi / Behandle / SPJM) -->
+                                            <form method="POST" data-confirm="Terbitkan SPPB Jalur Hijau untuk kontainer <?= htmlspecialchars($doc['no_kontainer']) ?>?" data-confirm-title="Konfirmasi Rilis SPPB Hijau" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="primary" class="inline">
                                                 <input type="hidden" name="customs_action" value="release_sppb">
                                                 <input type="hidden" name="container_number" value="<?= $doc['no_kontainer'] ?>">
-                                                <button type="submit" class="w-7 h-7 bg-emerald-50 text-emerald-700 hover:bg-emerald-100 rounded flex items-center justify-center transition" title="Rilis SPPB (Jalur Hijau)">
-                                                    <i class="fa-solid fa-circle-check text-xs"></i>
+                                                <button type="submit" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[10px] flex items-center gap-1 transition cursor-pointer" title="Terbitkan SPPB (Jalur Hijau)">
+                                                    <i class="fa-solid fa-circle-check"></i><span>SPPB</span>
                                                 </button>
                                             </form>
-                                            <!-- Tombol Alihkan ke Tab Behandle -->
-                                            <button onclick="inspectBehandleDoc(<?= $doc['id'] ?>)" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition" title="Periksa Fisik Behandle & Scan X-Ray">
+                                            <?php if ($doc['status'] === 'PROSES_VERIFIKASI'): ?>
+                                            <form method="POST" data-confirm="Tetapkan kontainer <?= htmlspecialchars($doc['no_kontainer']) ?> ke Jalur Merah (Behandle Blok E)?" data-confirm-title="Penetapan Jalur Merah" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="danger" class="inline">
+                                                <input type="hidden" name="customs_action" value="hold_red_lane">
+                                                <input type="hidden" name="container_number" value="<?= $doc['no_kontainer'] ?>">
+                                                <button type="submit" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition cursor-pointer" title="Tahan Jalur Merah (Behandle Blok E)">
+                                                    <i class="fa-solid fa-radiation text-xs"></i>
+                                                </button>
+                                            </form>
+                                            <?php else: ?>
+                                            <button onclick="inspectBehandleDoc(<?= $doc['id'] ?>)" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition cursor-pointer" title="Periksa Fisik Behandle & Scan X-Ray">
                                                 <i class="fa-solid fa-radiation text-xs"></i>
                                             </button>
+                                            <?php endif; ?>
                                         <?php endif; ?>
                                     </div>
                                 </td>

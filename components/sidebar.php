@@ -220,7 +220,7 @@ $menu_status_badges = [
     <div class="sidebar-header-bar h-14 flex items-center justify-between px-3 border-b border-slate-200/80 flex-shrink-0 bg-white relative z-10">
         <a href="dashboard.php?page=beranda" class="sidebar-brand-link flex items-center min-w-0 gap-2.5 group" title="CIDP - Dry Port Management System">
             <div class="w-8 h-8 rounded-lg bg-orange-50 border border-orange-200/80 flex items-center justify-center p-1 flex-shrink-0 shadow-2xs group-hover:border-orange-300 transition">
-                <img src="assets/img/logo.png" alt="Logo" class="w-full h-full object-contain" onerror="this.src='https://via.placeholder.com/32?text=C'">
+                <img src="assets/img/logo.png" alt="Logo" width="28" height="28" style="width:24px;height:24px;" class="w-full h-full object-contain" onerror="this.src='https://via.placeholder.com/32?text=C'">
             </div>
             <div class="logo-text min-w-0 flex-shrink-0">
                 <span class="text-[13.5px] font-extrabold tracking-tight text-slate-900 block leading-tight whitespace-nowrap">Dry Port</span>

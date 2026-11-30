@@ -175,6 +175,54 @@ try {
             'message' => "Palet {$sscc} berhasil ditempatkan di {$rackCode} (master_lokasi & 3D Twin tersinkron).",
             'state' => $state
         ]);
+    } elseif ($action === 'create_cfs_job') {
+        $ctr = strtoupper(trim((string)($in['container_number'] ?? '')));
+        $opType = strtoupper(trim((string)($in['operation_type'] ?? 'STRIPPING')));
+        if (!in_array($opType, ['STRIPPING', 'STUFFING'], true)) {
+            $opType = 'STRIPPING';
+        }
+        $bay = trim((string)($in['dock_bay'] ?? 'BAY-01'));
+        if ($ctr === '') {
+            cfs_json_out(['success' => false, 'message' => 'Pilih nomor kontainer LCL terlebih dahulu.'], 400);
+        }
+
+        $jobCode = 'CFS-' . date('ymd') . '-' . mt_rand(100, 999);
+        $pdo->prepare("INSERT INTO cfs_jobs (job_code, container_number, operation_type, dock_bay, status, total_packages, total_weight_kg, total_cbm, created_at)
+                       VALUES (?, ?, ?, ?, 'IN_PROGRESS', 0, 0, 0, NOW())")
+            ->execute([$jobCode, $ctr, $opType, $bay]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at)
+                       VALUES ('CFS_JOB_START', ?, 'FL-01', ?, 150000, NOW())")
+            ->execute([$ctr, "Mulai {$opType} LCL {$jobCode} di {$bay}"]);
+        accrue_billing($pdo, $ctr, "Jasa {$opType} Gudang CFS ({$jobCode})", 'cfs_amount', 150000);
+
+        cfs_json_out([
+            'success' => true,
+            'job_code' => $jobCode,
+            'message' => "Job {$opType} {$jobCode} untuk kontainer {$ctr} aktif di {$bay}. Silakan putaway palet ke rak."
+        ]);
+    } elseif ($action === 'complete_cfs_job') {
+        $jobId = (int)($in['job_id'] ?? 0);
+        $jb = $pdo->prepare("SELECT * FROM cfs_jobs WHERE id = ? LIMIT 1");
+        $jb->execute([$jobId]);
+        $row = $jb->fetch(PDO::FETCH_ASSOC);
+        if (!$row) {
+            cfs_json_out(['success' => false, 'message' => 'Job CFS tidak ditemukan.'], 404);
+        }
+        $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_at = NOW() WHERE id = ?")->execute([$jobId]);
+
+        // Jika STRIPPING selesai, kontainer LCL otomatis menjadi EMPTY AVAILABLE di Blok E Depo Empty!
+        if (strtoupper((string)$row['operation_type']) === 'STRIPPING' && !empty($row['container_number'])) {
+            $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', status = 'in_yard', block = 'E', bay = 1, `row` = ?, tier = 1 WHERE container_number = ?")
+                ->execute([mt_rand(1, 6), $row['container_number']]);
+        }
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at)
+                       VALUES ('CFS_JOB_DONE', ?, 'FL-01', ?, 0, NOW())")
+            ->execute([$row['container_number'] ?: '-', "Selesai {$row['operation_type']} {$row['job_code']}."]);
+
+        cfs_json_out([
+            'success' => true,
+            'message' => "Job {$row['job_code']} selesai. " . (strtoupper((string)$row['operation_type']) === 'STRIPPING' ? "Kontainer {$row['container_number']} kini kosong & masuk stok Depo Empty (E1)." : "Stuffing kontainer {$row['container_number']} siap diberangkatkan.")
+        ]);
     } else {
         cfs_json_out(['success' => false, 'message' => 'Aksi tidak dikenali.'], 400);
     }
