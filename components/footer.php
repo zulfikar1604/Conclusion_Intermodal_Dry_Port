@@ -14,78 +14,74 @@
 (function () {
     'use strict';
 
-    function declutterOperationalCopy() {
+    function setText(selector, replacement) {
+        document.querySelectorAll(selector).forEach((element) => {
+            element.textContent = replacement;
+        });
+    }
+
+    function hideElements(selectors) {
+        selectors.forEach((selector) => {
+            document.querySelectorAll(selector).forEach((element) => element.classList.add('hidden'));
+        });
+    }
+
+    function declutterNextStep() {
         const main = document.querySelector('main');
         if (!main) return;
 
-        const hide = (element) => {
-            if (element) element.classList.add('hidden');
-        };
-        const findHeading = (selector, text) => Array.from(main.querySelectorAll(selector))
-            .find((element) => element.textContent.trim().includes(text));
+        // Gate: keep lane, status, anomaly and action buttons; remove long explanatory helpers.
+        hideElements([
+            '#gateHeaderDescription',
+            '#gateTechnicalExplanation',
+            '.segment-legend',
+            '[data-gate-copy="explanation"]'
+        ]);
 
-        // Beranda: keep live counts and actions, but remove duplicate instructions.
-        const flowTitle = findHeading('h2', '5 Alur Operasional Dry Port Intermodal');
-        if (flowTitle) {
-            const flowCard = flowTitle.closest('.bg-white.rounded-2xl');
-            hide(flowTitle.parentElement?.querySelector('p'));
-            flowCard?.querySelectorAll('.grid a p').forEach(hide);
-            flowTitle.textContent = 'Alur Operasional';
-        }
+        setText('#gatePageHeading', 'Gerbang & EIR');
 
-        const workFlowTitle = findHeading('span', 'Alur Kerja Dry Port');
-        if (workFlowTitle) workFlowTitle.textContent = 'Alur Operasional';
+        main.querySelectorAll('p, div, span').forEach((element) => {
+            if (element.children.length !== 0) return;
+            const copy = element.textContent.trim();
+            if (copy.startsWith('Halaman ini khusus') || copy.startsWith('Data Real-Time') || copy.startsWith('Segment Legend')) {
+                element.classList.add('hidden');
+            }
+        });
 
-        // The helper is an exact text node in the tab toolbar; replace rather than hide its parent.
-        const tabHint = Array.from(main.querySelectorAll('div'))
-            .find((element) => element.childElementCount === 0 && element.textContent.trim().includes('Klik tab untuk berpindah cepat'));
-        if (tabHint) tabHint.textContent = 'Pilih tampilan';
+        // CFS: shorten process descriptions and hide technical implementation footers.
+        setText('#cfsPageHeading', 'Gudang CFS');
+        setText('#cfsWorkPanelHeading', 'Work Order CFS');
+        setText('#cfsHistoryHeading', 'Riwayat CFS');
+        hideElements([
+            '[data-cfs-copy="process-explanation"]',
+            '[data-cfs-copy="database-sync"]'
+        ]);
 
-        const tocTitle = findHeading('h2', 'Pusat Kendali TOC: Pelacak Kargo');
-        if (tocTitle) tocTitle.textContent = 'Pelacakan Kargo & Armada';
-        hide(main.querySelector('#tocResLocationDetail'));
+        // Customs: preserve lane status and clearance data, shorten headings.
+        setText('#customsPageHeading', 'Bea Cukai');
+        setText('#customsReleaseHeading', 'Status Pabean');
+        setText('#customsBehandleHeading', 'Pemeriksaan Fisik');
+        hideElements([
+            '[data-customs-copy="workflow"]',
+            '[data-customs-copy="technical-explanation"]'
+        ]);
 
-        const consignmentTable = main.querySelector('#berandaConsignmentTable');
-        const consignmentFooter = consignmentTable?.parentElement?.nextElementSibling;
-        if (consignmentFooter) {
-            const helper = Array.from(consignmentFooter.children).find((element) => element.textContent.includes('Klik baris kontainer'));
-            hide(helper);
-        }
+        // Digital Twin remains focused on views and live telemetry.
+        setText('#twinPageHeading', 'Digital Twin');
+        hideElements(['[data-twin-copy="description"]']);
 
-        const decisionTitle = findHeading('h3', 'Keputusan & Rekomendasi Operasional');
-        if (decisionTitle) {
-            decisionTitle.textContent = 'Rekomendasi Operasional';
-            hide(decisionTitle.parentElement?.querySelector('p'));
-        }
-
-        // Yard: preserve counts, live status, validations and warnings; remove tutorial/implementation copy.
-        hide(main.querySelector('#yardStationRelayPanel > div:first-child p'));
-        hide(main.querySelector('#yardMatrixSection > div:first-child p'));
-        const auditTitle = main.querySelector('#yardAuditHistorySection h3');
-        if (auditTitle) hide(auditTitle.parentElement?.querySelector('p'));
-        hide(main.querySelector('#bayMatrixModalSub'));
-        const matrixModalFooter = main.querySelector('#bayMatrixModalBody')?.parentElement?.nextElementSibling;
-        if (matrixModalFooter) hide(matrixModalFooter.querySelector('span'));
-        hide(main.querySelector('#modalYardSlotPutaway form > div:first-child > span'));
-        hide(main.querySelector('#modalRelocateYardForm > div:first-child > span'));
-
-        const yardHeading = findHeading('h1', 'Manajemen Stacking Yard & Matriks Okupansi');
-        if (yardHeading) yardHeading.textContent = 'Manajemen Yard';
-        const matrixHeading = main.querySelector('#yardMatrixSection h2');
-        if (matrixHeading) matrixHeading.textContent = 'Matriks Okupansi Yard';
-        const plannerHeading = main.querySelector('#yardStationRelayPanel h3');
-        if (plannerHeading) plannerHeading.textContent = 'Alokasi Slot';
-        if (auditTitle) auditTitle.textContent = 'Riwayat Yard';
-        const putawayHeading = main.querySelector('#modalYardSlotPutaway h3');
-        if (putawayHeading) putawayHeading.textContent = 'Alokasi Slot';
-        const relocateHeading = main.querySelector('#modalRelocateYard h3');
-        if (relocateHeading) relocateHeading.textContent = 'Relokasi Kontainer';
+        // Billing: retain invoice value, status and actions; remove explanatory tariff copy.
+        setText('#billingPageHeading', 'Billing');
+        hideElements([
+            '[data-billing-copy="erp-description"]',
+            '[data-billing-copy="calculation-explanation"]'
+        ]);
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', declutterOperationalCopy, { once: true });
+        document.addEventListener('DOMContentLoaded', declutterNextStep, { once: true });
     } else {
-        declutterOperationalCopy();
+        declutterNextStep();
     }
 })();
 </script>
