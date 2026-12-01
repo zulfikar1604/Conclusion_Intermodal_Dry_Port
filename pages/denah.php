@@ -1,6 +1,39 @@
 <?php
-// Sumber koordinat tunggal tata letak (dipakai bersama simulator.php)
+// Sumber koordinat tunggal tata letak (dipakai bersama simulator.php) & Telemetri Live Database
+require_once __DIR__ . '/../connection.php';
+require_once __DIR__ . '/../api/twin_state_helper.php';
 require_once __DIR__ . '/layout_master.php';
+
+$denah_twin = null;
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $denah_twin = get_live_twin_state($pdo);
+    } catch (Throwable $e) {
+        $denah_twin = null;
+    }
+}
+$dt_phys = $denah_twin['physical'] ?? [];
+$dt_info = $denah_twin['information'] ?? [];
+$dt_blks = $dt_phys['blocks_distribution'] ?? [];
+$dt_reefer = $dt_info['reefer'] ?? ['active_plugs' => 0, 'alerts' => 0];
+$dt_trucks_cnt = count($dt_phys['trucks'] ?? []);
+$dt_pallets_cnt = count($dt_phys['cfs_pallets'] ?? []);
+$dt_rail_cnt = count($dt_phys['on_rail_containers'] ?? []);
+$dt_yard_tot = (int)($dt_phys['containers_in_yard'] ?? 0);
+$dt_eq_active = count(array_filter($dt_phys['equipment'] ?? [], fn($eq) => in_array($eq['status'] ?? '', ['operating', 'active', 'loading'], true) || !empty($eq['carried_container'])));
+
+$denah_zone_overlays = [
+    ['key' => 'A',      'fac' => 'blok_a',         'title' => 'BLOK A', 'eq' => 'RTG-02', 'cnt' => (int)($dt_blks['A'] ?? 0),      'unit' => 'Box',   'fill' => '#1e3a8a', 'page' => 'yard'],
+    ['key' => 'B',      'fac' => 'blok_b',         'title' => 'BLOK B', 'eq' => 'RTG-03', 'cnt' => (int)($dt_blks['B'] ?? 0),      'unit' => 'Box',   'fill' => '#0369a1', 'page' => 'yard'],
+    ['key' => 'C',      'fac' => 'blok_c',         'title' => 'BLOK C', 'eq' => 'RTG-04', 'cnt' => (int)($dt_blks['C'] ?? 0),      'unit' => 'Box',   'fill' => '#047857', 'page' => 'yard'],
+    ['key' => 'D',      'fac' => 'blok_d',         'title' => 'BLOK D', 'eq' => 'RTG-05', 'cnt' => (int)($dt_blks['D'] ?? 0),      'unit' => 'Box',   'fill' => '#5b21b6', 'page' => 'yard'],
+    ['key' => 'EMPTY',  'fac' => 'f_empty_depot',  'title' => 'EMPTY',  'eq' => 'RS-04',  'cnt' => (int)($dt_blks['EMPTY'] ?? 0),  'unit' => 'Box',   'fill' => '#334155', 'page' => 'empty_depot'],
+    ['key' => 'REEFER', 'fac' => 'f_reefer_racks', 'title' => 'REEFER', 'eq' => 'RS-03',  'cnt' => (int)($dt_reefer['active_plugs'] ?? ($dt_blks['REEFER'] ?? 0)), 'unit' => 'Plug', 'fill' => ((int)($dt_reefer['alerts'] ?? 0) > 0 ? '#b91c1c' : '#0e7490'), 'page' => 'reefer'],
+    ['key' => 'E',      'fac' => 'blok_e',         'title' => 'BLOK E', 'eq' => 'RS-02',  'cnt' => (int)(($dt_blks['E'] ?? 0) + ($dt_blks['DG'] ?? 0)), 'unit' => 'Box', 'fill' => '#9f1239', 'page' => 'customs'],
+    ['key' => 'CFS',    'fac' => 'f_cfs',          'title' => 'CFS',    'eq' => 'FL-01',  'cnt' => $dt_pallets_cnt,                'unit' => 'Palet', 'fill' => '#0f766e', 'page' => 'cfs'],
+    ['key' => 'GATE',   'fac' => 'f_gate_in',      'title' => 'GATE',   'eq' => '10 Ljr', 'cnt' => $dt_trucks_cnt,                 'unit' => 'Truk',  'fill' => '#0284c7', 'page' => 'gate'],
+    ['key' => 'RAIL',   'fac' => 'rail_siding',    'title' => 'KA REL', 'eq' => 'RTG-01', 'cnt' => $dt_rail_cnt,                   'unit' => 'Box',   'fill' => '#b45309', 'page' => 'intermodal'],
+];
 
 // =============================================================================
 // MODUL: DENAH TERMINAL 35 HA & MASTER PLAN SEBARAN HARDWARE CIDP
@@ -372,6 +405,36 @@ foreach ($zones_data as $z) {
                 <span class="text-xs text-purple-600 font-semibold">Layer GIS</span>
             </div>
             <p class="text-[10px] text-gray-400 mt-1">Sipil, Utilitas, Keamanan, Sensor</p>
+        </div>
+    </div>
+
+    <!-- Strip Telemetri Operasional Real-Time Terintegrasi Database -->
+    <div class="bg-slate-900 text-white rounded-xl px-4 py-3 border border-slate-800 shadow-xs flex flex-wrap items-center justify-between gap-3">
+        <div class="flex items-center gap-2 text-xs">
+            <span class="w-2 h-2 rounded-full bg-emerald-400 animate-pulse"></span>
+            <span class="font-extrabold tracking-wide uppercase text-emerald-300">Live Yard Sync</span>
+            <span class="text-slate-400 hidden sm:inline">&bull; Tersinkron Real-Time dengan Yard, Gate, CFS, Reefer &amp; Rail</span>
+        </div>
+        <div class="flex flex-wrap items-center gap-2 text-[11px] font-mono">
+            <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                Yard: <strong id="denahLiveYardCnt" class="text-sky-300"><?= $dt_yard_tot ?></strong> Box
+            </a>
+            <a href="dashboard.php?page=gate" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                Gate Aktif: <strong id="denahLiveTrucksCnt" class="text-amber-300"><?= $dt_trucks_cnt ?></strong> Truk
+            </a>
+            <a href="dashboard.php?page=cfs" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                CFS: <strong id="denahLiveCfsCnt" class="text-teal-300"><?= $dt_pallets_cnt ?></strong> Palet
+            </a>
+            <a href="dashboard.php?page=reefer" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                Reefer: <strong id="denahLiveReeferCnt" class="text-cyan-300"><?= (int)($dt_reefer['active_plugs'] ?? 0) ?></strong> Plug
+                <span id="denahLiveReeferAlarm" class="<?= (int)($dt_reefer['alerts'] ?? 0) > 0 ? '' : 'hidden' ?> ml-1 px-1.5 py-0.2 rounded bg-rose-600 text-white font-bold text-[10px]"><?= (int)($dt_reefer['alerts'] ?? 0) ?> ALARM</span>
+            </a>
+            <a href="dashboard.php?page=intermodal" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                Siding KA: <strong id="denahLiveRailCnt" class="text-orange-300"><?= $dt_rail_cnt ?></strong> Box
+            </a>
+            <a href="dashboard.php?page=alat" class="px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-700 border border-slate-700 transition">
+                MHE Aktif: <strong id="denahLiveEqCnt" class="text-emerald-300"><?= $dt_eq_active ?></strong> Unit
+            </a>
         </div>
     </div>
 
@@ -1324,6 +1387,25 @@ foreach ($zones_data as $z) {
         <?php endforeach; ?>
     </g>
 
+    <!-- LAYER OVERLAY TELEMETRI LIVE DATABASE PER ZONA (KLIK UNTUK BUKA MODUL) -->
+    <g id="svgLiveTelemetryLayer">
+        <?php foreach ($denah_zone_overlays as $ov):
+            $fDef = $CIDP_LAYOUT['facilities'][$ov['fac']] ?? null;
+            if (!$fDef) continue;
+            $pt = cidp_en_to_px($CIDP_LAYOUT['meta'], (float)$fDef[1], (float)$fDef[2]);
+            $bx = round($pt['x']);
+            $by = round($pt['y']) - 22;
+        ?>
+            <g class="cursor-pointer" onclick="window.location.href='dashboard.php?page=<?= htmlspecialchars($ov['page']) ?>'">
+                <rect x="<?= $bx - 48 ?>" y="<?= $by - 10 ?>" width="96" height="19" rx="6" fill="<?= $ov['fill'] ?>" fill-opacity="0.92" stroke="#ffffff" stroke-width="1" />
+                <text id="denahSvgZone_<?= htmlspecialchars($ov['key']) ?>" x="<?= $bx ?>" y="<?= $by + 2.5 ?>" text-anchor="middle" fill="#ffffff" font-size="8.2" font-family="'Consolas', monospace" font-weight="bold">
+                    <?= htmlspecialchars($ov['title']) ?>: <?= (int)$ov['cnt'] ?> <?= htmlspecialchars($ov['unit']) ?> (<?= htmlspecialchars($ov['eq']) ?>)
+                </text>
+                <title>Klik untuk buka modul <?= htmlspecialchars($ov['title']) ?> — Alat SSoT: <?= htmlspecialchars($ov['eq']) ?></title>
+            </g>
+        <?php endforeach; ?>
+    </g>
+
 </svg>
 
 <!-- FLOATING ZOOM CONTROLS UI -->
@@ -1967,5 +2049,52 @@ setTimeout(() => {
         console.warn('URL deep-linking error:', err);
     }
 }, 300);
+
+// Sinkronisasi berkala telemetri live Denah 2D tanpa reload halaman
+setInterval(async () => {
+    if (document.hidden) return;
+    try {
+        const res = await fetch('api/stream_twin.php?poll=1');
+        if (!res.ok) return;
+        const st = await res.json();
+        const phys = st.physical || {};
+        const info = st.information || {};
+        const blks = phys.blocks_distribution || {};
+        const rf = info.reefer || {};
+        const palletsCnt = Array.isArray(phys.cfs_pallets) ? phys.cfs_pallets.length : 0;
+        const trucksCnt = Array.isArray(phys.trucks) ? phys.trucks.length : 0;
+        const railCnt = Array.isArray(phys.on_rail_containers) ? phys.on_rail_containers.length : 0;
+        const eqMap = phys.equipment || {};
+        const eqAct = Object.values(eqMap).filter(e => e && (['operating', 'active', 'loading'].includes(e.status) || e.carried_container)).length;
+
+        const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
+        setTxt('denahLiveYardCnt', phys.containers_in_yard ?? 0);
+        setTxt('denahLiveTrucksCnt', trucksCnt);
+        setTxt('denahLiveCfsCnt', palletsCnt);
+        setTxt('denahLiveReeferCnt', rf.active_plugs ?? (blks.REEFER || 0));
+        setTxt('denahLiveRailCnt', railCnt);
+        setTxt('denahLiveEqCnt', eqAct);
+        const almEl = document.getElementById('denahLiveReeferAlarm');
+        if (almEl) {
+            const alms = Number(rf.alerts || 0);
+            almEl.textContent = `${alms} ALARM`;
+            almEl.classList.toggle('hidden', alms <= 0);
+        }
+
+        const zoneUpdates = [
+            ['A',      `BLOK A: ${blks.A || 0} Box (RTG-02)`],
+            ['B',      `BLOK B: ${blks.B || 0} Box (RTG-03)`],
+            ['C',      `BLOK C: ${blks.C || 0} Box (RTG-04)`],
+            ['D',      `BLOK D: ${blks.D || 0} Box (RTG-05)`],
+            ['EMPTY',  `EMPTY: ${blks.EMPTY || 0} Box (RS-04)`],
+            ['REEFER', `REEFER: ${rf.active_plugs ?? (blks.REEFER || 0)} Plug (RS-03)`],
+            ['E',      `BLOK E: ${(blks.E || 0) + (blks.DG || 0)} Box (RS-02)`],
+            ['CFS',    `CFS: ${palletsCnt} Palet (FL-01)`],
+            ['GATE',   `GATE: ${trucksCnt} Truk (10 Ljr)`],
+            ['RAIL',   `KA REL: ${railCnt} Box (RTG-01)`]
+        ];
+        zoneUpdates.forEach(([k, txt]) => setTxt('denahSvgZone_' + k, txt));
+    } catch (e) {}
+}, 7000);
 
 </script>

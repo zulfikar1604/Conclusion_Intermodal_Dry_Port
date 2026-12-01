@@ -8,6 +8,7 @@
 // =============================================================================
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
 
@@ -19,35 +20,76 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['rail_actio
     $findTrainStmt = $pdo->prepare("SELECT id, train_code FROM trains WHERE train_code = ? OR train_code LIKE CONCAT(?, ' %') ORDER BY id ASC LIMIT 1");
     if ($r_act === 'manual_load_wagon' && $ctr_num !== '') {
         try {
-            $pdo->prepare("UPDATE containers SET status = 'on_rail', block = 'RAIL', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")->execute([$ctr_num]);
+            cidp_assert_no_unresolved_errors($pdo, $ctr_num, 'MUAT GERBONG KA', ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]);
+            $railRule = cidp_resolve_block_operator($pdo, 'RAIL');
+            $isOutboundTrain = (stripos($train_c, '2519') !== false || stripos($train_c, 'Outbound') !== false);
+            $pdo->prepare("UPDATE containers SET status = 'on_rail', block = 'RAIL', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', departure_mode = CASE WHEN ? = 1 THEN 'RAIL' ELSE departure_mode END, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+                ->execute([$isOutboundTrain ? 1 : 0, $ctr_num]);
             $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ?")->execute([$ctr_num]);
+            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_RAIL' AND status <> 'COMPLETED'")
+                ->execute([$railRule['equipment_id'], $railRule['operator_name'], $ctr_num]);
+            $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = 'RAIL', gps_x = 600.0, gps_y = 615.0, last_updated = NOW() WHERE equipment_id = 'RTG-01'")
+                ->execute([$railRule['operator_name']]);
             $findTrainStmt->execute([$train_c, $train_c]);
             $matchedTrain = $findTrainStmt->fetch(PDO::FETCH_ASSOC);
             if ($matchedTrain) {
                 $train_c = $matchedTrain['train_code'];
-                $pdo->prepare("UPDATE trains SET loaded_wagons = LEAST(total_wagons, loaded_wagons + 1), status = 'loading' WHERE id = ?")->execute([$matchedTrain['id']]);
+                $pdo->prepare("UPDATE trains SET status = 'loading' WHERE id = ?")->execute([$matchedTrain['id']]);
             } else {
                 $pdo->prepare("INSERT INTO trains (train_code, origin, destination, total_wagons, loaded_wagons, status, arrival_time, departure_time) VALUES (?, 'CIDP Cikarang Hub', 'Pelabuhan Tanjung Priok (Pasoso)', 30, 1, 'loading', NOW(), DATE_ADD(NOW(), INTERVAL 2 HOUR))")->execute([$train_c]);
             }
-            accrue_billing($pdo, $ctr_num, "Intermodal Rail Loading ($train_c)", 'lolo_amount', 850000);
-            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, billable_amount, notes, created_at) VALUES ('RAIL_LOADING', ?, 'RAIL', 'Operator Siding KA', 850000, ?, NOW())")->execute([$ctr_num, "Pemuatan kontainer $ctr_num ke gerbong datar $train_c (Aksi Manual Operator / RMGC)."]);
+            $invRail = cidp_accrue_smart_invoice($pdo, $ctr_num, [
+                'category'     => 'RAIL_LOADING',
+                'service_type' => "Intermodal Rail Loading ({$train_c})",
+                'column'       => 'lolo_amount',
+                'amount'       => 850000.0,
+            ]);
+            $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, to_block, operator_name, billable_amount, notes, created_at) VALUES ('RAIL_LOADING', 'RTG-01', ?, 'RAIL', ?, 850000, ?, NOW())")->execute([$ctr_num, $railRule['operator_name'], "Pemuatan kontainer $ctr_num ke gerbong datar $train_c (RTG-01 & Truk Internal CDP-TT-01) • Faktur $invRail."]);
+            cidp_sync_train_loads($pdo);
             get_live_twin_state($pdo, true);
-            $rail_alert = ['type' => 'success', 'title' => "Muat Kontainer ke Gerbong KA Berhasil ($train_c)", 'msg' => "Kontainer <strong>$ctr_num</strong> telah dimuat ke rangkaian <strong>$train_c</strong> berstatus <strong>on_rail</strong> dan tagihan intermodal Rp 850.000 tercatat di Billing."];
+            $rail_alert = ['type' => 'success', 'title' => "Muat Kontainer ke Gerbong KA Berhasil ($train_c)", 'msg' => "Kontainer <strong>$ctr_num</strong> telah dimuat oleh <strong>RTG-01 ({$railRule['operator_name']})</strong> ke rangkaian <strong>$train_c</strong> berstatus <strong>on_rail</strong>. Tagihan Rail Loading Rp 850.000 (+PPN 11%) otomatis terbit di invoice <strong>$invRail</strong>."];
         } catch (Exception $e) {
             $rail_alert = ['type' => 'error', 'title' => 'Gagal Muat Gerbong KA', 'msg' => $e->getMessage()];
         }
     } elseif ($r_act === 'manual_unload_wagon' && $ctr_num !== '') {
         try {
-            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = 'D', bay = 1, `row` = 1, tier = 1 WHERE container_number = ?")->execute([$ctr_num]);
+            $openD = yard_find_open_slot($pdo, 'D');
+            $dBay  = (int)$openD['bay'];
+            $dRow  = (int)$openD['row'];
+            $dTier = (int)$openD['tier'];
+            $ruleD = cidp_resolve_block_operator($pdo, 'D');
+            $railRule = cidp_resolve_block_operator($pdo, 'RAIL');
+            $dGpsX = round(490.0 + (($dBay - 1) % 3 - 1) * 51.18, 1);
+
+            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = 'D', bay = ?, `row` = ?, tier = ? WHERE container_number = ?")
+                ->execute([$openD['bay'], $openD['row'], $openD['tier'], $ctr_num]);
+            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, to_block = 'D', to_bay = ?, to_row = ?, to_tier = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'UNLOAD_RAIL_TO_YARD' AND status <> 'COMPLETED'")
+                ->execute([$ruleD['equipment_id'], $ruleD['operator_name'], $dBay, $dRow, $dTier, $ctr_num]);
+            $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = 'D', gps_x = ?, gps_y = 470.0, last_updated = NOW() WHERE equipment_id = ?")
+                ->execute([$ruleD['operator_name'], $dGpsX, $ruleD['equipment_id']]);
+            $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = 'RAIL', gps_x = 600.0, gps_y = 615.0, last_updated = NOW() WHERE equipment_id = 'RTG-01'")
+                ->execute([$railRule['operator_name']]);
+
             $findTrainStmt->execute([$train_c, $train_c]);
             $matchedTrain = $findTrainStmt->fetch(PDO::FETCH_ASSOC);
             if ($matchedTrain) {
                 $train_c = $matchedTrain['train_code'];
-                $pdo->prepare("UPDATE trains SET loaded_wagons = GREATEST(0, loaded_wagons - 1) WHERE id = ?")->execute([$matchedTrain['id']]);
             }
-            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, operator_name, notes, created_at) VALUES ('RAIL_UNLOADING', ?, 'RAIL', 'D', 'Operator Siding KA', ?, NOW())")->execute([$ctr_num, "Bongkar kontainer $ctr_num dari gerbong $train_c ke Buffer Yard Blok D."]);
+            if (function_exists('cidp_apply_ceisa_risk_decision')) {
+                cidp_apply_ceisa_risk_decision($pdo, $ctr_num, ['source' => 'RAIL_UNLOAD_AUTO']);
+            }
+            cidp_recompute_container_holds($pdo, $ctr_num);
+            cidp_sync_train_loads($pdo);
+            $invUnload = cidp_accrue_smart_invoice($pdo, $ctr_num, [
+                'category'     => 'RAIL_UNLOADING',
+                'service_type' => "Lift-Off Bongkar Gerbong KA ({$train_c})",
+                'column'       => 'lolo_amount',
+                'amount'       => 375000.0,
+            ]);
+            $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('RAIL_UNLOADING', ?, ?, 'RAIL', 'D', ?, ?, ?, ?, 375000, ?, NOW())")
+                ->execute([$ruleD['equipment_id'], $ctr_num, $openD['bay'], $openD['row'], $openD['tier'], $ruleD['operator_name'], "Bongkar kontainer $ctr_num dari gerbong $train_c ke Buffer Yard D-{$openD['bay']}-{$openD['row']}-{$openD['tier']} (RTG-01 -> CDP-TT-02 -> {$ruleD['equipment_id']}) • Faktur $invUnload."]);
             get_live_twin_state($pdo, true);
-            $rail_alert = ['type' => 'success', 'title' => "Bongkar Gerbong ke Buffer Yard Blok D Berhasil", 'msg' => "Kontainer <strong>$ctr_num</strong> telah diturunkan dari rangkaian <strong>$train_c</strong> ke <strong>Yard Blok D</strong>."];
+            $rail_alert = ['type' => 'success', 'title' => "Bongkar Gerbong ke Buffer Yard Blok D Berhasil", 'msg' => "Kontainer <strong>$ctr_num</strong> diturunkan dari <strong>$train_c</strong> ke slot <strong>D-{$openD['bay']}-{$openD['row']}-{$openD['tier']}</strong> oleh <strong>{$ruleD['equipment_id']} ({$ruleD['operator_name']})</strong>. Faktur <strong>$invUnload</strong> otomatis terbit."];
         } catch (Exception $e) {
             $rail_alert = ['type' => 'error', 'title' => 'Gagal Bongkar Gerbong KA', 'msg' => $e->getMessage()];
         }
@@ -56,6 +98,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['rail_actio
 
 $trains_list = [];
 try {
+    cidp_sync_train_loads($pdo);
     $stmtT = $pdo->query("SELECT * FROM trains ORDER BY id ASC");
     $trains_list = $stmtT->fetchAll(PDO::FETCH_ASSOC);
 } catch (Exception $e) {}
@@ -116,6 +159,11 @@ $combined_load_factor = $total_active_teu_cap > 0 ? round(($total_loaded_teu / $
 $train_in_short = trim(preg_replace('/\s*\(.*\)$/', '', (string)($train_inbound['train_code'] ?? 'KA 2518')));
 $train_out_short = trim(preg_replace('/\s*\(.*\)$/', '', (string)($train_outbound['train_code'] ?? 'KA 2519')));
 
+$inStatRaw  = strtolower((string)($train_inbound['status'] ?? 'arrived'));
+$outStatRaw = strtolower((string)($train_outbound['status'] ?? 'loading'));
+$inOccLabel = ($train_inbound_teu > 0) ? ('SEDANG BONGKAR (' . $train_in_short . ')') : (($inStatRaw === 'departed') ? ('BERANGKAT (' . $train_in_short . ')') : ('SELESAI BONGKAR (' . $train_in_short . ')'));
+$outOccLabel = ($outStatRaw === 'departed') ? ('BERANGKAT KE PRIOK (' . $train_out_short . ')') : (($train_outbound_teu > 0) ? ('SEDANG MUAT (' . $train_out_short . ')') : ('SIAP MUAT (' . $train_out_short . ')'));
+
 $siding_tracks = [
     [
         'id'          => 'TRACK-01 (Sepur Utara — Bongkar Impor)',
@@ -124,9 +172,9 @@ $siding_tracks = [
         'rail_type'   => 'UIC 54 (Bantalan Beton R.54)',
         'train_code'  => $train_inbound['train_code'],
         'direction'   => 'INBOUND (Priok &rarr; CIDP)',
-        'occupancy'   => 'SEDANG BONGKAR (' . $train_in_short . ')',
-        'status_color'=> 'bg-emerald-100 text-emerald-800 border-emerald-300',
-        'dot_color'   => 'bg-emerald-500 animate-pulse',
+        'occupancy'   => $inOccLabel,
+        'status_color'=> $train_inbound_teu > 0 ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-slate-100 text-slate-700 border-slate-300',
+        'dot_color'   => $train_inbound_teu > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400',
         'axles_count' => 126,
         'loaded_teu'  => $train_inbound_teu . ' / ' . ((int)$train_inbound['total_wagons'] * 2) . ' TEU',
         'cargo_type'  => 'Laden Impor & Relokasi Pabean PLP ex-Vessel',
@@ -139,9 +187,9 @@ $siding_tracks = [
         'rail_type'   => 'UIC 54 (Bantalan Beton R.54)',
         'train_code'  => $train_outbound['train_code'],
         'direction'   => 'OUTBOUND (CIDP &rarr; Priok)',
-        'occupancy'   => 'SEDANG MUAT (' . $train_out_short . ')',
-        'status_color'=> 'bg-blue-100 text-blue-800 border-blue-300',
-        'dot_color'   => 'bg-blue-500 animate-pulse',
+        'occupancy'   => $outOccLabel,
+        'status_color'=> $outStatRaw === 'departed' ? 'bg-indigo-100 text-indigo-800 border-indigo-300' : 'bg-blue-100 text-blue-800 border-blue-300',
+        'dot_color'   => $outStatRaw === 'departed' ? 'bg-indigo-500 animate-pulse' : ($train_outbound_teu > 0 ? 'bg-blue-500 animate-pulse' : 'bg-slate-400'),
         'axles_count' => 126,
         'loaded_teu'  => $train_outbound_teu . ' / ' . ((int)$train_outbound['total_wagons'] * 2) . ' TEU',
         'cargo_type'  => 'Laden Ekspor (VGM SOLAS + NPE) Siap Muat Kapal',
@@ -149,7 +197,25 @@ $siding_tracks = [
     ]
 ];
 
-// Master Timetable: Siklus 6 Perjalanan KA Shuttle Per Hari (Tanjung Priok <-> CIDP)
+// Master Timetable: Siklus 6 Perjalanan KA Shuttle Per Hari (Tersinkron Live DB untuk KA 2518 & KA 2519)
+$latestRailMnf = null;
+try {
+    $latestRailMnf = $pdo->query("SELECT manifest_number, container_count, status FROM transport_manifests WHERE transport_mode = 'RAIL' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+} catch (Throwable $e) {}
+$ka2519TeuLive = ($outStatRaw === 'departed' && $latestRailMnf && $latestRailMnf['status'] === 'IN_TRANSIT_TO_PORT')
+    ? ((int)$latestRailMnf['container_count'] * 2) . ' TEU (Manifest)'
+    : ($train_outbound_teu . ' TEU');
+$ka2519StatusLive = ($outStatRaw === 'departed')
+    ? 'BERANGKAT (IN TRANSIT)'
+    : ($train_outbound_teu > 0 ? 'MUAT (TRK-02)' : 'SIAP MUAT (TRK-02)');
+$ka2519BadgeLive = ($outStatRaw === 'departed')
+    ? 'bg-indigo-100 text-indigo-800 border-indigo-300 font-bold animate-pulse'
+    : ($train_outbound_teu > 0 ? 'bg-blue-100 text-blue-800 border-blue-300 font-bold animate-pulse' : 'bg-slate-100 text-slate-700 border-slate-300');
+
+$ka2518StatusLive = ($train_inbound_teu > 0) ? 'BONGKAR (TRK-01)' : 'SELESAI BONGKAR (KOSONG)';
+$ka2518BadgeLive  = ($train_inbound_teu > 0)
+    ? 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold animate-pulse'
+    : 'bg-slate-100 text-slate-700 border-slate-300';
 $shuttle_timetable = [
     [
         'trip_no'     => 'TRIP #1',
@@ -173,11 +239,11 @@ $shuttle_timetable = [
         'dest'        => 'CIDP Hub (Track-01)',
         'dep'         => '08:15 WIB',
         'arr'         => '10:05 WIB',
-        'teu'         => '48 TEU',
+        'teu'         => $train_inbound_teu . ' TEU',
         'loco'        => 'CC 206 13 42',
         'cargo'       => 'Impor CKD, Resin & Farmasi PLP',
-        'status'      => 'BONGKAR (TRK-01)',
-        'badge'       => 'bg-emerald-100 text-emerald-800 border-emerald-300 font-bold animate-pulse'
+        'status'      => $ka2518StatusLive,
+        'badge'       => $ka2518BadgeLive
     ],
     [
         'trip_no'     => 'TRIP #3',
@@ -187,11 +253,11 @@ $shuttle_timetable = [
         'dest'        => 'Stasiun Pasoso (Priok)',
         'dep'         => '13:30 WIB',
         'arr'         => '15:20 WIB',
-        'teu'         => '52 TEU',
+        'teu'         => $ka2519TeuLive,
         'loco'        => 'CC 206 13 55',
         'cargo'       => 'Ekspor Manufaktur & Ban Kendaraan (VGM)',
-        'status'      => 'MUAT (TRK-02)',
-        'badge'       => 'bg-blue-100 text-blue-800 border-blue-300 font-bold animate-pulse'
+        'status'      => $ka2519StatusLive,
+        'badge'       => $ka2519BadgeLive
     ],
     [
         'trip_no'     => 'TRIP #4',
@@ -365,9 +431,10 @@ $wagons_outbound = [
     ]
 ];
 
-// Sinkronisasi gerbong Track-01 (Inbound Impor) & Track-02 (Outbound Ekspor) tanpa menimpa Track-01
+// Sinkronisasi gerbong Track-01 (Inbound Impor) & Track-02 (Outbound Ekspor) 100% dengan DB on_rail
 $db_rail_containers = [];
 $rail_load_notes = [];
+$db_has_trains = !empty($trains_list);
 if (isset($pdo)) {
     try {
         $db_rail_containers = $pdo->query("SELECT * FROM containers WHERE status = 'on_rail' ORDER BY id DESC")->fetchAll(PDO::FETCH_ASSOC);
@@ -382,12 +449,32 @@ if (isset($pdo)) {
     }
 }
 
+if ($db_has_trains) {
+    foreach ($wagons_inbound as &$wi) {
+        $wi['slot_a'] = null;
+        $wi['slot_b'] = null;
+        $wi['is_40ft'] = true;
+        $wi['status'] = 'GERBONG KOSONG';
+        $wi['status_bg'] = 'bg-slate-700 text-slate-300';
+    }
+    unset($wi);
+    foreach ($wagons_outbound as &$wo) {
+        $wo['slot_a'] = null;
+        $wo['slot_b'] = null;
+        $wo['is_40ft'] = true;
+        $wo['status'] = ($outStatRaw === 'departed') ? 'KA BERANGKAT' : 'SIAP MUAT';
+        $wo['status_bg'] = ($outStatRaw === 'departed') ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-700 text-slate-300';
+    }
+    unset($wo);
+}
+
 $in_slot_cursor = 0;
 $out_slot_cursor = 0;
 foreach ($db_rail_containers as $rc) {
     $cn = $rc['container_number'];
     $note = $rail_load_notes[$cn] ?? '';
-    $isInboundCtr = stripos($note, 'KA 2518') !== false || stripos($note, 'Inbound') !== false;
+    $isInboundCtr = (stripos($note, 'KA 2518') !== false || stripos($note, 'Inbound') !== false)
+        || (stripos($note, 'KA 2519') === false && strtoupper((string)($rc['flow_direction'] ?? '')) === 'IMPORT_FULL');
     $isReefer = stripos($rc['iso_code'] ?? '', 'R') !== false || stripos($rc['cargo_type'] ?? '', 'reefer') !== false;
     $liveBg = $isReefer ? 'bg-cyan-600' : ($isInboundCtr ? 'bg-sky-600' : 'bg-emerald-600');
     $slotPayload = [
@@ -1139,7 +1226,11 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                             <span class="text-[8.5px] leading-tight px-1.5 py-0.5 rounded font-bold whitespace-nowrap truncate max-w-[130px] <?= $wg['status_bg'] ?>" title="<?= htmlspecialchars($wg['status']) ?>"><?= $wg['status'] ?></span>
                         </div>
                         <div class="my-auto flex items-center gap-1.5">
-                            <?php if ($wg['is_40ft']): ?>
+                            <?php if (empty($wg['slot_a']) || !is_array($wg['slot_a'])): ?>
+                                <div class="w-full border border-dashed border-slate-600 text-slate-400 rounded-lg px-2 py-3 text-center text-[10px] font-mono">
+                                    GERBONG KOSONG (SIAP)
+                                </div>
+                            <?php elseif ($wg['is_40ft']): ?>
                                 <div class="w-full <?= $wg['slot_a']['bg'] ?> text-white rounded-lg px-2 py-2 text-center shadow transition-transform group-hover:scale-95">
                                     <span class="font-mono font-bold text-xs block truncate"><?= $wg['slot_a']['container'] ?></span>
                                     <div class="flex justify-between items-center text-[9px] text-white/90 font-mono mt-0.5">
@@ -1252,7 +1343,11 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                             <span class="text-[8.5px] leading-tight px-1.5 py-0.5 rounded font-bold whitespace-nowrap truncate max-w-[130px] <?= $wg['status_bg'] ?>" title="<?= htmlspecialchars($wg['status']) ?>"><?= $wg['status'] ?></span>
                         </div>
                         <div class="my-auto flex items-center gap-1.5">
-                            <?php if ($wg['is_40ft']): ?>
+                            <?php if (empty($wg['slot_a']) || !is_array($wg['slot_a'])): ?>
+                                <div class="w-full border border-dashed border-slate-600 text-slate-400 rounded-lg px-2 py-3 text-center text-[10px] font-mono">
+                                    GERBONG KOSONG (SIAP)
+                                </div>
+                            <?php elseif ($wg['is_40ft']): ?>
                                 <div class="w-full <?= $wg['slot_a']['bg'] ?> text-white rounded-lg px-2 py-2 text-center shadow transition-transform group-hover:scale-95">
                                     <span class="font-mono font-bold text-xs block truncate"><?= $wg['slot_a']['container'] ?></span>
                                     <div class="flex justify-between items-center text-[9px] text-white/90 font-mono mt-0.5">
@@ -1600,7 +1695,14 @@ function inspectWagon(track, idx) {
     const containerBox = document.getElementById('modal-container-details');
     let html = '';
 
-    if (wg.is_40ft) {
+    if (!wg.slot_a) {
+        html = `
+            <div class="bg-slate-50 border border-slate-200 p-4 rounded-xl text-center space-y-1">
+                <div class="font-mono font-bold text-sm text-slate-700">${wg.wagon_no} &bull; ${wg.status}</div>
+                <div class="text-xs text-slate-500">Gerbong datar saat ini kosong. Gunakan Work Order <b>LOAD_YARD_TO_RAIL</b> atau form Muat di atas untuk mengisi muatan.</div>
+            </div>
+        `;
+    } else if (wg.is_40ft) {
         html = `
             <div class="bg-blue-50 border border-blue-200 p-3.5 rounded-xl space-y-1.5">
                 <div class="flex justify-between items-center">

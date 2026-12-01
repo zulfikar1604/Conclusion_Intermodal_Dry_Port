@@ -39,6 +39,9 @@ $aisleCoords = [
     'AISLE-C' => [75.0, 308.0], 'AISLE-D' => [115.0, 308.0],
     'AISLE-E' => [75.0, 384.0], 'AISLE-F' => [115.0, 384.0]
 ];
+$cfsRule = cidp_resolve_block_operator($pdo, 'CFS');
+$cfsEqId = $cfsRule['equipment_id'] ?: 'FL-01';
+$cfsOpNm = $cfsRule['operator_name'] ?: 'Ahmad Fauzi';
 
 try {
     if ($action === 'dispatch_pallet') {
@@ -67,15 +70,15 @@ try {
         cfs_sync_master_lokasi($pdo);
 
         $shortPal = 'OUT-' . substr($sscc, -4);
-        $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 148.0, gps_y = 392.0, last_updated = NOW() WHERE equipment_id = 'FL-04'")
-            ->execute([$shortPal]);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at) VALUES ('CFS_PALLET_OUT', ?, 'FL-04', ?, 0, NOW())")
-            ->execute([$pal['container_origin'] ?: '-', "Dispatch palet SSCC {$sscc} keluar dari rak {$pal['rack_location']} via Forklift FL-04"]);
+        $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 148.0, gps_y = 392.0, last_updated = NOW() WHERE equipment_id = ?")
+            ->execute([$shortPal, $cfsEqId]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_OUT', ?, ?, ?, ?, 0, NOW())")
+            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Dispatch palet SSCC {$sscc} keluar dari rak {$pal['rack_location']} via {$cfsEqId} ({$cfsOpNm})"]);
 
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
             'success' => true,
-            'message' => "Palet SSCC {$sscc} dikeluarkan dari {$pal['rack_location']}; slot otomatis kosong (Real-Time SSoT).",
+            'message' => "Palet SSCC {$sscc} dikeluarkan dari {$pal['rack_location']} oleh {$cfsEqId} ({$cfsOpNm}); slot otomatis kosong.",
             'freed_rack' => $pal['rack_location'],
             'state' => $state
         ]);
@@ -107,10 +110,10 @@ try {
         cfs_sync_master_lokasi($pdo);
 
         $rkXY = $aisleCoords[substr($newRack, 0, 7)] ?? [92.0, 308.0];
-        $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = 'FL-04'")
-            ->execute(['SSCC-' . substr($sscc, -4), $rkXY[0], $rkXY[1]]);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at) VALUES ('CFS_PALLET_RELOC', ?, 'FL-04', ?, 0, NOW())")
-            ->execute([$pal['container_origin'] ?: '-', "Relokasi rak palet SSCC {$sscc} oleh FL-04: {$oldRack} -> {$newRack}"]);
+        $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+            ->execute(['SSCC-' . substr($sscc, -4), $rkXY[0], $rkXY[1], $cfsEqId]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_RELOC', ?, ?, ?, ?, 0, NOW())")
+            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Relokasi rak palet SSCC {$sscc} oleh {$cfsEqId} ({$cfsOpNm}): {$oldRack} -> {$newRack}"]);
 
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
@@ -121,7 +124,7 @@ try {
             'state' => $state
         ]);
     } elseif ($action === 'quick_putaway') {
-        $ctr_orig  = strtoupper(trim((string)($in['container_origin'] ?? 'ONEU6612988')));
+        $ctr_orig  = strtoupper(trim((string)($in['container_origin'] ?? 'MSKU8821940')));
         $commodity = trim((string)($in['commodity_name'] ?? 'Kargo LCL Konsolidasi'));
         $consignee = trim((string)($in['consignee'] ?? 'PT Penerima Logistik'));
         $category  = trim((string)($in['category'] ?? 'general'));
@@ -160,45 +163,50 @@ try {
 
         $rkXY = $aisleCoords[substr($rackCode, 0, 7)] ?? [92.0, 308.0];
         $shortPal = 'SSCC-' . substr($sscc, -4);
-        $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 136.0, gps_y = 236.0, last_updated = NOW() WHERE equipment_id = 'FL-01'")
-            ->execute([$shortPal]);
-        $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = 'FL-04'")
-            ->execute([$shortPal, $rkXY[0], $rkXY[1]]);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at) VALUES ('CFS_PALLET_IN', ?, 'FL-04', ?, 35000, NOW())")
-            ->execute([$ctr_orig, "Putaway palet SSCC {$sscc} ({$weight} kg) ke {$rackCode}"]);
+        $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, operator_name = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+            ->execute([$shortPal, $cfsOpNm, $rkXY[0], $rkXY[1], $cfsEqId]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_IN', ?, ?, ?, ?, 35000, NOW())")
+            ->execute([$ctr_orig, $cfsEqId, $cfsOpNm, "Putaway palet SSCC {$sscc} ({$weight} kg) ke {$rackCode} oleh {$cfsEqId} ({$cfsOpNm})"]);
 
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
             'success' => true,
             'pallet_sscc' => $sscc,
             'rack_location' => $rackCode,
-            'message' => "Palet {$sscc} berhasil ditempatkan di {$rackCode} (master_lokasi & 3D Twin tersinkron).",
+            'message' => "Palet {$sscc} berhasil ditempatkan di {$rackCode} oleh {$cfsEqId} ({$cfsOpNm}) — Master Lokasi & 3D Twin tersinkron.",
             'state' => $state
         ]);
     } elseif ($action === 'create_cfs_job') {
         $ctr = strtoupper(trim((string)($in['container_number'] ?? '')));
-        $opType = strtoupper(trim((string)($in['operation_type'] ?? 'STRIPPING')));
-        if (!in_array($opType, ['STRIPPING', 'STUFFING'], true)) {
+        $opType = strtoupper(trim((string)($in['operation_type'] ?? $in['job_type'] ?? 'STRIPPING')));
+        if (!in_array($opType, ['STRIPPING', 'STUFFING', 'CROSS_DOCK'], true)) {
             $opType = 'STRIPPING';
         }
-        $bay = trim((string)($in['dock_bay'] ?? 'BAY-01'));
+        $rawRamp = strtoupper(trim((string)($in['dock_ramp'] ?? $in['dock_bay'] ?? 'D1')));
+        $bay = preg_match('/^D([1-5])$/', $rawRamp) ? $rawRamp : ('D' . max(1, min(5, (int)preg_replace('/\D/', '', $rawRamp) ?: 1)));
         if ($ctr === '') {
             cfs_json_out(['success' => false, 'message' => 'Pilih nomor kontainer LCL terlebih dahulu.'], 400);
         }
 
-        $jobCode = 'CFS-' . date('ymd') . '-' . mt_rand(100, 999);
-        $pdo->prepare("INSERT INTO cfs_jobs (job_code, container_number, operation_type, dock_bay, status, total_packages, total_weight_kg, total_cbm, created_at)
-                       VALUES (?, ?, ?, ?, 'IN_PROGRESS', 0, 0, 0, NOW())")
-            ->execute([$jobCode, $ctr, $opType, $bay]);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at)
-                       VALUES ('CFS_JOB_START', ?, 'FL-01', ?, 150000, NOW())")
-            ->execute([$ctr, "Mulai {$opType} LCL {$jobCode} di {$bay}"]);
-        accrue_billing($pdo, $ctr, "Jasa {$opType} Gudang CFS ({$jobCode})", 'cfs_amount', 150000);
+        $jobNumber = 'JO-' . ($opType === 'STRIPPING' ? 'STP' : ($opType === 'STUFFING' ? 'STF' : 'CRD')) . '-' . date('ymd') . '-' . mt_rand(100, 999);
+        $party = trim((string)($in['shipper_consignee'] ?? 'Customer Konsolidasi LCL'));
+        $blNo  = trim((string)($in['bl_number'] ?? ('BL-CFS-' . date('His'))));
+        $pdo->prepare("INSERT INTO cfs_jobs (job_number, job_type, container_number, dock_ramp, shipper_consignee, bl_number, total_packages, total_weight_kg, total_cbm, customs_status, status, operator_name, start_time, tally_notes)
+                       VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 'SPPB_CLEARED', 'IN_PROGRESS', ?, NOW(), 'Job order dibuka via API CFS.')")
+            ->execute([$jobNumber, $opType, $ctr, $bay, $party, $blNo, $cfsOpNm]);
+        $pdo->prepare("UPDATE containers SET block = 'CFS', status = 'in_yard', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+            ->execute([$ctr]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, billable_amount, created_at)
+                       VALUES ('CFS_JOB_START', ?, ?, 'CFS', ?, ?, 150000, NOW())")
+            ->execute([$ctr, $cfsEqId, $cfsOpNm, "Mulai {$opType} LCL {$jobNumber} di Rampa {$bay} oleh {$cfsEqId} ({$cfsOpNm})"]);
+        accrue_billing($pdo, $ctr, "Jasa {$opType} Gudang CFS ({$jobNumber})", 'cfs_amount', 150000);
+        $state = get_live_twin_state($pdo, true);
 
         cfs_json_out([
             'success' => true,
-            'job_code' => $jobCode,
-            'message' => "Job {$opType} {$jobCode} untuk kontainer {$ctr} aktif di {$bay}. Silakan putaway palet ke rak."
+            'job_number' => $jobNumber,
+            'message' => "Job {$opType} {$jobNumber} untuk kontainer {$ctr} aktif di Rampa {$bay} ({$cfsEqId} • {$cfsOpNm}).",
+            'state' => $state
         ]);
     } elseif ($action === 'complete_cfs_job') {
         $jobId = (int)($in['job_id'] ?? 0);
@@ -208,20 +216,40 @@ try {
         if (!$row) {
             cfs_json_out(['success' => false, 'message' => 'Job CFS tidak ditemukan.'], 404);
         }
-        $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_at = NOW() WHERE id = ?")->execute([$jobId]);
+        $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_time = NOW() WHERE id = ?")->execute([$jobId]);
 
-        // Jika STRIPPING selesai, kontainer LCL otomatis menjadi EMPTY AVAILABLE di Blok E Depo Empty!
-        if (strtoupper((string)$row['operation_type']) === 'STRIPPING' && !empty($row['container_number'])) {
-            $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', status = 'in_yard', block = 'E', bay = 1, `row` = ?, tier = 1 WHERE container_number = ?")
-                ->execute([mt_rand(1, 6), $row['container_number']]);
+        $destDesc = '';
+        // Jika STRIPPING selesai, kontainer LCL otomatis menjadi EMPTY AVAILABLE di Blok EMPTY Depo Kosong!
+        if (strtoupper((string)$row['job_type']) === 'STRIPPING' && !empty($row['container_number'])) {
+            $cnBox = $row['container_number'];
+            $cMeta = $pdo->prepare("SELECT shipping_line, size_type FROM containers WHERE container_number = ? LIMIT 1");
+            $cMeta->execute([$cnBox]);
+            $cm = $cMeta->fetch(PDO::FETCH_ASSOC) ?: [];
+            $recEmp = function_exists('cidp_recommend_smart_slot')
+                ? cidp_recommend_smart_slot($pdo, [
+                    'load_status'    => 'EMPTY',
+                    'cargo_type'     => 'empty',
+                    'flow_direction' => 'EMPTY_RETURN',
+                    'shipping_line'  => $cm['shipping_line'] ?? 'Maersk Line',
+                    'size_type'      => $cm['size_type'] ?? '40FT HIGH CUBE',
+                ])
+                : ['block' => 'EMPTY', 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => 'EMPTY-B01-R01-T01'];
+            $eBay  = (int)($recEmp['bay'] ?? 1);
+            $eRow  = (int)($recEmp['row'] ?? 1);
+            $eTier = (int)($recEmp['tier'] ?? 1);
+            $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', cargo_type = 'empty', status = 'in_yard', block = 'EMPTY', bay = ?, `row` = ?, tier = ?, customs_status = 'SPPB_CLEARED', do_status = 'NOT_REQUIRED' WHERE container_number = ?")
+                ->execute([$eBay, $eRow, $eTier, $cnBox]);
+            $destDesc = " Kontainer {$cnBox} kini kosong & masuk stok Blok EMPTY ({$recEmp['code']}).";
         }
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at)
-                       VALUES ('CFS_JOB_DONE', ?, 'FL-01', ?, 0, NOW())")
-            ->execute([$row['container_number'] ?: '-', "Selesai {$row['operation_type']} {$row['job_code']}."]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, billable_amount, created_at)
+                       VALUES ('CFS_JOB_DONE', ?, ?, ?, ?, ?, 0, NOW())")
+            ->execute([$row['container_number'] ?: '-', $cfsEqId, (strtoupper((string)$row['job_type']) === 'STRIPPING' ? 'EMPTY' : 'CFS'), $cfsOpNm, "Selesai {$row['job_type']} {$row['job_number']} di Rampa {$row['dock_ramp']}.{$destDesc}"]);
+        $state = get_live_twin_state($pdo, true);
 
         cfs_json_out([
             'success' => true,
-            'message' => "Job {$row['job_code']} selesai. " . (strtoupper((string)$row['operation_type']) === 'STRIPPING' ? "Kontainer {$row['container_number']} kini kosong & masuk stok Depo Empty (E1)." : "Stuffing kontainer {$row['container_number']} siap diberangkatkan.")
+            'message' => "Job {$row['job_number']} selesai." . ($destDesc !== '' ? $destDesc : " Stuffing kontainer {$row['container_number']} siap diberangkatkan."),
+            'state' => $state
         ]);
     } else {
         cfs_json_out(['success' => false, 'message' => 'Aksi tidak dikenali.'], 400);

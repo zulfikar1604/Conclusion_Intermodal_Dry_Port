@@ -12,32 +12,38 @@ require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
 
+$cfsRule  = (isset($pdo) && $pdo instanceof PDO && function_exists('cidp_resolve_block_operator'))
+    ? cidp_resolve_block_operator($pdo, 'CFS')
+    : ['equipment_id' => 'FL-01', 'operator_name' => 'Ahmad Fauzi'];
+$cfsEqId  = $cfsRule['equipment_id'] ?: 'FL-01';
+$cfsOpNm  = $cfsRule['operator_name'] ?: 'Ahmad Fauzi';
+
 $cfs_info = [
-    'pic'      => 'Juan Gamaliel',
-    'role'     => 'Yard Planning, CFS & Multimodal Specialist',
+    'pic'      => $cfsOpNm,
+    'role'     => 'Operator Blok CFS & Multimodal (' . $cfsEqId . ')',
     'desc'     => 'Layanan konsolidasi LCL/FCL, otomasi 5 rampa loading dock hidrolik (D1–D5), pelabelan palet GS1 SSCC-18, dan tally sheet digital.',
     'icon'     => 'fa-warehouse',
-    'status'   => '5 Rampa Dock Hidrolik Aktif & MHE Siaga',
+    'status'   => '5 Rampa Dock Hidrolik Aktif & MHE ' . $cfsEqId . ' Siaga',
     'badge'    => 'bg-blue-50 text-[#0170b9] border-blue-200'
 ];
 
-// Handle Form Aksi POST (Job Order Stripping/Stuffing, Tally Update, Pallet Register)
+// Handle Form Aksi POST (Job Order Stripping/Stuffing, Aktifkan Rampa, Tally Update, Selesai -> Depo Empty, Pallet Register)
 $action_alert = null;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action'])) {
     $cfs_action = $_POST['cfs_action'];
 
     if ($cfs_action === 'create_job') {
-        $job_type    = $_POST['job_type'] ?? 'STRIPPING';
+        $job_type    = strtoupper(trim($_POST['job_type'] ?? 'STRIPPING'));
         $ctr_num     = strtoupper(trim($_POST['container_number'] ?? ''));
-        $dock_ramp   = trim($_POST['dock_ramp'] ?? 'D1');
+        $dock_ramp   = strtoupper(trim($_POST['dock_ramp'] ?? 'D1'));
         $consignee   = trim($_POST['shipper_consignee'] ?? 'PT Konsumen Logistik');
         $bl_number   = trim($_POST['bl_number'] ?? 'BL-' . strtoupper(substr(md5(uniqid()), 0, 8)));
         $total_pkgs  = intval($_POST['total_packages'] ?? 20);
         $total_wt    = floatval($_POST['total_weight_kg'] ?? 10000.0);
         $total_cbm   = floatval($_POST['total_cbm'] ?? 30.0);
         $tally_notes = trim($_POST['tally_notes'] ?? 'Job order terdaftar.');
-        $operator    = trim($_POST['operator_name'] ?? 'Juan Gamaliel');
-        $job_num     = 'JO-' . ($job_type === 'STRIPPING' ? 'STP' : 'STF') . '-' . date('Y') . '-' . rand(100, 999);
+        $operator    = trim($_POST['operator_name'] ?? $cfsOpNm);
+        $job_num     = 'JO-' . ($job_type === 'STRIPPING' ? 'STP' : ($job_type === 'STUFFING' ? 'STF' : 'CRD')) . '-' . date('Y') . '-' . rand(100, 999);
 
         try {
             if (isset($pdo)) {
@@ -47,24 +53,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                 ");
                 $stmt->execute([$job_num, $job_type, $ctr_num, $dock_ramp, $consignee, $bl_number, $total_pkgs, $total_wt, $total_cbm, $operator, $tally_notes]);
 
-                // Update container block to CFS if in database
                 $stmtUpCtr = $pdo->prepare("UPDATE containers SET block = 'CFS', status = 'in_yard', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?");
                 $stmtUpCtr->execute([$ctr_num]);
                 $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ?")->execute([$ctr_num]);
                 accrue_billing($pdo, $ctr_num, "CFS $job_type ($job_num)", 'cfs_amount', 650000);
 
-                // Catat ke yard_events
                 $stmtLog = $pdo->prepare("
-                    INSERT INTO yard_events (event_type, container_number, to_block, operator_name, billable_amount, notes, created_at)
-                    VALUES (?, ?, 'CFS', ?, 650000, ?, NOW())
+                    INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at)
+                    VALUES (?, ?, ?, 'CFS', ?, 650000, ?, NOW())
                 ");
-                $stmtLog->execute(['CFS_' . $job_type, $ctr_num, $operator, "Job Order $job_num di Rampa $dock_ramp ($total_pkgs palet/koli)"]);
+                $stmtLog->execute(['CFS_' . $job_type, $ctr_num, $cfsEqId, $operator, "Job Order $job_num di Rampa $dock_ramp ($total_pkgs palet/koli) oleh $cfsEqId"]);
                 get_live_twin_state($pdo, true);
             }
             $action_alert = [
                 'type' => 'success',
                 'title' => 'Job Order CFS Berhasil Diterbitkan',
-                'msg' => "Job Order <strong>$job_num</strong> ($job_type) untuk kontainer <strong>$ctr_num</strong> di Rampa <strong>$dock_ramp</strong> telah aktif di sistem."
+                'msg' => "Job Order <strong>$job_num</strong> ($job_type) untuk kontainer <strong>$ctr_num</strong> di Rampa <strong>$dock_ramp</strong> aktif ($cfsEqId • $operator)."
             ];
         } catch (Exception $e) {
             $action_alert = [
@@ -72,6 +76,36 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                 'title' => 'Gagal Menerbitkan Job Order CFS',
                 'msg' => $e->getMessage()
             ];
+        }
+    } elseif ($cfs_action === 'start_job') {
+        $job_id    = intval($_POST['job_id'] ?? 0);
+        $dock_ramp = strtoupper(trim($_POST['dock_ramp'] ?? 'D1'));
+        try {
+            if (isset($pdo) && $job_id > 0) {
+                $jb = $pdo->prepare("SELECT * FROM cfs_jobs WHERE id = ? LIMIT 1");
+                $jb->execute([$job_id]);
+                $jRow = $jb->fetch(PDO::FETCH_ASSOC);
+                if (!$jRow) throw new Exception("Job Order #$job_id tidak ditemukan.");
+
+                $pdo->prepare("UPDATE cfs_jobs SET status = 'IN_PROGRESS', dock_ramp = ?, operator_name = ?, start_time = COALESCE(start_time, NOW()) WHERE id = ?")
+                    ->execute([$dock_ramp, $cfsOpNm, $job_id]);
+                $pdo->prepare("UPDATE containers SET block = 'CFS', status = 'in_yard', bay = ? WHERE container_number = ?")
+                    ->execute([max(1, min(5, (int)preg_replace('/\D/', '', $dock_ramp) ?: 1)), $jRow['container_number']]);
+                $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, operator_name = ?, last_block = 'CFS', last_updated = NOW() WHERE equipment_id = ?")
+                    ->execute([$jRow['container_number'], $cfsOpNm, $cfsEqId]);
+                $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at)
+                    VALUES ('CFS_DOCK_ACTIVE', ?, ?, 'CFS', ?, 150000, ?, NOW())")
+                    ->execute([$jRow['container_number'], $cfsEqId, $cfsOpNm, "Rampa $dock_ramp diaktifkan untuk {$jRow['job_number']} ({$jRow['job_type']}) oleh $cfsEqId ($cfsOpNm)."]);
+                accrue_billing($pdo, (string)$jRow['container_number'], "Jasa Aktivasi Rampa CFS {$dock_ramp} ({$jRow['job_number']})", 'cfs_amount', 150000);
+                get_live_twin_state($pdo, true);
+                $action_alert = [
+                    'type' => 'success',
+                    'title' => "Rampa $dock_ramp Aktif ($cfsEqId • $cfsOpNm)",
+                    'msg' => "Kontainer <strong>{$jRow['container_number']}</strong> ({$jRow['job_number']}) mulai diproses di <strong>Rampa $dock_ramp</strong>. Silakan bongkar/timbang palet ke rak."
+                ];
+            }
+        } catch (Exception $e) {
+            $action_alert = ['type' => 'error', 'title' => 'Gagal Aktivasi Rampa', 'msg' => $e->getMessage()];
         }
     } elseif ($cfs_action === 'update_tally') {
         $job_id      = intval($_POST['job_id'] ?? 0);
@@ -95,15 +129,49 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
     } elseif ($cfs_action === 'complete_job') {
         $job_id = intval($_POST['job_id'] ?? 0);
         try {
+            $extraDesc = '';
             if (isset($pdo) && $job_id > 0) {
+                $jbStmt = $pdo->prepare("SELECT * FROM cfs_jobs WHERE id = ? LIMIT 1");
+                $jbStmt->execute([$job_id]);
+                $jbRow = $jbStmt->fetch(PDO::FETCH_ASSOC);
+
                 $stmt = $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_time = NOW() WHERE id = ?");
                 $stmt->execute([$job_id]);
+
+                if ($jbRow && strtoupper((string)($jbRow['job_type'] ?? 'STRIPPING')) === 'STRIPPING' && !empty($jbRow['container_number'])) {
+                    $cnBox = $jbRow['container_number'];
+                    $cMeta = $pdo->prepare("SELECT shipping_line, size_type FROM containers WHERE container_number = ? LIMIT 1");
+                    $cMeta->execute([$cnBox]);
+                    $cm = $cMeta->fetch(PDO::FETCH_ASSOC) ?: [];
+                    $recEmp = function_exists('cidp_recommend_smart_slot')
+                        ? cidp_recommend_smart_slot($pdo, [
+                            'load_status'    => 'EMPTY',
+                            'cargo_type'     => 'empty',
+                            'flow_direction' => 'EMPTY_RETURN',
+                            'shipping_line'  => $cm['shipping_line'] ?? 'Maersk Line',
+                            'size_type'      => $cm['size_type'] ?? '40FT HIGH CUBE',
+                        ])
+                        : ['block' => 'EMPTY', 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => 'EMPTY-B01-R01-T01'];
+                    $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', cargo_type = 'empty', status = 'in_yard', block = 'EMPTY', bay = ?, `row` = ?, tier = ?, customs_status = 'SPPB_CLEARED', do_status = 'NOT_REQUIRED' WHERE container_number = ?")
+                        ->execute([(int)($recEmp['bay'] ?? 1), (int)($recEmp['row'] ?? 1), (int)($recEmp['tier'] ?? 1), $cnBox]);
+                    $extraDesc = " Kontainer {$cnBox} kini kosong & masuk Blok EMPTY ({$recEmp['code']}).";
+                }
+
+                $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
+                    VALUES ('CFS_JOB_DONE', ?, ?, ?, ?, ?, NOW())")
+                    ->execute([
+                        $jbRow['container_number'] ?? '-',
+                        $cfsEqId,
+                        (strtoupper((string)($jbRow['job_type'] ?? '')) === 'STRIPPING' ? 'EMPTY' : 'CFS'),
+                        $cfsOpNm,
+                        "Job {$jbRow['job_number']} ({$jbRow['job_type']}) di Rampa {$jbRow['dock_ramp']} selesai.{$extraDesc}"
+                    ]);
                 get_live_twin_state($pdo, true);
             }
             $action_alert = [
                 'type' => 'success',
                 'title' => 'Job Order Selesai (Final Tally Confirmed)',
-                'msg' => "Aktivitas rampa telah ditutup dan Berita Acara Tally Sheet siap dicetak."
+                'msg' => "Aktivitas rampa telah ditutup dan Berita Acara Tally Sheet siap dicetak.{$extraDesc}"
             ];
         } catch (Exception $e) {
             $action_alert = ['type' => 'error', 'title' => 'Gagal Menutup Job Order', 'msg' => $e->getMessage()];
@@ -117,7 +185,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
         $commodity = trim($_POST['commodity_name'] ?? 'Kargo Umum LCL');
         $consignee = trim($_POST['consignee'] ?? 'PT Penerima Logistik');
         $category  = trim($_POST['category'] ?? 'general');
-        $cartons   = intval($_POST['carton_count'] ?? 20);
+        $cartons   = max(1, intval($_POST['carton_count'] ?? 20));
         $weight    = floatval($_POST['gross_weight_kg'] ?? 400.0);
         $cbm       = floatval($_POST['cbm'] ?? 1.2);
         $rackReq   = trim($_POST['rack_location'] ?? 'AISLE-A-01-L1');
@@ -136,7 +204,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPPB-CEISA', 'CLEARED', 'IN_RACK', NOW())
                 ");
                 $stmt->execute([$sscc, $ctr_orig, $commodity, $consignee, $category, $cartons, $weight, $cbm, $rack]);
-                $pdo->prepare("UPDATE cfs_jobs SET total_packages = total_packages + 1, total_weight_kg = total_weight_kg + ?, total_cbm = total_cbm + ? WHERE container_number = ? AND status = 'IN_PROGRESS'")->execute([$weight, $cbm, $ctr_orig]);
+                $pdo->prepare("UPDATE cfs_jobs SET total_packages = COALESCE(total_packages,0) + ?, total_weight_kg = COALESCE(total_weight_kg,0) + ?, total_cbm = COALESCE(total_cbm,0) + ? WHERE container_number = ? AND status IN ('PENDING','IN_PROGRESS')")->execute([$cartons, $weight, $cbm, $ctr_orig]);
+                $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('CFS_PALLET_IN', ?, ?, 'CFS', ?, 35000, ?, NOW())")
+                    ->execute([$ctr_orig, $cfsEqId, $cfsOpNm, "Putaway palet SSCC $sscc ($cartons koli, $weight kg) ke $rack oleh $cfsEqId ($cfsOpNm)"]);
                 accrue_billing($pdo, $ctr_orig, "CFS LCL Pallet Handling ($sscc)", 'cfs_amount', 35000);
                 cfs_sync_master_lokasi($pdo);
                 get_live_twin_state($pdo, true);
@@ -250,19 +320,18 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                     VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPPB-CEISA', 'CLEARED', 'IN_RACK', NOW())
                 ");
                 $stmt->execute([$sscc, $ctr_orig, $commodity, $consignee, $category, $cartons, $weight, $cbm, $rack]);
-                $pdo->prepare("UPDATE cfs_jobs SET total_packages = total_packages + 1, total_weight_kg = total_weight_kg + ?, total_cbm = total_cbm + ? WHERE container_number = ? AND status = 'IN_PROGRESS'")->execute([$weight, $cbm, $ctr_orig]);
+                $pdo->prepare("UPDATE cfs_jobs SET total_packages = COALESCE(total_packages,0) + ?, total_weight_kg = COALESCE(total_weight_kg,0) + ?, total_cbm = COALESCE(total_cbm,0) + ? WHERE container_number = ? AND status IN ('PENDING','IN_PROGRESS')")->execute([$cartons, $weight, $cbm, $ctr_orig]);
                 accrue_billing($pdo, $ctr_orig, "CFS LCL Pallet Handling ($sscc)", 'cfs_amount', 35000);
                 cfs_sync_master_lokasi($pdo);
 
                 $shortPal = 'SSCC-' . substr($sscc, -4);
-                $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 136.0, gps_y = 236.0, last_updated = NOW() WHERE equipment_id = 'FL-01'")->execute([$shortPal]);
-                $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = 92.0, gps_y = 308.0, last_updated = NOW() WHERE equipment_id = 'FL-04'")->execute([$shortPal]);
+                $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, operator_name = ?, last_block = 'CFS', gps_x = 92.0, gps_y = 308.0, last_updated = NOW() WHERE equipment_id = ?")->execute([$shortPal, $cfsOpNm, $cfsEqId]);
 
                 $stmtLog = $pdo->prepare("
                     INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, billable_amount, notes, created_at)
-                    VALUES ('PALLET_WEIGHED', ?, 'FL-01', 'HW-21 Floor Scale 3T', 35000, ?, NOW())
+                    VALUES ('PALLET_WEIGHED', ?, ?, ?, 35000, ?, NOW())
                 ");
-                $stmtLog->execute([$ctr_orig, "Penimbangan & pengukuran CBM palet SSCC $sscc ($weight kg / $cbm CBM) -> masuk rak $rack"]);
+                $stmtLog->execute([$ctr_orig, $cfsEqId, "HW-21 Floor Scale ({$cfsOpNm})", "Penimbangan & pengukuran CBM palet SSCC $sscc ($weight kg / $cbm CBM) -> masuk rak $rack"]);
                 get_live_twin_state($pdo, true);
             } else {
                 $rack = $rackReq;
@@ -724,22 +793,121 @@ if (false && empty($cfs_pallets)) {
     ];
 }
 
-// Hitung Statistik KPI CFS
-$total_pallet_capacity = 1200; // Kapasitas 6 Aisle A-F
-$occupied_pallets      = 874;  // Aktif dalam gudang
-$available_pallets     = $total_pallet_capacity - $occupied_pallets;
-$utilization_pct       = round(($occupied_pallets / $total_pallet_capacity) * 100, 1);
+// Hitung Statistik KPI CFS & Status Rampa D1-D5 secara LIVE dari MySQL (SSoT)
+$total_pallet_capacity = max(144, (int)$totalSlot);
+$occupied_pallets      = (int)$filledSlot;
+$available_pallets     = max(0, $total_pallet_capacity - $occupied_pallets);
+$utilization_pct       = $total_pallet_capacity > 0 ? round(($occupied_pallets / $total_pallet_capacity) * 100, 1) : 0.0;
 
-// Status Rampa D1 - D5
-$dock_status = [
-    'D1' => ['status' => 'STRIPPING', 'truck' => 'B 9841 TEI', 'ctr' => 'MSKU8821940', 'pkg' => '33/40 Palet', 'pct' => 82, 'badge' => 'bg-amber-100 text-amber-800 border-amber-300'],
-    'D2' => ['status' => 'STRIPPING', 'truck' => 'B 9012 UXZ', 'ctr' => 'CMAU7718290', 'pkg' => '18/40 Palet', 'pct' => 45, 'badge' => 'bg-amber-100 text-amber-800 border-amber-300'],
-    'D3' => ['status' => 'STANDBY',   'truck' => '-',           'ctr' => '-',           'pkg' => 'Siap Terima Truk', 'pct' => 0,  'badge' => 'bg-emerald-100 text-emerald-800 border-emerald-300'],
-    'D4' => ['status' => 'STUFFING',  'truck' => 'B 9411 KZA', 'ctr' => 'ONEU3391820', 'pkg' => '52/75 Palet', 'pct' => 69, 'badge' => 'bg-blue-100 text-blue-800 border-blue-300'],
-    'D5' => ['status' => 'STUFFING',  'truck' => 'B 9200 VBC', 'ctr' => 'TEMU2281093', 'pkg' => '27/30 Palet', 'pct' => 90, 'badge' => 'bg-blue-100 text-blue-800 border-blue-300']
-];
+$strip_jobs_cnt = 0;
+$strip_pallets_cnt = 0;
+$stuff_jobs_cnt = 0;
+$stuff_cbm_sum  = 0.0;
+$avg_dwell_days = 0.0;
 
-$active_docks_count = 4;
+$dock_status = [];
+foreach (['D1', 'D2', 'D3', 'D4', 'D5'] as $dIdInit) {
+    $dock_status[$dIdInit] = [
+        'job_id'  => 0,
+        'status'  => 'STANDBY',
+        'job_num' => '',
+        'truck'   => '-',
+        'ctr'     => '-',
+        'pkg'     => 'Siap Terima Truk',
+        'pct'     => 0,
+        'badge'   => 'bg-emerald-100 text-emerald-800 border-emerald-300',
+        'pending' => false,
+    ];
+}
+
+// Hitung metrik live dari cfs_jobs, cfs_pallets, & trucks
+$palletsByCtr = [];
+$dwellDaysSum = 0.0;
+$dwellCnt     = 0;
+foreach ($cfs_pallets as $cpItem) {
+    $co = strtoupper(trim((string)($cpItem['container_origin'] ?? '')));
+    if ($co !== '') {
+        $palletsByCtr[$co] = ($palletsByCtr[$co] ?? 0) + 1;
+    }
+    if (($cpItem['status'] ?? '') !== 'DISPATCHED' && !empty($cpItem['entry_date'])) {
+        $tsE = strtotime((string)$cpItem['entry_date']);
+        if ($tsE) {
+            $dwellDaysSum += max(0.1, (time() - $tsE) / 86400.0);
+            $dwellCnt++;
+        }
+    }
+}
+$avg_dwell_days = $dwellCnt > 0 ? round($dwellDaysSum / $dwellCnt, 1) : 0.0;
+
+$trkByCtr = [];
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $tRows = $pdo->query("SELECT container_number, license_plate FROM trucks WHERE COALESCE(container_number,'') <> '' ORDER BY id DESC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($tRows as $tr) {
+            $kCn = strtoupper(trim((string)$tr['container_number']));
+            if ($kCn !== '' && !isset($trkByCtr[$kCn])) {
+                $trkByCtr[$kCn] = (string)$tr['license_plate'];
+            }
+        }
+    } catch (Throwable $e) {}
+}
+
+$active_docks_count  = 0;
+$strip_active_ramps  = 0;
+$stuff_active_ramps  = 0;
+foreach ($cfs_jobs as $cjRow) {
+    $jt = strtoupper(trim((string)($cjRow['job_type'] ?? 'STRIPPING')));
+    $st = strtoupper(trim((string)($cjRow['status'] ?? 'IN_PROGRESS')));
+    $rmp = strtoupper(trim((string)($cjRow['dock_ramp'] ?? '')));
+    $cnJ = strtoupper(trim((string)($cjRow['container_number'] ?? '')));
+    if ($jt === 'STRIPPING') {
+        $strip_jobs_cnt++;
+        $strip_pallets_cnt += max((int)($palletsByCtr[$cnJ] ?? 0), (int)($cjRow['total_packages'] ?? 0));
+    } elseif ($jt === 'STUFFING') {
+        $stuff_jobs_cnt++;
+        $stuff_cbm_sum += (float)($cjRow['total_cbm'] ?? 0);
+    }
+
+    if (in_array($st, ['IN_PROGRESS', 'PENDING', 'HOLD'], true)) {
+        if (!isset($dock_status[$rmp]) || $dock_status[$rmp]['status'] !== 'STANDBY') {
+            foreach (['D1', 'D2', 'D3', 'D4', 'D5'] as $candRmp) {
+                if ($dock_status[$candRmp]['status'] === 'STANDBY') {
+                    $rmp = $candRmp;
+                    break;
+                }
+            }
+        }
+        if (isset($dock_status[$rmp]) && $dock_status[$rmp]['status'] === 'STANDBY') {
+            $palDone = (int)($palletsByCtr[$cnJ] ?? 0);
+            $pkgTot  = max(1, (int)($cjRow['total_packages'] ?? 0), $palDone);
+            $pctVal  = ($st === 'PENDING') ? 0 : min(98, max(15, (int)round(($palDone / max(4, min(20, $pkgTot))) * 100)));
+            $isPending = ($st === 'PENDING');
+            $badgeCls = $isPending
+                ? 'bg-purple-100 text-purple-800 border-purple-300'
+                : ($st === 'HOLD'
+                    ? 'bg-rose-100 text-rose-800 border-rose-300'
+                    : ($jt === 'STUFFING'
+                        ? 'bg-blue-100 text-blue-800 border-blue-300'
+                        : 'bg-amber-100 text-amber-800 border-amber-300'));
+            $dock_status[$rmp] = [
+                'job_id'  => (int)$cjRow['id'],
+                'status'  => $isPending ? 'ANTRIAN GATE' : $jt,
+                'raw_st'  => $st,
+                'job_num' => (string)($cjRow['job_number'] ?? ''),
+                'truck'   => $trkByCtr[$cnJ] ?? 'Armada LCL',
+                'ctr'     => $cnJ ?: '-',
+                'pkg'     => $isPending ? 'Baru tiba Gate-In (Siap Rampa)' : ("{$palDone} Palet / " . (int)($cjRow['total_packages'] ?? 0) . " Koli"),
+                'pct'     => $pctVal,
+                'badge'   => $badgeCls,
+                'pending' => $isPending,
+            ];
+            $active_docks_count++;
+            if ($jt === 'STUFFING') $stuff_active_ramps++;
+            else $strip_active_ramps++;
+        }
+    }
+}
+$standby_ramps_count = 5 - $active_docks_count;
 ?>
 
 <!-- Alert Feedback Pasca Aksi Form -->
@@ -775,8 +943,8 @@ $active_docks_count = 4;
                     <span class="w-1.5 h-1.5 rounded-full bg-[#0170b9] animate-pulse"></span>
                     5 Rampa Hidrolik
                 </span>
-                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-orange-50 text-orange-700 border border-orange-200">
-                    GS1 SSCC-18
+                <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
+                    <?= htmlspecialchars($cfsEqId . ' • ' . $cfsOpNm) ?>
                 </span>
                 <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                     Stripping &amp; Stuffing
@@ -805,22 +973,22 @@ $active_docks_count = 4;
     </div>
 </div>
 
-<!-- 5 Micro-Cards Indikator KPI Eksekutif CFS Warehouse -->
+<!-- 5 Micro-Cards Indikator KPI Eksekutif CFS Warehouse (LIVE DB SSoT) -->
 <div class="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-5 gap-2 mb-2.5">
     <!-- Card 1: Okupansi Palet Gudang -->
     <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between transition hover:border-orange-200">
         <div class="min-w-0 pr-1.5 flex-1">
             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Okupansi Rak Palet</p>
             <div class="flex items-baseline space-x-1">
-                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight"><?= $occupied_pallets ?></h3>
-                <span class="text-[9px] text-slate-400 font-semibold">/ <?= $total_pallet_capacity ?></span>
+                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight" id="cfsKpiOccupied"><?= $occupied_pallets ?></h3>
+                <span class="text-[9px] text-slate-400 font-semibold" id="cfsKpiOccupiedCap">/ <?= $total_pallet_capacity ?></span>
             </div>
             <div class="mt-1 w-full h-1 bg-slate-100 rounded-full overflow-hidden">
-                <div class="h-full bg-gradient-to-r from-orange-500 to-orange-600 rounded-full" style="width: <?= $utilization_pct ?>%"></div>
+                <div id="cfsKpiOccupiedBar" class="h-full bg-gradient-to-r from-orange-500 to-orange-600 rounded-full" style="width: <?= $utilization_pct ?>%"></div>
             </div>
             <p class="text-[8.5px] text-slate-500 mt-1 flex justify-between">
                 <span>Rak A-F</span>
-                <span class="text-orange-600 font-bold"><?= $utilization_pct ?>%</span>
+                <span class="text-orange-600 font-bold" id="cfsKpiOccPct"><?= $utilization_pct ?>%</span>
             </p>
         </div>
         <div class="w-7 h-7 rounded-lg bg-orange-50 text-orange-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -833,11 +1001,11 @@ $active_docks_count = 4;
         <div class="min-w-0 pr-1.5 flex-1">
             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Rampa Dock Leveler</p>
             <div class="flex items-baseline space-x-1">
-                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight"><?= $active_docks_count ?> / 5</h3>
+                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight" id="cfsKpiRampsActive"><?= $active_docks_count ?> / 5</h3>
                 <span class="text-[9px] text-slate-400 font-semibold">Aktif</span>
             </div>
             <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
-                D1-D2 Strip &bull; D4-D5 Stuff
+                <?= $strip_active_ramps ?> Strip &bull; <?= $stuff_active_ramps ?> Stuff &bull; <?= $standby_ramps_count ?> Ready
             </p>
         </div>
         <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -845,16 +1013,16 @@ $active_docks_count = 4;
         </div>
     </div>
 
-    <!-- Card 3: Job Order Stripping Hari Ini -->
+    <!-- Card 3: Job Order Stripping Live -->
     <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between transition hover:border-amber-200">
         <div class="min-w-0 pr-1.5 flex-1">
             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Stripping FCL &rarr; LCL</p>
             <div class="flex items-baseline space-x-1">
-                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">18</h3>
-                <span class="text-[9px] text-emerald-600 font-bold">420 Palet</span>
+                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight" id="cfsKpiStrippingCnt"><?= $strip_jobs_cnt ?></h3>
+                <span class="text-[9px] text-emerald-600 font-bold"><?= number_format($strip_pallets_cnt, 0) ?> Unit</span>
             </div>
             <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
-                Tally Sheet: 0 Selisih Kargo
+                Sync Otomatis Gate &amp; HHT
             </p>
         </div>
         <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -867,8 +1035,8 @@ $active_docks_count = 4;
         <div class="min-w-0 pr-1.5 flex-1">
             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Stuffing Ekspor</p>
             <div class="flex items-baseline space-x-1">
-                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">12</h3>
-                <span class="text-[9px] text-blue-600 font-bold">284 CBM</span>
+                <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight" id="cfsKpiStuffingCnt"><?= $stuff_jobs_cnt ?></h3>
+                <span class="text-[9px] text-blue-600 font-bold"><?= number_format($stuff_cbm_sum, 1) ?> CBM</span>
             </div>
             <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
                 SOLAS VGM &bull; Segel ISO 17712
@@ -884,8 +1052,8 @@ $active_docks_count = 4;
         <div class="min-w-0 pr-1.5 flex-1">
             <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">LCL Dwell Time</p>
             <div class="flex items-baseline space-x-1">
-                <h3 class="text-[13.5px] font-extrabold text-purple-700 tracking-tight leading-tight">2.8 Hari</h3>
-                <span class="text-[9px] text-emerald-600 font-bold">&lt; 3.5 Hari</span>
+                <h3 class="text-[13.5px] font-extrabold text-purple-700 tracking-tight leading-tight"><?= number_format($avg_dwell_days, 1) ?> Hari</h3>
+                <span class="text-[9px] text-emerald-600 font-bold"><?= $avg_dwell_days <= 3.5 ? 'Aman' : 'Over Free' ?></span>
             </div>
             <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
                 Free Storage 3 Hari Kerja
@@ -935,28 +1103,29 @@ $active_docks_count = 4;
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
                     Status Operasional 5 Rampa Loading Dock Hidrolik (D1 - D5)
                 </h3>
-                <p class="text-xs text-gray-500 mt-0.5">Dock Leveler 15T &bull; Shelter &bull; Traffic Signal</p>
+                <p class="text-xs text-gray-500 mt-0.5">Dock Leveler 15T &bull; Live MySQL SSoT &bull; Operator Blok CFS: <strong><?= htmlspecialchars($cfsEqId . ' • ' . $cfsOpNm) ?></strong></p>
             </div>
-            <div class="flex items-center gap-2 text-xs">
+            <div class="flex items-center gap-2 text-xs flex-wrap">
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-amber-50 text-amber-700 font-bold border border-amber-200">
-                    <span class="w-2 h-2 rounded-full bg-amber-500"></span> Stripping Inbound (2)
+                    <span class="w-2 h-2 rounded-full bg-amber-500"></span> Stripping Inbound (<?= $strip_active_ramps ?>)
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-blue-50 text-blue-700 font-bold border border-blue-200">
-                    <span class="w-2 h-2 rounded-full bg-blue-500"></span> Stuffing Outbound (2)
+                    <span class="w-2 h-2 rounded-full bg-blue-500"></span> Stuffing Outbound (<?= $stuff_active_ramps ?>)
                 </span>
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 font-bold border border-emerald-200">
-                    <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Standby (1)
+                    <span class="w-2 h-2 rounded-full bg-emerald-500"></span> Standby (<?= $standby_ramps_count ?>)
                 </span>
             </div>
         </div>
 
-        <!-- Grid 5 Kartu Rampa -->
+        <!-- Grid 5 Kartu Rampa (Live DB) -->
         <div class="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-5 gap-4">
             <?php foreach ($dock_status as $dock_id => $dock): 
                 $is_idle = ($dock['status'] === 'STANDBY');
+                $is_pending = !empty($dock['pending']);
+                $jobIdVal = (int)($dock['job_id'] ?? 0);
             ?>
             <div id="dock-card-<?= $dock_id ?>" data-dock="<?= $dock_id ?>" class="rounded-2xl border <?= $is_idle ? 'border-dashed border-gray-300 bg-gray-50/50' : 'border-gray-200 bg-white' ?> p-4 shadow-xs flex flex-col justify-between relative overflow-hidden transition-all hover:shadow-md">
-                <!-- Top Dock Identifier -->
                 <div>
                     <div class="flex flex-wrap items-center justify-between gap-1.5 mb-3">
                         <div class="flex items-center space-x-2 min-w-0">
@@ -965,31 +1134,29 @@ $active_docks_count = 4;
                             </span>
                             <div class="min-w-0">
                                 <span class="text-xs font-bold text-gray-900 block leading-tight">Rampa <?= $dock_id ?></span>
-                                <span class="text-[10px] text-gray-500 block">Leveler 15T</span>
+                                <span class="text-[10px] text-gray-500 block font-mono"><?= !empty($dock['job_num']) ? htmlspecialchars($dock['job_num']) : 'Leveler 15T' ?></span>
                             </div>
                         </div>
                         <span class="inline-flex items-center whitespace-nowrap shrink-0 px-2 py-0.5 rounded-full text-[9px] font-bold border <?= $dock['badge'] ?>">
-                            <?= $dock['status'] ?>
+                            <?= htmlspecialchars($dock['status']) ?>
                         </span>
                     </div>
 
                     <?php if (!$is_idle): ?>
-                    <!-- Active Cargo Details -->
                     <div class="space-y-2 text-xs">
                         <div class="bg-gray-50 rounded-xl p-2.5 border border-gray-100">
                             <div class="text-[10px] text-gray-400 font-mono uppercase">Kontainer &amp; Truk</div>
-                            <div class="font-extrabold text-gray-900 text-xs font-mono tracking-tight mt-0.5"><?= $dock['ctr'] ?></div>
-                            <div class="text-[10px] text-gray-600 font-semibold mt-0.5">Head: <?= $dock['truck'] ?></div>
+                            <div class="font-extrabold text-gray-900 text-xs font-mono tracking-tight mt-0.5"><?= htmlspecialchars($dock['ctr']) ?></div>
+                            <div class="text-[10px] text-gray-600 font-semibold mt-0.5">Head: <?= htmlspecialchars($dock['truck']) ?></div>
                         </div>
 
-                        <!-- Progress Bar Tally -->
                         <div>
                             <div class="flex items-center justify-between text-[11px] mb-1">
                                 <span class="text-gray-500 font-medium">Tally Palet:</span>
-                                <span class="font-bold text-gray-800"><?= $dock['pkg'] ?></span>
+                                <span class="font-bold text-gray-800 text-[10px]"><?= htmlspecialchars($dock['pkg']) ?></span>
                             </div>
                             <div class="w-full h-2 bg-gray-100 rounded-full overflow-hidden">
-                                <div class="h-full <?= $dock['status'] === 'STRIPPING' ? 'bg-amber-500' : 'bg-blue-600' ?> rounded-full transition-all duration-500" style="width: <?= $dock['pct'] ?>%"></div>
+                                <div class="h-full <?= $dock['status'] === 'STUFFING' ? 'bg-blue-600' : ($is_pending ? 'bg-purple-500' : 'bg-amber-500') ?> rounded-full transition-all duration-500" style="width: <?= $dock['pct'] ?>%"></div>
                             </div>
                             <div class="flex items-center justify-between text-[10px] text-gray-400 mt-1 font-mono">
                                 <span>Progress</span>
@@ -998,7 +1165,6 @@ $active_docks_count = 4;
                         </div>
                     </div>
                     <?php else: ?>
-                    <!-- Standby State -->
                     <div class="py-8 text-center text-gray-400">
                         <div class="w-12 h-12 rounded-full bg-emerald-50 text-emerald-600 flex items-center justify-center mx-auto mb-2 text-lg">
                             <i class="fa-solid fa-circle-check"></i>
@@ -1011,15 +1177,24 @@ $active_docks_count = 4;
 
                 <!-- Bottom Action Buttons -->
                 <div class="mt-4 pt-3 border-t border-gray-100">
-                    <?php if (!$is_idle): ?>
+                    <?php if ($is_pending): ?>
+                    <form method="POST" class="space-y-1">
+                        <input type="hidden" name="cfs_action" value="start_job">
+                        <input type="hidden" name="job_id" value="<?= $jobIdVal ?>">
+                        <input type="hidden" name="dock_ramp" value="<?= htmlspecialchars($dock_id) ?>">
+                        <button type="submit" class="w-full px-2 py-1.5 bg-purple-600 hover:bg-purple-700 text-white text-[10.5px] font-bold rounded-lg transition text-center shadow-xs cursor-pointer">
+                            <i class="fa-solid fa-play mr-1"></i> Aktifkan di Rampa <?= htmlspecialchars($dock_id) ?>
+                        </button>
+                    </form>
+                    <?php elseif (!$is_idle): ?>
                     <div class="grid grid-cols-2 gap-1.5">
-                        <button onclick="openTallyModal('<?= $dock_id ?>', '<?= $dock['ctr'] ?>', '<?= $dock['status'] ?>')" class="px-2 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-[10px] font-bold rounded-lg transition text-center" title="Update Progres Tally">
+                        <button onclick="openTallyModal('<?= $dock_id ?>', '<?= htmlspecialchars($dock['ctr'], ENT_QUOTES) ?>', '<?= htmlspecialchars($dock['status'], ENT_QUOTES) ?>', <?= $jobIdVal ?>)" class="px-2 py-1.5 bg-gray-100 hover:bg-gray-200 text-gray-700 text-[10px] font-bold rounded-lg transition text-center cursor-pointer" title="Update Progres Tally">
                             <i class="fa-solid fa-plus-minus mr-1"></i> Tally
                         </button>
-                        <form method="POST" data-confirm="Apakah Anda yakin ingin menyelesaikan dan menutup Job Order di Rampa <?= htmlspecialchars($dock_id) ?>?" data-confirm-title="Konfirmasi Tutup Job Order CFS" data-confirm-target="Rampa <?= htmlspecialchars($dock_id) ?>" data-confirm-tone="warning">
+                        <form method="POST" data-confirm="Apakah Anda yakin ingin menyelesaikan <?= htmlspecialchars($dock['job_num']) ?> di Rampa <?= htmlspecialchars($dock_id) ?>? Kontainer Stripping otomatis masuk Blok EMPTY." data-confirm-title="Konfirmasi Tutup Job Order CFS" data-confirm-target="Rampa <?= htmlspecialchars($dock_id) ?>" data-confirm-tone="warning">
                             <input type="hidden" name="cfs_action" value="complete_job">
-                            <input type="hidden" name="job_id" value="<?= ($dock_id === 'D1' ? 1 : ($dock_id === 'D2' ? 2 : ($dock_id === 'D4' ? 3 : 4))) ?>">
-                            <button type="submit" class="w-full px-2 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg transition text-center shadow-xs">
+                            <input type="hidden" name="job_id" value="<?= $jobIdVal ?>">
+                            <button type="submit" class="w-full px-2 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-bold rounded-lg transition text-center shadow-xs cursor-pointer">
                                 <i class="fa-solid fa-check mr-0.5"></i> Selesai
                             </button>
                         </form>
@@ -3012,10 +3187,9 @@ function openModalWithDock(modalId, dockId) {
     if (sel) sel.value = dockId;
 }
 
-function openTallyModal(dockId, ctrNum, status) {
+function openTallyModal(dockId, ctrNum, status, jobId) {
     document.getElementById('tallyTargetDisplay').innerText = 'Rampa ' + dockId + ' • ' + ctrNum + ' (' + status + ')';
-    const jobMap = { 'D1': 1, 'D2': 2, 'D4': 3, 'D5': 4 };
-    document.getElementById('tallyJobId').value = jobMap[dockId] || 1;
+    document.getElementById('tallyJobId').value = jobId || 1;
     openModal('modalUpdateTally');
 }
 
@@ -3550,6 +3724,24 @@ function renderLiveCfsLayout(physical, toastHint = null) {
     if (elText) {
         const totalSlots = stats.total_slots ?? 144;
         elText.innerHTML = `Occupancy Rate: <strong>${occPct.toFixed(1)}%</strong> dari total ${totalSlots} slot level`;
+    }
+
+    // Sinkronkan 5 Micro-KPI Cards di header modul CFS secara live
+    const kpiOcc = document.getElementById('cfsKpiOccupied');
+    const kpiCap = document.getElementById('cfsKpiOccupiedCap');
+    const kpiBar = document.getElementById('cfsKpiOccupiedBar');
+    const kpiPct = document.getElementById('cfsKpiOccPct');
+    if (kpiOcc && stats.filled !== undefined) kpiOcc.textContent = stats.filled;
+    if (kpiCap && stats.total_slots !== undefined) kpiCap.textContent = `/ ${stats.total_slots}`;
+    if (kpiBar) kpiBar.style.width = `${Math.max(0, Math.min(100, occPct))}%`;
+    if (kpiPct) kpiPct.textContent = `${occPct.toFixed(1)}%`;
+
+    const cfsSum = physical.cfs_summary || null;
+    if (cfsSum) {
+        const kpiRamps = document.getElementById('cfsKpiRampsActive');
+        if (kpiRamps && cfsSum.active_jobs !== undefined) {
+            kpiRamps.textContent = `${Math.min(5, Number(cfsSum.active_jobs || 0))} / 5`;
+        }
     }
 
     if (Array.isArray(physical.cfs_pallets)) {

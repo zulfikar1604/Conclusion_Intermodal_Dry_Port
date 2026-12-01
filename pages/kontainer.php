@@ -91,7 +91,8 @@ try {
 } catch (Exception $e) {}
 
 $truck_plates = ['B 9182 TE', 'B 1234 XY', 'D 5555 ZZ', 'B 7777 AB', 'L 8888 KL', 'B 9021 UJ', 'B 9481 FZ'];
-$reach_stackers = ['RS-01 (Budi S.)', 'RS-02 (Agus S.)', 'RS-03 (Rudi H.)', 'RTG-01 (Joko S.)'];
+$block_op_catalog_ssot = isset($pdo) ? cidp_get_block_operator_map($pdo) : cidp_default_block_operator_catalog();
+$reach_stackers = ['RTG-02 (Budi Santoso)', 'RTG-03 (Agus Prayitno)', 'RTG-04 (Slamet Riyadi)', 'RTG-05 (Wahyu Hidayat)', 'RTG-01 (Hendro Wijaya)', 'RS-03 (Dedi Suryadi)', 'RS-04 (Eko Prasetyo)'];
 
 foreach ($containers as $idx => &$c) {
     if ($c['cargo_type'] === 'dry') $total_dry++;
@@ -117,9 +118,12 @@ foreach ($containers as $idx => &$c) {
             : ($c['cargo_type'] === 'empty' ? 'IN-05' : $inbound_lanes_list[$idx % count($inbound_lanes_list)]['code']));
     $c['inbound_gate'] = $gate_lanes_catalog[$laneCode]['name'] ?? $laneCode;
     $c['inbound_truck'] = $evMeta['plate'] ?? $truck_plates[$idx % count($truck_plates)];
+    $blkKeyNorm = strtoupper(trim((string)($c['block'] ?? 'A')));
+    $ssotRule = $block_op_catalog_ssot[$blkKeyNorm] ?? null;
+    $ssotLabel = $ssotRule ? ($ssotRule['equipment_id'] . ' (' . $ssotRule['operator_name'] . ')') : $reach_stackers[$idx % count($reach_stackers)];
     $c['handling_equipment'] = !empty($evMeta['equip'])
         ? ($evMeta['equip'] . (!empty($evMeta['operator']) ? ' (' . $evMeta['operator'] . ')' : ''))
-        : (($c['cargo_type'] === 'reefer') ? 'RS-03 (Rudi H.)' : $reach_stackers[$idx % count($reach_stackers)]);
+        : $ssotLabel;
     $c['commodity'] = ($c['cargo_type'] === 'reefer') ? 'Frozen Seafood (-18.5°C)' : 
                       (($c['cargo_type'] === 'dg') ? 'Chemical Class 3 Flammable' : 
                       (($c['cargo_type'] === 'empty') ? 'Empty Container' : 'Automotive Spare Parts'));

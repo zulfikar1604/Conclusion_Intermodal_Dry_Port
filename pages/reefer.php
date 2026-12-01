@@ -33,32 +33,59 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
         if (!empty($ctr_num) && !empty($slot_id)) {
             try {
-                // Update / Insert ke database jika ada
+                // Update / Insert ke database selaras SSoT Slot & Operator Blok Reefer
                 if (isset($pdo)) {
-                    $stmtCheck = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
+                    $rfRule = cidp_resolve_block_operator($pdo, 'REEFER');
+                    $eqRf   = $rfRule['equipment_id'];
+                    $opRf   = $rfRule['operator_name'];
+                    $stmtCheck = $pdo->prepare("SELECT id, block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheck->execute([$ctr_num]);
-                    $existing = $stmtCheck->fetch();
+                    $existing = $stmtCheck->fetch(PDO::FETCH_ASSOC);
 
                     if ($existing) {
-                        $stmtUp = $pdo->prepare("UPDATE containers SET block = 'REEFER', status = 'in_yard', customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?");
-                        $stmtUp->execute([$existing['id']]);
+                        if (strtoupper((string)($existing['block'] ?? '')) === 'REEFER') {
+                            $rfBay  = yard_format_coord($existing['bay'] ?? 1);
+                            $rfRow  = yard_format_coord($existing['row'] ?? 1);
+                            $rfTier = yard_format_coord($existing['tier'] ?? 1);
+                        } else {
+                            $openRf = yard_find_open_slot($pdo, 'REEFER');
+                            $rfBay  = $openRf['bay'];
+                            $rfRow  = $openRf['row'];
+                            $rfTier = $openRf['tier'];
+                        }
+                        $stmtUp = $pdo->prepare("UPDATE containers SET block = 'REEFER', bay = ?, `row` = ?, tier = ?, cargo_type = 'reefer', status = 'in_yard', customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?");
+                        $stmtUp->execute([$rfBay, $rfRow, $rfTier, $existing['id']]);
                     } else {
-                        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, block, bay, `row`, tier, status, customs_status, gate_in_time) VALUES (?, '45R1', '40HC', 'reefer', 'REEFER', 1, 1, 1, 'in_yard', 'SPPB_CLEARED', NOW())")->execute([$ctr_num]);
+                        $openRf = yard_find_open_slot($pdo, 'REEFER');
+                        $rfBay  = $openRf['bay'];
+                        $rfRow  = $openRf['row'];
+                        $rfTier = $openRf['tier'];
+                        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, block, bay, `row`, tier, status, customs_status, gate_in_time) VALUES (?, '45R1', '40HC', 'reefer', 'REEFER', ?, ?, ?, 'in_yard', 'SPPB_CLEARED', NOW())")
+                            ->execute([$ctr_num, $rfBay, $rfRow, $rfTier]);
                     }
+                    $rfGx = round(770.0 + (((int)$rfBay - 1) % 3 - 1) * 51.18, 1);
+                    $rfGy = round(250.0 + (((int)$rfRow - 1) % 4 - 1.5) * 33.58, 1);
+                    $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, current_container = NULL, last_block = 'REEFER', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+                        ->execute([$opRf, $rfGx, $rfGy, $eqRf]);
+                    $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD', 'SHIFTING_YARD') AND status IN ('QUEUED', 'IN_PROGRESS')")
+                        ->execute([$eqRf, $opRf, $ctr_num]);
                     $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ?")->execute([$ctr_num]);
                     $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 5.80, 'NORMAL', NOW())")->execute([$ctr_num, $slot_id, $setpoint, $setpoint]);
-                    accrue_billing($pdo, $ctr_num, "Reefer Plug-In & Monitoring ($slot_id)", 'reefer_power_amount', 350000);
+                    $invPlug = accrue_billing($pdo, $ctr_num, "Reefer Plug-In & Monitoring ($slot_id)", 'reefer_power_amount', 350000);
+                    if (function_exists('cidp_recompute_container_holds')) {
+                        cidp_recompute_container_holds($pdo, $ctr_num);
+                    }
 
                     // Catat ke log yard_events
-                    $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_PLUG_IN', ?, 'REEFER', ?, 350000, ?, NOW())");
-                    $stmtLog->execute([$ctr_num, $operator, "Plug-in steker $slot_id pada setpoint $setpoint °C ($commodity)"]);
+                    $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_PLUG_IN', ?, ?, 'REEFER', ?, ?, ?, ?, 350000, ?, NOW())");
+                    $stmtLog->execute([$eqRf, $ctr_num, $rfBay, $rfRow, $rfTier, $opRf, "Plug-in steker $slot_id di REEFER-{$rfBay}-{$rfRow}-{$rfTier} pada setpoint $setpoint °C ($commodity) • Invoice $invPlug"]);
 
                     get_live_twin_state($pdo, true);
                 }
                 $action_alert = [
                     'type' => 'success',
                     'title' => 'Steker Berhasil Terhubung (Plug-In Confirmed)',
-                    'msg' => "Peti kemas <strong>$ctr_num</strong> berhasil dicolokkan ke soket <strong>$slot_id</strong> dengan setpoint suhu <strong>{$setpoint}°C</strong>. Telemetri daya 380V aktif & biaya masuk Billing ERP."
+                    'msg' => "Peti kemas <strong>$ctr_num</strong> ditempatkan di <strong>REEFER-{$rfBay}-{$rfRow}-{$rfTier}</strong> oleh <strong>{$eqRf} ({$opRf})</strong> &amp; dicolokkan ke soket <strong>$slot_id</strong> ({$setpoint}°C). Tagihan 380V masuk ke <strong>{$invPlug}</strong>."
                 ];
             } catch (Exception $e) {
                 $action_alert = [
@@ -73,20 +100,35 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         $slot_id = trim($_POST['slot_id'] ?? '');
         $kwh     = floatval($_POST['energy_consumed'] ?? 142.5);
 
+        $invUnplug = '-';
         if (isset($pdo) && !empty($ctr_num)) {
             try {
-                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_UNPLUG', ?, 'Armansyah Muchtarrom', ?, ?, NOW())");
+                $prevTel = $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+                $prevTel->execute([$ctr_num]);
+                $ptRow = $prevTel->fetch(PDO::FETCH_ASSOC) ?: [];
+                $useSock = $slot_id !== '' ? $slot_id : ($ptRow['socket_id'] ?? 'R01-S01');
+                $setT    = isset($ptRow['set_temp_c']) ? (float)$ptRow['set_temp_c'] : -18.0;
+                $supT    = isset($ptRow['supply_temp_c']) ? (float)$ptRow['supply_temp_c'] : $setT;
+
+                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 0.00, 'UNPLUGGED', NOW())")
+                    ->execute([$ctr_num, $useSock, $setT, $supT]);
+
                 $bill_amount = round($kwh * 2850); // Tarif listrik industri Rp 2.850 / kWh
-                $stmtLog->execute([$ctr_num, $bill_amount, "Pelepasan steker $slot_id. Total konsumsi: $kwh kWh"]);
-                accrue_billing($pdo, $ctr_num, "Reefer Electricity ($kwh kWh)", 'reefer_power_amount', $bill_amount);
+                $invUnplug = accrue_billing($pdo, $ctr_num, "Reefer Electricity ($kwh kWh)", 'reefer_power_amount', $bill_amount);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $ctr_num);
+                }
+
+                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_UNPLUG', ?, 'Armansyah Muchtarrom', ?, ?, NOW())");
+                $stmtLog->execute([$ctr_num, $bill_amount, "Pelepasan steker $useSock (UNPLUGGED). Total konsumsi: $kwh kWh • Invoice $invUnplug. Kontainer siap Lift-On / Gate-Out."]);
                 get_live_twin_state($pdo, true);
             } catch (Exception $e) {}
         }
 
         $action_alert = [
             'type' => 'info',
-            'title' => 'Steker Dilepas (Un-Plug Completed)',
-            'msg' => "Peti kemas <strong>$ctr_num</strong> telah dilepas dari steker <strong>$slot_id</strong>. Konsumsi energi: <strong>{$kwh} kWh</strong> telah dibukukan ke tagihan modul Billing."
+            'title' => 'Steker Dilepas (Un-Plug Completed — Siap Keluar)',
+            'msg' => "Peti kemas <strong>$ctr_num</strong> resmi berstatus <strong>UNPLUGGED</strong> dari soket <strong>$slot_id</strong>. Konsumsi energi <strong>{$kwh} kWh</strong> ditagihkan ke <strong>{$invUnplug}</strong> &amp; kunci steker Gate-Out dilepas."
         ];
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'trigger_lorawan_ping') {
         $ctr_num     = strtoupper(trim($_POST['container_number'] ?? 'EITU9823102'));
@@ -107,6 +149,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $stmtUp->execute([$ctr_num]);
                 $isAlm = $isAlarmBool ? 'ALARM' : 'NORMAL';
                 $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 6.10, ?, NOW())")->execute([$ctr_num, $slot_id, $setpoint, $temp_actual, $isAlm]);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $ctr_num);
+                }
 
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, notes, created_at) VALUES (?, ?, 'REEFER', 'LoRaWAN SHT40 Gateway', ?, NOW())");
                 $stmtLog->execute([
@@ -178,25 +223,31 @@ if (isset($pdo)) {
 
 // Bangun dataset aktif reefer 100% dari MySQL (containers + reefer_telemetry)
 $active_reefers = [];
+$plugged_reefers_cnt = 0;
 $stmtTelLatest = isset($pdo) ? $pdo->prepare("SELECT * FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1") : null;
 foreach ($db_reefers as $dbr) {
     $telRow = null;
     if ($stmtTelLatest) {
         try { $stmtTelLatest->execute([$dbr['container_number']]); $telRow = $stmtTelLatest->fetch(PDO::FETCH_ASSOC); } catch (Exception $e) { $telRow = null; }
     }
+    $rawTelStat = strtoupper((string)($telRow['status'] ?? 'NORMAL'));
+    $isUnplugged = ($telRow && $rawTelStat === 'UNPLUGGED');
+    if (!$isUnplugged) {
+        $plugged_reefers_cnt++;
+    }
     $setpoint = isset($telRow['set_temp_c']) ? (float)$telRow['set_temp_c'] : -18.0;
     $tSupply  = isset($telRow['supply_temp_c']) ? (float)$telRow['supply_temp_c'] : -18.2;
     $tReturn  = isset($telRow['return_temp_c']) ? (float)$telRow['return_temp_c'] : ($tSupply + 0.9);
-    $pKw      = isset($telRow['power_kw']) ? (float)$telRow['power_kw'] : 6.20;
+    $pKw      = $isUnplugged ? 0.00 : (isset($telRow['power_kw']) ? (float)$telRow['power_kw'] : 6.20);
     $kwhTot   = isset($telRow['kwh_consumed']) ? (float)$telRow['kwh_consumed'] : 18.5;
-    $rStat    = ($telRow && strtoupper($telRow['status'] ?? '') === 'ALARM') ? 'alarm' : (abs($tSupply - $setpoint) > 1.5 ? 'warning' : 'normal');
-    $rStatTxt = $rStat === 'alarm' ? 'ALARM DEVIASI SUHU (>2°C)' : ($rStat === 'warning' ? 'Fluktuasi Suhu' : 'Daya 380V & Suhu Stabil');
+    $rStat    = $isUnplugged ? 'unplugged' : ($rawTelStat === 'ALARM' ? 'alarm' : (abs($tSupply - $setpoint) > 1.5 ? 'warning' : 'normal'));
+    $rStatTxt = $isUnplugged ? 'UNPLUGGED (Siap Lift-On / Gate-Out)' : ($rStat === 'alarm' ? 'ALARM DEVIASI SUHU (>2°C)' : ($rStat === 'warning' ? 'Fluktuasi Suhu' : 'Daya 380V & Suhu Stabil'));
     $sockId   = $telRow['socket_id'] ?? ('R0' . (($dbr['id'] % 4) + 1) . '-S0' . (($dbr['id'] % 8) + 1));
     $active_reefers[] = [
         'id'              => $dbr['container_number'],
         'iso'             => ($dbr['iso_code'] ?? '45R1') . ' (' . ($dbr['size_type'] ?? '40ft High Cube Reefer') . ')',
         'line'            => $dbr['owner_company'] ?? 'Mitra Cold Chain CIDP',
-        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : 'bg-cyan-700',
+        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : ($isUnplugged ? 'bg-slate-600' : 'bg-cyan-700'),
         'commodity'       => 'Komoditas Rantai Dingin Terdaftar (' . ($dbr['owner_company'] ?? 'Cold Chain') . ')',
         'category'        => 'pharma',
         'setpoint'        => $setpoint,
@@ -206,24 +257,24 @@ foreach ($db_reefers as $dbr) {
         'humidity'        => isset($telRow['humidity_pct']) ? (float)$telRow['humidity_pct'] : 88.0,
         'rack'            => 'Rack 0' . (($dbr['id'] % 4) + 1),
         'slot'            => $sockId,
-        'voltage'         => 380.4,
-        'amperage'        => round(($pKw * 1000) / (380.4 * 1.732), 1),
+        'voltage'         => $isUnplugged ? 0.0 : 380.4,
+        'amperage'        => $isUnplugged ? 0.0 : round(($pKw * 1000) / (380.4 * 1.732), 1),
         'power_kw'        => $pKw,
         'kwh_total'       => $kwhTot,
         'status'          => $rStat,
         'status_text'     => $rStatTxt,
         'plug_time'       => $dbr['gate_in_time'] ?? date('Y-m-d H:i'),
-        'duration'        => 'Live Sensor Telemetry',
+        'duration'        => $isUnplugged ? 'Steker Dilepas' : 'Live Sensor Telemetry',
         'pti_status'      => $rStat === 'alarm' ? 'ALERT' : 'PASSED',
         'haccp_cert'      => 'HACCP-CIDP/' . $dbr['id'],
-        'destination'     => 'Yard Blok ' . ($dbr['block'] ?? 'REEFER'),
-        'compressor_temp' => $rStat === 'alarm' ? 74.5 : 48.0
+        'destination'     => 'Yard Blok ' . ($dbr['block'] ?? 'REEFER') . '-' . ($dbr['bay'] ?? '01') . '-' . ($dbr['row'] ?? '01'),
+        'compressor_temp' => $isUnplugged ? 28.0 : ($rStat === 'alarm' ? 74.5 : 48.0)
     ];
 }
 
 // Perhitungan Statistik Metrik Ringkasan
 $total_plugs_capacity = 300;
-$connected_plugs_count = count($active_reefers); // Aktual kontainer reefer terhubung di database
+$connected_plugs_count = $plugged_reefers_cnt; // Aktual kontainer reefer yang sedang dicolokkan ke steker 380V
 $empty_plugs_count = $total_plugs_capacity - $connected_plugs_count;
 $occupancy_rate = round(($connected_plugs_count / $total_plugs_capacity) * 100, 1);
 
@@ -662,7 +713,17 @@ $alarm_count = $warning_count + $critical_count;
                                     <?php if ($r['status'] === 'normal'): ?>
                                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center justify-center space-x-1">
                                             <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                            <span>Normal</span>
+                                            <span>Normal (380V)</span>
+                                        </span>
+                                    <?php elseif ($r['status'] === 'unplugged'): ?>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 flex items-center justify-center space-x-1">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
+                                            <span>Unplugged (Siap Keluar)</span>
+                                        </span>
+                                    <?php elseif ($r['status'] === 'alarm'): ?>
+                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 flex items-center justify-center space-x-1">
+                                            <span class="w-1.5 h-1.5 rounded-full bg-rose-600 animate-ping"></span>
+                                            <span>ALARM SUHU</span>
                                         </span>
                                     <?php else: ?>
                                         <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center space-x-1">

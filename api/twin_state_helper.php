@@ -59,10 +59,10 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
 
     // 1. ALIRAN FISIK (Physical Flow: Coordinates, Equipment, Trucks, Yard Slots & CFS Interior)
     $defaultCoords = [
-        'RS-01'     => [270.0, 175.0, 'A'],
-        'RS-02'     => [490.0, 175.0, 'B'],
-        'RS-03'     => [770.0, 175.0, 'REEFER'],
-        'RS-04'     => [270.0, 545.0, 'C'],
+        'RS-01'     => [270.0, 205.0, 'A'],
+        'RS-02'     => [770.0, 470.0, 'E'],
+        'RS-03'     => [770.0, 250.0, 'REEFER'],
+        'RS-04'     => [1005.0, 250.0, 'EMPTY'],
         'RTG-01'    => [600.0, 625.0, 'RAIL'],
         'RTG-02'    => [270.0, 250.0, 'A'],
         'RTG-03'    => [490.0, 250.0, 'B'],
@@ -146,6 +146,9 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         $rf_stmt = $pdo->query("SELECT r1.* FROM reefer_telemetry r1 INNER JOIN (SELECT container_number, MAX(id) AS max_id FROM reefer_telemetry GROUP BY container_number) r2 ON r1.id = r2.max_id ORDER BY r1.id DESC");
         while ($rr = $rf_stmt->fetch(PDO::FETCH_ASSOC)) {
             $reefer_latest_map[$rr['container_number']] = $rr;
+            if (strtoupper((string)($rr['status'] ?? '')) === 'UNPLUGGED') {
+                continue;
+            }
             $reefer_units[] = $rr;
             if ($rr['status'] === 'ALARM') $reefer_alarms++;
             if ($rr['supply_temp_c'] !== null) {
@@ -166,7 +169,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         $containers_count = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard'")->fetchColumn();
         $expected_count = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected'")->fetchColumn();
 
-        $slot_stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, owner_company, seal_number, block, bay, `row`, tier, customs_status, gross_weight_kg, status, gate_in_time FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id ASC LIMIT 200");
+        $slot_stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, flow_direction, owner_company, seal_number, block, bay, `row`, tier, customs_status, gross_weight_kg, status, gate_in_time FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id ASC LIMIT 200");
         while ($c = $slot_stmt->fetch(PDO::FETCH_ASSOC)) {
             $cn = $c['container_number'];
             $bStat = $ctr_billing_map[$cn] ?? 'NO_INVOICE';
@@ -184,6 +187,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
                 'iso_code' => $c['iso_code'] ?? '45G1',
                 'size_type' => $c['size_type'] ?? '40FT HIGH CUBE',
                 'type' => $c['cargo_type'] ?? 'dry',
+                'flow_direction' => $c['flow_direction'] ?? 'IMPORT_FULL',
                 'owner' => $c['owner_company'] ?? 'Principal',
                 'seal_number' => $c['seal_number'] ?? '-',
                 'block' => $c['block'],
@@ -377,7 +381,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
     } catch (Exception $e) {}
 
     $reefer_telematics = [
-        'active_plugs' => max(count($reefer_units), (int)($blocks['REEFER'] ?? 0)),
+        'active_plugs' => !empty($reefer_latest_map) ? count($reefer_units) : (int)($blocks['REEFER'] ?? 0),
         'total_capacity' => 120,
         'avg_temp_celsius' => $reefer_temp_cnt > 0 ? round($reefer_temp_sum / $reefer_temp_cnt, 1) : -18.4,
         'status' => $reefer_alarms > 0 ? 'ALARM' : 'OPTIMAL',
@@ -385,19 +389,37 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         'units' => $reefer_units
     ];
 
-    // Susun Antrean Kerja Nyata per Alat Berat (RS-01, RS-02, RS-03, RTG-01) dari DB
+    // Susun Antrean Kerja Nyata per Alat Berat (RTG-01..05, RS-02..04, FL-CFS) selaras SSoT Blok -> Alat/Operator
     $all_moves_cnt = 0;
     try {
         $all_moves_cnt = (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn();
     } catch (Exception $e) {}
 
     $equipment_queues = [
-        'RS-01'  => ['id' => 'RS-01',  'zone' => 'Blok A & C • Ekspor',  'color' => 'sky',     'cam' => 'yard',   'total_moves' => 0, 'jobs' => []],
-        'RS-02'  => ['id' => 'RS-02',  'zone' => 'Blok B & Gate Hub',    'color' => 'orange',  'cam' => 'gate',   'total_moves' => 0, 'jobs' => []],
-        'RS-03'  => ['id' => 'RS-03',  'zone' => 'Reefer 380V & DG',     'color' => 'cyan',    'cam' => 'reefer', 'total_moves' => 0, 'jobs' => []],
-        'RTG-01' => ['id' => 'RTG-01', 'zone' => 'Rail Siding Pasoso',   'color' => 'emerald', 'cam' => 'rail',   'total_moves' => 0, 'jobs' => []],
-        'FL-CFS' => ['id' => 'FL-01',  'zone' => 'Gudang CFS & Rampa',   'color' => 'teal',    'cam' => 'cfs',    'total_moves' => 0, 'jobs' => []]
+        'RTG-02' => ['id' => 'RTG-02', 'zone' => 'Blok A • Ekspor',       'color' => 'sky',     'cam' => 'yard',   'total_moves' => 0, 'jobs' => []],
+        'RTG-03' => ['id' => 'RTG-03', 'zone' => 'Blok B • Impor',        'color' => 'sky',     'cam' => 'yard',   'total_moves' => 0, 'jobs' => []],
+        'RTG-04' => ['id' => 'RTG-04', 'zone' => 'Blok C • Domestik',     'color' => 'indigo',  'cam' => 'yard',   'total_moves' => 0, 'jobs' => []],
+        'RTG-05' => ['id' => 'RTG-05', 'zone' => 'Blok D • Buffer KA',    'color' => 'purple',  'cam' => 'yard',   'total_moves' => 0, 'jobs' => []],
+        'RTG-01' => ['id' => 'RTG-01', 'zone' => 'Rail Siding Pasoso',    'color' => 'emerald', 'cam' => 'rail',   'total_moves' => 0, 'jobs' => []],
+        'RS-03'  => ['id' => 'RS-03',  'zone' => 'Reefer 380V Hub',       'color' => 'cyan',    'cam' => 'reefer', 'total_moves' => 0, 'jobs' => []],
+        'RS-02'  => ['id' => 'RS-02',  'zone' => 'Blok E • DG/Behandle',  'color' => 'orange',  'cam' => 'reefer', 'total_moves' => 0, 'jobs' => []],
+        'RS-04'  => ['id' => 'RS-04',  'zone' => 'Empty Container Depot', 'color' => 'slate',   'cam' => 'reefer', 'total_moves' => 0, 'jobs' => []],
+        'FL-CFS' => ['id' => 'FL-01',  'zone' => 'Gudang CFS & Rampa',    'color' => 'teal',    'cam' => 'cfs',    'total_moves' => 0, 'jobs' => []]
     ];
+
+    $mapBlkToQueueKey = static function (string $blkRaw, string $typeRaw = ''): string {
+        $b = strtoupper(trim($blkRaw));
+        if ($b === 'CFS') return 'FL-CFS';
+        if ($b === 'RAIL') return 'RTG-01';
+        if ($b === 'A') return 'RTG-02';
+        if ($b === 'B') return 'RTG-03';
+        if ($b === 'C') return 'RTG-04';
+        if ($b === 'D') return 'RTG-05';
+        if ($b === 'REEFER' || $typeRaw === 'reefer') return 'RS-03';
+        if ($b === 'EMPTY' || $typeRaw === 'empty') return 'RS-04';
+        if ($b === 'E' || $b === 'DG' || $typeRaw === 'dg') return 'RS-02';
+        return 'RTG-03';
+    };
 
     $pushQueueJob = function (string $eqKey, array $job) use (&$equipment_queues) {
         if (!isset($equipment_queues[$eqKey])) return;
@@ -407,11 +429,28 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         }
     };
 
+    // 0. Prioritaskan Work Orders aktif dari tabel work_orders (QUEUED / IN_PROGRESS)
+    try {
+        $wo_stmt = $pdo->query("SELECT container_number, wo_type, to_block, to_bay, equipment_id, status FROM work_orders WHERE status IN ('QUEUED', 'IN_PROGRESS') ORDER BY id ASC LIMIT 24");
+        while ($wRow = $wo_stmt->fetch(PDO::FETCH_ASSOC)) {
+            $wEq = strtoupper(trim((string)($wRow['equipment_id'] ?? '')));
+            $wBlk = strtoupper(trim((string)($wRow['to_block'] ?? 'B')));
+            $qTarget = isset($equipment_queues[$wEq]) ? $wEq : (str_starts_with($wEq, 'FL-') ? 'FL-CFS' : $mapBlkToQueueKey($wBlk));
+            $pushQueueJob($qTarget, [
+                'container' => $wRow['container_number'],
+                'slot' => $wBlk . ($wRow['to_bay'] ? '-' . str_pad((string)$wRow['to_bay'], 2, '0', STR_PAD_LEFT) : ''),
+                'block' => $wBlk,
+                'mode' => 'ACTIVE',
+                'label' => substr((string)$wRow['container_number'], 0, 7) . ' • ' . str_replace('_', ' ', (string)$wRow['wo_type'])
+            ]);
+        }
+    } catch (Exception $e) {}
+
     // Map equipment carried containers & active transit/yard/rail/CFS items into work queues
-    foreach (['RS-01', 'RS-02', 'RS-03', 'RTG-01', 'FL-01', 'FL-03', 'FL-04'] as $eqId) {
+    foreach (['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05', 'RTG-01', 'RS-01', 'RS-02', 'RS-03', 'RS-04', 'FL-01', 'FL-03', 'FL-04'] as $eqId) {
         $eqItem = $equipment[$eqId] ?? null;
         if ($eqItem && !empty($eqItem['carried_container'])) {
-            $qKey = str_starts_with($eqId, 'FL-') ? 'FL-CFS' : $eqId;
+            $qKey = str_starts_with($eqId, 'FL-') ? 'FL-CFS' : (isset($equipment_queues[$eqId]) ? $eqId : $mapBlkToQueueKey((string)($eqItem['last_block'] ?? 'A')));
             $pushQueueJob($qKey, [
                 'container' => $eqItem['carried_container'],
                 'slot' => $eqItem['last_block'] ?: 'YARD',
@@ -423,7 +462,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
     }
 
     foreach ($in_transit_containers as $it) {
-        $eqTarget = ($it['type'] === 'reefer' || $it['type'] === 'dg') ? 'RS-03' : (($it['block'] === 'A' || $it['block'] === 'C') ? 'RS-01' : 'RS-02');
+        $eqTarget = $mapBlkToQueueKey((string)($it['block'] ?? 'B'), (string)($it['type'] ?? ''));
         $pushQueueJob($eqTarget, [
             'container' => $it['container_number'],
             'slot' => ($it['block'] ?: 'GATE') . ' IN',
@@ -439,7 +478,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
             $slotAddr = 'RAMP-' . ($sl['bay'] ?: 'D1');
             $mode = ($sl['role_flow'] === 'load_out') ? 'READY_LOAD' : 'ACTIVE';
         } else {
-            $eqTarget = ($blk === 'REEFER' || $blk === 'E' || $blk === 'DG') ? 'RS-03' : (($blk === 'A' || $blk === 'C') ? 'RS-01' : 'RS-02');
+            $eqTarget = $mapBlkToQueueKey($blk, (string)($sl['type'] ?? ''));
             $mode = ($sl['role_flow'] === 'load_out') ? 'READY_LOAD' : (($sl['role_flow'] === 'hold') ? 'HOLD' : (($sl['role_flow'] === 'unload_in') ? 'ACTIVE' : 'DONE'));
             $slotAddr = $blk . '-' . str_pad((string)($sl['bay'] ?? 1), 2, '0', STR_PAD_LEFT);
         }

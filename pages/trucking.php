@@ -7,6 +7,7 @@
 // =============================================================================
 
 require_once __DIR__ . '/../connection.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/gate_lanes_helper.php';
 cidp_ensure_gate_schema($pdo);
 $gate_lanes_catalog = cidp_gate_lane_catalog();
@@ -36,10 +37,13 @@ $yard_locations = [
 ];
 
 $assigned_rs = [
-    'RS-02 (Agus Setiawan)',
-    'RS-01 (Budi Santoso)',
-    'RTG-01 (Joko Susilo)',
-    'RS-03 (Rudi Hermawan)'
+    'RTG-02 (Budi Santoso)',
+    'RTG-03 (Agus Prayitno)',
+    'RTG-04 (Slamet Riyadi)',
+    'RTG-05 (Wahyu Hidayat)',
+    'RTG-01 (Hendro Wijaya)',
+    'RS-03 (Dedi Suryadi)',
+    'RS-04 (Eko Prasetyo)'
 ];
 
 // 1. Truk Eksternal (Highway Drayage / Angkutan Jalan Tol)
@@ -217,47 +221,119 @@ foreach ($trucks as $t) {
     }
 }
 $total_trucks = count($trucks);
-$appointments_list = [];
-$pickup_ready_ctrs = [];
-$apt_slots_matrix = [];
-$apt_days = [
-    date('Y-m-d') => 'Hari Ini (' . date('d M') . ')',
-    date('Y-m-d', strtotime('+1 day')) => 'Besok (' . date('d M', strtotime('+1 day')) . ')',
-    date('Y-m-d', strtotime('+2 days')) => date('D, d M', strtotime('+2 days')),
-];
-$apt_windows = [
-    '06' => '06:00 - 08:00',
-    '08' => '08:00 - 10:00',
-    '10' => '10:00 - 12:00',
-    '12' => '12:00 - 14:00',
-    '14' => '14:00 - 16:00',
-    '16' => '16:00 - 18:00',
-];
-$apt_lanes = ['IN-01', 'IN-02', 'IN-03', 'OUT-01', 'OUT-02'];
-$CAP_PER_LANE = 4; // Asumsi kapasitas demo: 4 truk per lajur per jendela 2-jam
+$flex_trucks = [];
+$flex_counts = ['ALL' => 0, 'IMPORT' => 0, 'EXPORT' => 0, 'EMPTY' => 0, 'REEFER' => 0, 'CFS' => 0, 'DG' => 0, 'PICKUP' => 0];
+$flex_lanes_in = ['IN-01', 'IN-02', 'IN-03', 'IN-04', 'IN-05', 'IN-06'];
 
 try {
     ensure_integration_schema($pdo);
-    $appointments_list = $pdo->query("SELECT * FROM truck_appointments ORDER BY id DESC LIMIT 40")->fetchAll(PDO::FETCH_ASSOC);
-    $pickup_ready_ctrs = $pdo->query("SELECT container_number, flow_direction, load_status, lifecycle_state, shipping_line, booking_bl_number FROM containers WHERE status IN ('in_yard','expected') ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
-
-    foreach ($apt_days as $dKey => $_lbl) {
-        foreach ($apt_windows as $wKey => $_wLbl) {
-            $apt_slots_matrix[$dKey][$wKey] = ['total' => 0, 'lanes' => [], 'items' => []];
-        }
+    if (function_exists('cidp_sync_preadvice_appointments')) {
+        cidp_sync_preadvice_appointments($pdo, 0);
     }
-    foreach ($appointments_list as $apRow) {
-        if (!in_array((string)$apRow['status'], ['BOOKED', 'CHECKED_IN'], true)) continue;
-        $ts = strtotime((string)$apRow['slot_start']);
-        if (!$ts) continue;
-        $dKey = date('Y-m-d', $ts);
-        $hr   = (int)date('H', $ts);
-        $blk  = str_pad((string)(floor($hr / 2) * 2), 2, '0', STR_PAD_LEFT);
-        if (isset($apt_slots_matrix[$dKey][$blk])) {
-            $ln = strtoupper((string)($apRow['gate_lane'] ?: 'IN-01'));
-            $apt_slots_matrix[$dKey][$blk]['total']++;
-            $apt_slots_matrix[$dKey][$blk]['lanes'][$ln] = ($apt_slots_matrix[$dKey][$blk]['lanes'][$ln] ?? 0) + 1;
-            $apt_slots_matrix[$dKey][$blk]['items'][] = $apRow['truck_plate'] . ' (' . $ln . ')';
+
+    // 1. Ambil seluruh kandidat truk masuk fleksibel (Pre-Advice & Truk Siap Masuk)
+    $paRows = $pdo->query("SELECT id, pre_gate_code, truck_plate, driver_name, company, flow_direction, load_status, container_number, iso_code, size_type, cargo_type, shipping_line, booking_bl_number, consignee_shipper, target_block, arrival_mode, seal_number, actual_weight_kg, declared_weight_kg, anomaly_code, anomaly_title, resolution_status, status
+        FROM preadvice
+        WHERE status IN ('SCHEDULED','HOLD_ANOMALY') AND COALESCE(arrival_mode, 'TRUCK') = 'TRUCK'
+        ORDER BY (LOWER(COALESCE(cargo_type,'')) IN ('lcl','dg','reefer')) DESC, id ASC
+        LIMIT 120")->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($paRows as $pa) {
+        $cn    = strtoupper(trim((string)($pa['container_number'] ?? '')));
+        $flow  = strtoupper(trim((string)($pa['flow_direction'] ?? 'IMPORT_FULL')));
+        $cargo = strtolower(trim((string)($pa['cargo_type'] ?? 'dry')));
+        $load  = strtoupper(trim((string)($pa['load_status'] ?? ($flow === 'EMPTY_RETURN' ? 'EMPTY' : 'FULL'))));
+
+        if ($cargo === 'lcl') $cat = 'CFS';
+        elseif ($cargo === 'dg') $cat = 'DG';
+        elseif ($cargo === 'reefer') $cat = 'REEFER';
+        elseif ($flow === 'EMPTY_RETURN' || $cargo === 'empty' || $load === 'EMPTY') $cat = 'EMPTY';
+        elseif ($flow === 'EXPORT_FULL') $cat = 'EXPORT';
+        else $cat = 'IMPORT';
+
+        $blk = strtoupper(trim((string)($pa['target_block'] ?? '')));
+        if ($blk === '') {
+            $blk = ($cat === 'CFS') ? 'CFS' : (($cat === 'DG') ? 'DG' : (($cat === 'REEFER') ? 'REEFER' : (($cat === 'EMPTY') ? 'EMPTY' : (($cat === 'EXPORT') ? 'C' : 'A'))));
+        }
+        $lane = ($cat === 'REEFER' || $cat === 'DG') ? 'IN-06' : (($cat === 'EMPTY') ? 'IN-05' : (($cat === 'CFS') ? 'IN-02' : 'IN-01'));
+        $ruleOp = function_exists('cidp_resolve_block_operator')
+            ? cidp_resolve_block_operator($pdo, $blk)
+            : ['equipment_id' => 'RS-01', 'operator_name' => 'Budi Santoso'];
+        $wt = (float)($pa['actual_weight_kg'] ?: ($pa['declared_weight_kg'] ?: ($cat === 'EMPTY' ? 3800 : 25400)));
+
+        $flex_trucks[] = [
+            'row_mode'    => 'GATE_IN',
+            'cat'         => $cat,
+            'code'        => $pa['pre_gate_code'] ?: ('TRK-' . $pa['id']),
+            'plate'       => strtoupper(trim((string)($pa['truck_plate'] ?: 'B 9101 UIX'))),
+            'driver'      => trim((string)($pa['driver_name'] ?: 'Sopir Mitra')),
+            'company'     => trim((string)($pa['company'] ?: 'PT Ekspedisi Mitra')),
+            'container'   => $cn,
+            'size_type'   => $pa['size_type'] ?: '40FT HIGH CUBE',
+            'flow'        => $flow,
+            'cargo'       => $cargo,
+            'line'        => $pa['shipping_line'] ?: 'Maersk Line',
+            'party'       => $pa['consignee_shipper'] ?: 'Customer CIDP',
+            'doc_no'      => $pa['booking_bl_number'] ?: '',
+            'seal'        => $pa['seal_number'] ?: '',
+            'weight_kg'   => $wt,
+            'target_block'=> $blk,
+            'gate_lane'   => $lane,
+            'eq_id'       => $ruleOp['equipment_id'],
+            'op_name'     => $ruleOp['operator_name'],
+            'anomaly_code'=> (!empty($pa['anomaly_code']) && ($pa['resolution_status'] ?? 'NONE') !== 'OVERRIDDEN_APPROVED') ? $pa['anomaly_code'] : null,
+        ];
+    }
+
+    // 2. Tambahkan kontainer siap jemput di Yard / Empty Depot (termasuk Release Order, Street Turn, & Reposisi)
+    $puRows = $pdo->query("SELECT c.*,
+            COALESCE(
+                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1),
+                (SELECT ta.truck_plate FROM truck_appointments ta WHERE ta.container_number = c.container_number ORDER BY ta.id DESC LIMIT 1)
+            ) AS pickup_plate,
+            (SELECT ta.booking_or_ro_number FROM truck_appointments ta WHERE ta.container_number = c.container_number ORDER BY ta.id DESC LIMIT 1) AS appt_doc_no
+        FROM containers c
+        WHERE c.status = 'in_yard'
+          AND ((c.load_status = 'FULL' AND COALESCE(c.flow_direction, 'IMPORT_FULL') = 'IMPORT_FULL')
+               OR (c.load_status = 'EMPTY' AND COALESCE(c.departure_mode, 'TRUCK') <> 'RAIL'))
+        ORDER BY (c.lifecycle_state IN ('RESERVED','RELEASED')) DESC, c.id DESC
+        LIMIT 16")->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($puRows as $idxPu => $pr) {
+        $cn = strtoupper(trim((string)$pr['container_number']));
+        $blk = strtoupper(trim((string)($pr['block'] ?: 'A')));
+        $ruleOp = function_exists('cidp_resolve_block_operator')
+            ? cidp_resolve_block_operator($pdo, $blk)
+            : ['equipment_id' => 'RS-01', 'operator_name' => 'Budi Santoso'];
+        $puPlate = $pr['pickup_plate'] ?: sprintf('B %04d CKR', 9610 + $idxPu);
+        $flex_trucks[] = [
+            'row_mode'    => 'PICKUP_OUT',
+            'cat'         => 'PICKUP',
+            'code'        => 'JEMPUT-' . substr($cn, -4),
+            'plate'       => $puPlate,
+            'driver'      => 'Sopir Penjemput Chassis',
+            'company'     => 'PT Armada Penjemput Resmi',
+            'container'   => $cn,
+            'size_type'   => $pr['size_type'] ?: '40FT HIGH CUBE',
+            'flow'        => $pr['flow_direction'] ?: 'IMPORT_FULL',
+            'cargo'       => $pr['cargo_type'] ?: 'dry',
+            'line'        => $pr['shipping_line'] ?: 'Maersk Line',
+            'party'       => $pr['consignee_shipper'] ?: 'Consignee / Shipper',
+            'doc_no'      => $pr['appt_doc_no'] ?: ($pr['do_number'] ?: ($pr['booking_bl_number'] ?: '')),
+            'seal'        => $pr['seal_number'] ?: '',
+            'weight_kg'   => (float)($pr['gross_weight_kg'] ?: 22000),
+            'target_block'=> $blk,
+            'gate_lane'   => ($pr['load_status'] === 'EMPTY') ? 'OUT-03' : (($pr['cargo_type'] === 'reefer') ? 'OUT-04' : 'OUT-01'),
+            'eq_id'       => $ruleOp['equipment_id'],
+            'op_name'     => $ruleOp['operator_name'],
+            'anomaly_code'=> null,
+        ];
+    }
+
+    foreach ($flex_trucks as $ft) {
+        $flex_counts['ALL']++;
+        if (isset($flex_counts[$ft['cat']])) {
+            $flex_counts[$ft['cat']]++;
         }
     }
 } catch (Throwable $e) {}
@@ -265,175 +341,208 @@ try {
 
 <div class="space-y-4">
 
-    <!-- PANEL APPOINTMENT TRUK & KALENDER KAPASITAS SLOT GATE -->
+    <!-- PANEL ANTREAN & JADWAL TRUK FLEKSIBEL (ON-DEMAND PILIH TRUK MASUK) -->
     <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-                    <i class="ti ti-calendar-time text-[#0170b9] text-lg"></i>
-                    <span>Kalender Appointment Truk &amp; Kapasitas Slot Gate</span>
+                    <i class="ti ti-truck-delivery text-[#0170b9] text-lg"></i>
+                    <span>Antrean &amp; Jadwal Truk Fleksibel (Pilih Kapan Saja — Tanpa Terikat Hari)</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Klik sel jam pada kalender di bawah untuk memilih jadwal kedatangan otomatis. Kapasitas asumsi demo: <strong><?= $CAP_PER_LANE ?> truk/lajur</strong> per jendela 2 jam.</p>
+                <p class="text-[11px] text-slate-500">Pilih truk apa saja yang ingin Anda masukkan (Impor, Ekspor, Empty, Reefer, Gudang CFS, DG, atau Penjemput), lalu <strong>konfirmasi lewat tombol Trigger Gate</strong>.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0 flex-wrap">
-                <select id="aptCalendarLaneFilter" onchange="renderAptCalendarFilter()" class="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
-                    <option value="ALL">Semua Lajur (Kap. <?= $CAP_PER_LANE * count($apt_lanes) ?>/Slot)</option>
-                    <?php foreach ($apt_lanes as $al): ?>
-                        <option value="<?= $al ?>">Lajur <?= $al ?> (Kap. <?= $CAP_PER_LANE ?>/Slot)</option>
-                    <?php endforeach; ?>
-                </select>
-                <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-bold">
-                    <?= count($appointments_list) ?> Slot Terdaftar
-                </span>
-            </div>
-        </div>
-
-        <!-- MATRIKS KALENDER SLOT 3 HARI x 6 JENDELA JAM -->
-        <div class="overflow-x-auto border border-slate-200 rounded-xl">
-            <table class="w-full text-left text-[11px] border-collapse" id="aptSlotCalendarTable">
-                <thead>
-                    <tr class="bg-slate-50 text-slate-600 border-b border-slate-200">
-                        <th class="py-2 px-3 font-extrabold uppercase text-[10px]">Jendela Waktu</th>
-                        <?php foreach ($apt_days as $dKey => $dLabel): ?>
-                            <th class="py-2 px-3 font-extrabold text-center"><?= htmlspecialchars($dLabel) ?></th>
-                        <?php endforeach; ?>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100">
-                    <?php foreach ($apt_windows as $wKey => $wLbl): ?>
-                        <tr>
-                            <td class="py-2 px-3 font-mono font-bold text-slate-700 bg-slate-50/50 whitespace-nowrap"><?= $wLbl ?></td>
-                            <?php foreach ($apt_days as $dKey => $dLabel):
-                                $cell = $apt_slots_matrix[$dKey][$wKey] ?? ['total' => 0, 'lanes' => [], 'items' => []];
-                                $totalCapAll = $CAP_PER_LANE * count($apt_lanes);
-                                $used = (int)$cell['total'];
-                                $pct = $totalCapAll > 0 ? ($used / $totalCapAll) : 0;
-                                $cls = $pct >= 1.0
-                                    ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
-                                    : ($pct >= 0.7 ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100' : 'bg-emerald-50/60 border-emerald-200 text-emerald-800 hover:bg-emerald-100');
-                                $lanesJson = htmlspecialchars(json_encode($cell['lanes']), ENT_QUOTES);
-                                $itemsTxt = !empty($cell['items']) ? implode(', ', $cell['items']) : 'Belum ada truk';
-                            ?>
-                                <td class="p-1.5 text-center">
-                                    <button type="button"
-                                            onclick="pickCalendarSlot('<?= $dKey ?>', '<?= $wKey ?>', this)"
-                                            data-used-all="<?= $used ?>"
-                                            data-cap-all="<?= $totalCapAll ?>"
-                                            data-cap-lane="<?= $CAP_PER_LANE ?>"
-                                            data-lanes="<?= $lanesJson ?>"
-                                            title="<?= htmlspecialchars($itemsTxt) ?>"
-                                            class="apt-cal-cell w-full px-2 py-1.5 rounded-lg border text-left transition cursor-pointer <?= $cls ?>">
-                                        <div class="flex items-center justify-between font-mono font-extrabold">
-                                            <span class="apt-cal-ratio"><?= $used ?>/<?= $totalCapAll ?></span>
-                                            <span class="apt-cal-badge text-[9px] uppercase"><?= $pct >= 1 ? 'Penuh' : ($pct >= 0.7 ? 'Padat' : 'Tersedia') ?></span>
-                                        </div>
-                                        <div class="text-[9.5px] opacity-80 truncate mt-0.5"><?= htmlspecialchars($itemsTxt) ?></div>
-                                    </button>
-                                </td>
-                            <?php endforeach; ?>
-                        </tr>
-                    <?php endforeach; ?>
-                </tbody>
-            </table>
-        </div>
-
-        <form onsubmit="submitTruckAppointment(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Jenis Appointment</label>
-                <select id="aptType" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
-                    <option value="IMPORT_PICKUP">Jemput Kontainer Impor (Isi)</option>
-                    <option value="EMPTY_PICKUP">Jemput Empty Release (Ekspor)</option>
-                    <option value="EXPORT_DROP">Antar Kontainer Isi Ekspor</option>
-                    <option value="EMPTY_RETURN">Antar Empty Return (Eks-Impor)</option>
-                </select>
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Nomor Truk *</label>
-                <input type="text" id="aptPlate" required placeholder="B 9788 CKR" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Sopir &amp; PT</label>
-                <input type="text" id="aptDriver" value="Dedi Kurniawan - PT Mitra Trans" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nomor Kontainer</label>
-                <input type="text" id="aptCtr" list="aptCtrList" placeholder="Pilih / ketik box" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
-                <datalist id="aptCtrList">
-                    <?php foreach ($pickup_ready_ctrs as $pc): ?>
-                        <option value="<?= htmlspecialchars($pc['container_number']) ?>"><?= htmlspecialchars($pc['flow_direction'] . ' • ' . $pc['lifecycle_state']) ?></option>
-                    <?php endforeach; ?>
-                </datalist>
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Tanggal Slot</label>
-                <input type="date" id="aptDate" value="<?= date('Y-m-d') ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono">
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Jendela Jam</label>
-                <select id="aptHourWindow" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-800">
-                    <?php foreach ($apt_windows as $wKey => $wLbl): ?>
-                        <option value="<?= $wKey ?>"><?= $wLbl ?></option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-            <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Lajur Gate</label>
-                <select id="aptLane" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-800">
-                    <?php foreach ($apt_lanes as $al): ?>
-                        <option value="<?= $al ?>"><?= $al ?></option>
-                    <?php endforeach; ?>
-                </select>
-                <input type="hidden" id="aptRef" value="">
-            </div>
-            <div class="flex items-end">
-                <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5">
-                    <i class="ti ti-calendar-plus text-sm"></i>
-                    <span>Booking</span>
+                <button type="button" onclick="document.getElementById('flexAddTruckForm').classList.toggle('hidden')" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#004b87] to-[#0170b9] hover:from-[#015699] hover:to-[#0284c7] text-white text-xs font-extrabold shadow-xs transition cursor-pointer flex items-center gap-1.5">
+                    <i class="ti ti-plus text-sm"></i>
+                    <span>+ Tambah Truk Bebas</span>
                 </button>
+                <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-extrabold transition flex items-center gap-1">
+                    <i class="fa-solid fa-door-open text-[11px]"></i>
+                    <span>Buka Gate &amp; EIR &rarr;</span>
+                </a>
+            </div>
+        </div>
+
+        <!-- PANDUAN RINGKAS 3 LANGKAH (TANPA KAKU TANGGAL/JAM) -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-2 text-[11px] bg-blue-50/50 border border-blue-100 rounded-xl p-2.5">
+            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-blue-200 shadow-2xs">
+                <span class="w-5 h-5 rounded-full bg-[#0170b9] text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">1</span>
+                <div>
+                    <div class="font-extrabold text-[#004b87]">Pilih Kategori &amp; Truk di Tabel Ini</div>
+                    <div class="text-slate-600 text-[10px]">Filter <strong>Impor / Ekspor / Empty / Reefer / Gudang CFS / DG</strong> atau tambah truk baru bebas.</div>
+                </div>
+            </div>
+            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200">
+                <span class="w-5 h-5 rounded-full bg-amber-500 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">2</span>
+                <div>
+                    <div class="font-extrabold text-slate-900">Konfirmasi via Trigger Gate-In</div>
+                    <div class="text-slate-500 text-[10px]">Klik <strong>Kirim ke Trigger Gate</strong> &rarr; data terisi otomatis &rarr; klik tombol Trigger ANPR/VGM Gate-In.</div>
+                </div>
+            </div>
+            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200">
+                <span class="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">3</span>
+                <div>
+                    <div class="font-extrabold text-slate-900">Yard / CFS &rarr; Trigger Pencocokan Gate-Out</div>
+                    <div class="text-slate-500 text-[10px]">Setelah Yard/CFS &amp; dokumen siap, truk menunggu di Gate-Out untuk dicocokkan &amp; keluar palang.</div>
+                </div>
+            </div>
+        </div>
+
+        <!-- FORM TAMBAH TRUK BEBAS (OPSIONAL, COLLAPSIBLE) -->
+        <form id="flexAddTruckForm" onsubmit="submitFlexibleTruckRegister(event)" class="hidden bg-slate-50 border border-blue-200 rounded-xl p-3 space-y-2.5 text-xs animate-fadeIn">
+            <div class="flex items-center justify-between border-b border-slate-200 pb-2">
+                <span class="font-extrabold text-[#004b87] uppercase tracking-wide text-[11px]"><i class="ti ti-truck-plus mr-1"></i>Tambah Truk &amp; Kontainer Fleksibel (Langsung Masuk Tabel Siap Gate-In)</span>
+                <button type="button" onclick="document.getElementById('flexAddTruckForm').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 font-bold">&times;</button>
+            </div>
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2">
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Kategori Muatan *</label>
+                    <select id="flexNewCat" onchange="syncFlexNewDefaults()" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                        <option value="IMPORT_DRY">Impor Isi (Blok A/B)</option>
+                        <option value="EXPORT_DRY">Ekspor Isi (Blok C)</option>
+                        <option value="EMPTY_RETURN">Empty Return (Blok EMPTY)</option>
+                        <option value="REEFER">Reefer Cold-Chain (Blok REEFER)</option>
+                        <option value="CFS_LCL">Gudang CFS / LCL (Rampa D1-D5)</option>
+                        <option value="DG">Hazard IMDG (Blok DG)</option>
+                    </select>
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Nomor Truk *</label>
+                    <input type="text" id="flexNewPlate" required value="B 9<?= rand(100, 999) ?> <?= ['UIX','CFS','BKS','CKR'][rand(0,3)] ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Kontainer *</label>
+                    <input type="text" id="flexNewCtr" required value="MSKU<?= rand(1000000, 9999999) ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Sopir &amp; Pemilik Barang</label>
+                    <input type="text" id="flexNewParty" value="PT Mitra Logistik CIDP" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
+                </div>
+                <div>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">No. B/L atau Booking</label>
+                    <input type="text" id="flexNewDoc" value="BL-MAEU-<?= rand(1000, 9999) ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                </div>
+                <div class="flex items-end">
+                    <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1">
+                        <i class="ti ti-check"></i>
+                        <span>Tambahkan ke Tabel</span>
+                    </button>
+                </div>
             </div>
         </form>
 
-        <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs border-collapse" id="truckAppointmentsTable" data-cidp-grid="1" data-grid-limit="6">
+        <!-- FILTER PILLS KATEGORI MUATAN & CARI CEPAT -->
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
+            <div class="flex items-center gap-1.5 flex-wrap text-[11px]" id="flexCatFilterBar">
+                <?php
+                $flexTabs = [
+                    'ALL'    => ['Semua', 'bg-[#0170b9] text-white border-[#0170b9]'],
+                    'IMPORT' => ['Impor Isi', 'bg-white text-blue-700 border-blue-200 hover:bg-blue-50'],
+                    'EXPORT' => ['Ekspor Isi', 'bg-white text-indigo-700 border-indigo-200 hover:bg-indigo-50'],
+                    'EMPTY'  => ['Empty Return', 'bg-white text-slate-700 border-slate-300 hover:bg-slate-100'],
+                    'REEFER' => ['Reefer (380V)', 'bg-white text-cyan-700 border-cyan-200 hover:bg-cyan-50'],
+                    'CFS'    => ['Gudang CFS (LCL)', 'bg-white text-orange-700 border-orange-200 hover:bg-orange-50'],
+                    'DG'     => ['Hazard DG', 'bg-white text-rose-700 border-rose-200 hover:bg-rose-50'],
+                    'PICKUP' => ['Jemput (Gate-Out)', 'bg-white text-emerald-700 border-emerald-200 hover:bg-emerald-50'],
+                ];
+                foreach ($flexTabs as $k => [$lbl, $defCls]):
+                ?>
+                    <button type="button" onclick="filterFlexTruckTable('<?= $k ?>')" data-flex-cat="<?= $k ?>" class="flex-cat-btn px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer <?= $defCls ?>">
+                        <?= htmlspecialchars($lbl) ?> <span class="ml-0.5 opacity-80 font-mono">(<?= (int)($flex_counts[$k] ?? 0) ?>)</span>
+                    </button>
+                <?php endforeach; ?>
+            </div>
+            <div class="flex items-center gap-2 shrink-0">
+                <div class="relative">
+                    <i class="ti ti-search text-slate-400 text-xs absolute left-2.5 top-1/2 -translate-y-1/2"></i>
+                    <input type="text" id="flexTruckSearch" oninput="applyFlexTruckFilters()" placeholder="Cari plat, kontainer, B/L..." class="pl-7 pr-2.5 py-1 rounded-lg bg-white border border-slate-200 text-xs w-44 sm:w-52">
+                </div>
+                <select id="flexTruckLimit" data-limit-target="#flexTruckDispatchTable" class="px-2 py-1 rounded-lg bg-white border border-slate-200 text-xs font-bold text-slate-700">
+                    <option value="12" selected>Tampil: 12</option>
+                    <option value="25">Tampil: 25</option>
+                    <option value="50">Tampil: 50</option>
+                    <option value="all">Semua</option>
+                </select>
+            </div>
+        </div>
+
+        <!-- TABEL ANTREAN TRUK FLEKSIBEL -->
+        <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-xs border-collapse" id="flexTruckDispatchTable" data-cidp-grid="1" data-grid-limit="12">
                 <thead>
-                    <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10.5px] uppercase">
-                        <th class="py-2 px-2.5 font-extrabold">Kode Slot</th>
-                        <th class="py-2 px-2.5 font-extrabold">Jenis Pergerakan</th>
-                        <th class="py-2 px-2.5 font-extrabold">Armada &amp; Sopir</th>
-                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Lajur</th>
-                        <th class="py-2 px-2.5 font-extrabold">Jendela Waktu</th>
-                        <th class="py-2 px-2.5 font-extrabold">Status</th>
-                        <th class="py-2 px-2.5 font-extrabold text-right">Lanjut</th>
+                    <tr class="bg-slate-50 text-slate-600 border-b border-slate-200 text-[10px] uppercase">
+                        <th class="py-2 px-2.5 font-extrabold">Kategori</th>
+                        <th class="py-2 px-2.5 font-extrabold">Armada &amp; Supir</th>
+                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Dokumen</th>
+                        <th class="py-2 px-2.5 font-extrabold">Tujuan &amp; Operator Blok (Auto)</th>
+                        <th class="py-2 px-2.5 font-extrabold text-center">Lajur Gate</th>
+                        <th class="py-2 px-2.5 font-extrabold text-right">Aksi Trigger Gate</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
-                    <?php if (empty($appointments_list)): ?>
-                        <tr data-empty-row><td colspan="7" class="py-4 text-center text-slate-400">Belum ada slot appointment truk terjadwal.</td></tr>
-                    <?php else: foreach ($appointments_list as $ap): ?>
-                        <tr class="hover:bg-slate-50/80">
-                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($ap['appointment_code']) ?></td>
-                            <td class="py-2 px-2.5 font-bold text-slate-800"><?= htmlspecialchars($ap['appointment_type']) ?></td>
+                    <?php if (empty($flex_trucks)): ?>
+                        <tr data-empty-row><td colspan="6" class="py-6 text-center text-slate-400">Belum ada antrean truk fleksibel. Klik "+ Tambah Truk Bebas" di atas.</td></tr>
+                    <?php else: foreach ($flex_trucks as $ft):
+                        $catBadges = [
+                            'IMPORT' => ['Impor Isi', 'bg-blue-100 text-blue-800 border-blue-200'],
+                            'EXPORT' => ['Ekspor Isi', 'bg-indigo-100 text-indigo-800 border-indigo-200'],
+                            'EMPTY'  => ['Empty Return', 'bg-slate-100 text-slate-800 border-slate-300'],
+                            'REEFER' => ['Reefer 380V', 'bg-cyan-100 text-cyan-800 border-cyan-200'],
+                            'CFS'    => ['Gudang CFS LCL', 'bg-orange-100 text-orange-800 border-orange-200'],
+                            'DG'     => ['Hazard DG', 'bg-rose-100 text-rose-800 border-rose-200'],
+                            'PICKUP' => ['Jemput (Out)', 'bg-emerald-100 text-emerald-800 border-emerald-200'],
+                        ];
+                        [$cLabel, $cCls] = $catBadges[$ft['cat']] ?? ['Umum', 'bg-slate-100 text-slate-700 border-slate-200'];
+                        $searchBlob = strtolower($ft['plate'] . ' ' . $ft['container'] . ' ' . $ft['doc_no'] . ' ' . $ft['party'] . ' ' . $ft['line'] . ' ' . $cLabel . ' ' . $ft['target_block']);
+                        if ($ft['row_mode'] === 'PICKUP_OUT') {
+                            $gateUrl = 'dashboard.php?page=gate&mode=trigger_out&ctr=' . urlencode($ft['container']) . '&plate=' . urlencode($ft['plate']) . '&lane=' . urlencode($ft['gate_lane']) . '#stasiunGateOut';
+                        } else {
+                            $gateUrl = 'dashboard.php?page=gate&mode=trigger_in&ctr=' . urlencode($ft['container']) . '&plate=' . urlencode($ft['plate']) . '&flow=' . urlencode($ft['flow']) . '&cargo=' . urlencode($ft['cargo']) . '&lane=' . urlencode($ft['gate_lane']) . '&doc=' . urlencode($ft['doc_no']) . '&seal=' . urlencode($ft['seal']) . '&wt=' . (int)round($ft['weight_kg']) . '#gateTriggerSection';
+                        }
+                    ?>
+                        <tr class="hover:bg-blue-50/30 transition flex-truck-row" data-cat="<?= htmlspecialchars($ft['cat']) ?>" data-search="<?= htmlspecialchars($searchBlob) ?>">
+                            <td class="py-2 px-2.5 whitespace-nowrap">
+                                <span class="px-2 py-0.5 rounded-full text-[9.5px] font-extrabold border <?= $cCls ?>"><?= $cLabel ?></span>
+                                <?php if (!empty($ft['anomaly_code'])): ?>
+                                    <div class="text-[9px] font-bold text-rose-700 mt-0.5"><i class="fa-solid fa-triangle-exclamation mr-0.5"></i><?= htmlspecialchars($ft['anomaly_code']) ?></div>
+                                <?php endif; ?>
+                            </td>
                             <td class="py-2 px-2.5">
-                                <div class="font-mono font-bold text-slate-900"><?= htmlspecialchars($ap['truck_plate']) ?></div>
-                                <div class="text-[10.5px] text-slate-500"><?= htmlspecialchars($ap['driver_name'] . ' • ' . $ap['trucking_company']) ?></div>
+                                <div class="font-mono font-extrabold text-slate-900"><?= htmlspecialchars($ft['plate']) ?></div>
+                                <div class="text-[10.5px] text-slate-500 truncate max-w-[175px]"><?= htmlspecialchars($ft['driver'] . ' • ' . $ft['company']) ?></div>
                             </td>
                             <td class="py-2 px-2.5 font-mono">
-                                <span class="font-bold text-slate-900"><?= htmlspecialchars($ap['container_number'] ?: '-') ?></span>
-                                <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9.5px] font-bold"><?= htmlspecialchars($ap['gate_lane'] ?: 'IN-01') ?></span>
-                            </td>
-                            <td class="py-2 px-2.5 text-[11px] font-mono text-slate-700">
-                                <?= date('d/m H:i', strtotime($ap['slot_start'])) ?> &ndash; <?= date('H:i', strtotime($ap['slot_end'])) ?>
+                                <div class="font-bold text-[#004b87]"><?= htmlspecialchars($ft['container'] ?: '-') ?> <span class="text-[9.5px] font-sans text-slate-400">(<?= htmlspecialchars($ft['size_type']) ?>)</span></div>
+                                <div class="text-[10px] text-slate-500 font-sans truncate max-w-[200px]"><?= htmlspecialchars(($ft['doc_no'] ?: '-') . ' • ' . $ft['party']) ?></div>
                             </td>
                             <td class="py-2 px-2.5">
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $ap['status'] === 'COMPLETED' ? 'bg-emerald-100 text-emerald-800' : ($ap['status'] === 'CHECKED_IN' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-800') ?>">
-                                    <?= htmlspecialchars($ap['status']) ?>
-                                </span>
+                                <div class="font-bold text-slate-800 text-[11px]">
+                                    <?= $ft['target_block'] === 'CFS' ? 'Gudang CFS (Rampa D1–D5)' : ('Yard Blok ' . htmlspecialchars($ft['target_block'])) ?>
+                                </div>
+                                <div class="text-[10px] font-semibold text-indigo-700">
+                                    <i class="fa-solid fa-crane mr-0.5"></i><?= htmlspecialchars($ft['eq_id'] . ' • ' . $ft['op_name']) ?>
+                                </div>
                             </td>
-                            <td class="py-2 px-2.5 text-right">
-                                <a href="dashboard.php?page=gate&ctr=<?= urlencode((string)$ap['container_number']) ?>&plate=<?= urlencode((string)$ap['truck_plate']) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1">
-                                    <span>Proses di Gate</span>
-                                    <i class="ti ti-arrow-right text-xs"></i>
-                                </a>
+                            <td class="py-2 px-2.5 text-center font-mono">
+                                <span class="px-2 py-0.5 rounded bg-slate-100 border border-slate-200 text-slate-700 font-bold text-[10px]"><?= htmlspecialchars($ft['gate_lane']) ?></span>
+                            </td>
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                                <?php if (!empty($ft['anomaly_code'])): ?>
+                                    <a href="dashboard.php?page=integration" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1">
+                                        <i class="fa-solid fa-shield-halved text-[10px]"></i>
+                                        <span>Selesaikan Anomali</span>
+                                    </a>
+                                <?php elseif ($ft['row_mode'] === 'PICKUP_OUT'): ?>
+                                    <a href="<?= htmlspecialchars($gateUrl) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-2xs">
+                                        <i class="fa-solid fa-door-open text-[10px]"></i>
+                                        <span>Pilih &rarr; Trigger Gate-Out</span>
+                                    </a>
+                                <?php else: ?>
+                                    <a href="<?= htmlspecialchars($gateUrl) ?>" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold inline-flex items-center gap-1 shadow-2xs">
+                                        <i class="fa-solid fa-bolt text-amber-300 text-[10px]"></i>
+                                        <span>Pilih &rarr; Trigger Gate-In</span>
+                                    </a>
+                                <?php endif; ?>
                             </td>
                         </tr>
                     <?php endforeach; endif; ?>
@@ -442,68 +551,77 @@ try {
         </div>
     </div>
     <script>
-    window.pickCalendarSlot = function(dateStr, hourStr, btn) {
-        const dEl = document.getElementById('aptDate');
-        const hEl = document.getElementById('aptHourWindow');
-        const laneFilter = document.getElementById('aptCalendarLaneFilter')?.value || 'ALL';
-        const lEl = document.getElementById('aptLane');
-        if (dEl) dEl.value = dateStr;
-        if (hEl) hEl.value = hourStr;
-        if (lEl && laneFilter !== 'ALL') {
-            lEl.value = laneFilter;
-        }
-        document.querySelectorAll('.apt-cal-cell').forEach(c => c.classList.remove('ring-2', 'ring-[#0170b9]'));
-        if (btn) btn.classList.add('ring-2', 'ring-[#0170b9]');
-        if (window.cidpToast) {
-            cidpToast('Slot Waktu Dipilih', dateStr + ' pukul ' + hourStr + ':00 WIB' + (laneFilter !== 'ALL' ? ' (' + laneFilter + ')' : ''), 'info');
-        }
-    };
-
-    window.renderAptCalendarFilter = function() {
-        const lane = document.getElementById('aptCalendarLaneFilter')?.value || 'ALL';
-        document.querySelectorAll('.apt-cal-cell').forEach(btn => {
-            const lanesMap = JSON.parse(btn.dataset.lanes || '{}');
-            const cap = lane === 'ALL' ? Number(btn.dataset.capAll || 20) : Number(btn.dataset.capLane || 4);
-            const used = lane === 'ALL' ? Number(btn.dataset.usedAll || 0) : Number(lanesMap[lane] || 0);
-            const ratioEl = btn.querySelector('.apt-cal-ratio');
-            const badgeEl = btn.querySelector('.apt-cal-badge');
-            if (ratioEl) ratioEl.textContent = used + '/' + cap;
-            const pct = cap > 0 ? used / cap : 0;
-            if (badgeEl) badgeEl.textContent = pct >= 1 ? 'Penuh' : (pct >= 0.7 ? 'Padat' : 'Tersedia');
-            btn.className = 'apt-cal-cell w-full px-2 py-1.5 rounded-lg border text-left transition cursor-pointer ' + (
-                pct >= 1 ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
-                : (pct >= 0.7 ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100' : 'bg-emerald-50/60 border-emerald-200 text-emerald-800 hover:bg-emerald-100')
-            );
+    window.activeFlexCat = 'ALL';
+    window.filterFlexTruckTable = function(cat) {
+        window.activeFlexCat = cat || 'ALL';
+        document.querySelectorAll('.flex-cat-btn').forEach(b => {
+            const k = b.getAttribute('data-flex-cat');
+            if (k === window.activeFlexCat) {
+                b.className = 'flex-cat-btn px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer bg-[#0170b9] text-white border-[#0170b9]';
+            } else {
+                b.className = 'flex-cat-btn px-2.5 py-1 rounded-lg font-bold border transition cursor-pointer bg-white text-slate-700 border-slate-200 hover:bg-slate-100';
+            }
         });
+        window.applyFlexTruckFilters();
     };
-
-    window.submitTruckAppointment = function(ev) {
+    window.applyFlexTruckFilters = function() {
+        const q = (document.getElementById('flexTruckSearch')?.value || '').trim().toLowerCase();
+        const cat = window.activeFlexCat || 'ALL';
+        document.querySelectorAll('#flexTruckDispatchTable tbody tr.flex-truck-row').forEach(tr => {
+            const matchCat = (cat === 'ALL' || tr.getAttribute('data-cat') === cat);
+            const matchQ = (!q || (tr.getAttribute('data-search') || '').includes(q));
+            tr.classList.toggle('hidden', !(matchCat && matchQ));
+            tr.dataset.gridExcluded = (matchCat && matchQ) ? '0' : '1';
+        });
+        if (window.CIDPTableTools) window.CIDPTableTools.apply('#flexTruckDispatchTable');
+    };
+    window.syncFlexNewDefaults = function() {
+        const v = document.getElementById('flexNewCat')?.value || 'IMPORT_DRY';
+        const docEl = document.getElementById('flexNewDoc');
+        const plEl  = document.getElementById('flexNewPlate');
+        if (!docEl) return;
+        if (v === 'EXPORT_DRY') docEl.value = 'BKG-MAEU-990201';
+        else if (v === 'CFS_LCL') docEl.value = 'BL-LCL-' + Math.floor(1000 + Math.random() * 8999);
+        else if (v === 'REEFER') docEl.value = 'BL-MSCU-RF' + Math.floor(100 + Math.random() * 899);
+        else if (v === 'DG') docEl.value = 'BL-HLCU-DG' + Math.floor(100 + Math.random() * 899);
+        else if (v === 'EMPTY_RETURN') docEl.value = 'BL-RET-' + Math.floor(1000 + Math.random() * 8999);
+        else docEl.value = 'BL-MAEU-' + Math.floor(1000 + Math.random() * 8999);
+        if (plEl && v === 'CFS_LCL') plEl.value = 'B ' + Math.floor(9100 + Math.random() * 899) + ' CFS';
+    };
+    window.submitFlexibleTruckRegister = function(ev) {
         ev.preventDefault();
-        const rawDrv = document.getElementById('aptDriver').value || 'Sopir Mitra';
-        const parts = rawDrv.split('-');
-        const plate = document.getElementById('aptPlate').value.trim().toUpperCase();
-        const tp = document.getElementById('aptType').value;
-        const dStr = document.getElementById('aptDate')?.value || '';
-        const hStr = document.getElementById('aptHourWindow')?.value || '08';
-        const lane = document.getElementById('aptLane')?.value || 'IN-01';
-        const slotStart = (dStr ? dStr : new Date().toISOString().slice(0, 10)) + ' ' + hStr + ':00:00';
+        const cat = document.getElementById('flexNewCat').value;
+        const plate = document.getElementById('flexNewPlate').value.trim().toUpperCase();
+        const ctr = document.getElementById('flexNewCtr').value.trim().toUpperCase();
+        const party = document.getElementById('flexNewParty').value.trim() || 'Customer CIDP';
+        const doc = document.getElementById('flexNewDoc').value.trim().toUpperCase();
+
+        let flow = 'IMPORT_FULL';
+        let cargo = 'dry';
+        let size = '40FT HIGH CUBE';
+        if (cat === 'EXPORT_DRY') { flow = 'EXPORT_FULL'; cargo = 'dry'; }
+        else if (cat === 'EMPTY_RETURN') { flow = 'EMPTY_RETURN'; cargo = 'empty'; }
+        else if (cat === 'REEFER') { flow = 'IMPORT_FULL'; cargo = 'reefer'; size = '40FT HIGH CUBE REEFER'; }
+        else if (cat === 'CFS_LCL') { flow = 'IMPORT_FULL'; cargo = 'lcl'; }
+        else if (cat === 'DG') { flow = 'IMPORT_FULL'; cargo = 'dg'; size = '20FT STANDARD'; }
+
         return window.cidpTriggerAction({
-            title: 'Konfirmasi Booking Slot Appointment Truk',
-            target: plate + ' (' + lane + ' • ' + hStr + ':00)',
-            message: 'Daftarkan slot kedatangan/penjemputan untuk armada ' + plate + ' pada ' + slotStart + ' di lajur ' + lane + '?',
-            confirmText: 'Ya, Booking Slot',
-            cancelText: 'Tidak',
+            title: 'Tambah Truk ke Antrean Fleksibel',
+            target: plate + ' (' + ctr + ')',
+            message: 'Daftarkan truk ' + plate + ' membawa ' + ctr + ' (' + cat + ') ke tabel siap masuk Gate?',
+            confirmText: 'Ya, Daftarkan',
+            cancelText: 'Batal',
             btn: ev.submitter,
             payload: {
-                action: 'create_appointment',
-                appointment_type: tp,
+                action: 'create_booking_or_preadvice',
+                flow_direction: flow,
+                cargo_type: cargo,
+                size_type: size,
+                container_number: ctr,
                 truck_plate: plate,
-                driver_name: (parts[0] || 'Sopir').trim(),
-                trucking_company: (parts[1] || 'PT Trucking Mitra').trim(),
-                container_number: document.getElementById('aptCtr').value,
-                booking_or_ro_number: document.getElementById('aptRef')?.value || '',
-                slot_start: slotStart,
-                gate_lane: lane
+                shipper_consignee: party,
+                doc_number: doc,
+                arrival_mode: 'TRUCK'
             }
         });
     };

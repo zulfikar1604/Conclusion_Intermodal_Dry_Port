@@ -72,8 +72,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
         $to_bay    = intval($_POST['to_bay'] ?? 1);
         $to_row    = intval($_POST['to_row'] ?? 1);
         $to_tier   = intval($_POST['to_tier'] ?? 1);
-        $equip_id  = trim($_POST['equipment_id'] ?? 'RS-01');
-        $operator  = trim($_POST['operator_name'] ?? 'Juan Gamaliel');
+        $equip_id_raw  = trim($_POST['equipment_id'] ?? '');
+        $operator_raw  = trim($_POST['operator_name'] ?? '');
 
         if (!empty($ctr_num) && isset($pdo)) {
             try {
@@ -82,6 +82,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
                 if (!$val['ok']) {
                     throw new Exception($val['message']);
                 }
+                $relRule  = cidp_resolve_block_operator($pdo, $val['block'], $equip_id_raw !== '' ? $equip_id_raw : null, $operator_raw !== '' ? $operator_raw : null);
+                $equip_id = $relRule['equipment_id'];
+                $operator = $relRule['operator_name'];
 
                 // Ambil posisi lama
                 $stmtOld = $pdo->prepare("SELECT block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
@@ -100,9 +103,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
                 $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, notes, created_at) VALUES ('RELOCATION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())");
                 $stmtEv->execute([$ctr_num, $equip_id, $from_block, $from_bay, $from_row, $from_tier, $val['block'], $val['bay'], $val['row'], $val['tier'], $operator, "Relokasi VMT oleh $equip_id ke {$val['code']}"]);
 
-                // Update equipment status & billing
-                $stmtEq = $pdo->prepare("UPDATE equipment SET current_container = ?, last_block = ?, status = 'operating', last_updated = NOW() WHERE equipment_id = ?");
-                $stmtEq->execute([$ctr_num, $val['block'], $equip_id]);
+                // Update equipment status, GPS presisi 3D, tutup Work Order shifting/inspeksi, & billing
+                $yCenters = ['A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0], 'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0], 'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0]];
+                $yc = $yCenters[$val['block']] ?? [490.0, 250.0];
+                $ygx = round($yc[0] + (((int)$val['bay'] - 1) % 3 - 1) * 51.18, 1);
+                $ygy = in_array($equip_id, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true) ? $yc[1] : round($yc[1] + (((int)$val['row'] - 1) % 4 - 1.5) * 33.58, 1);
+                $stmtEq = $pdo->prepare("UPDATE equipment SET current_container = NULL, operator_name = ?, last_block = ?, gps_x = ?, gps_y = ?, status = 'operating', last_updated = NOW() WHERE equipment_id = ?");
+                $stmtEq->execute([$operator, $val['block'], $ygx, $ygy, $equip_id]);
+                $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('SHIFTING_YARD', 'MOVE_TO_INSPECTION', 'MOVE_TO_REPAIR') AND status IN ('QUEUED', 'IN_PROGRESS')")
+                    ->execute([$equip_id, $operator, $ctr_num]);
                 accrue_billing($pdo, $ctr_num, "Relokasi Yard ($from_block -> {$val['block']})", 'lolo_amount', 200000);
 
                 get_live_twin_state($pdo, true);
@@ -241,6 +250,14 @@ if (isset($pdo)) {
         }
         $yard_initial_twin = get_live_twin_state($pdo, true);
     } catch (Exception $e) {}
+}
+
+$yard_block_op_rules = isset($pdo) ? cidp_get_block_operator_map($pdo) : cidp_default_block_operator_catalog();
+$yard_eq_list = [];
+if (isset($pdo)) {
+    try {
+        $yard_eq_list = $pdo->query("SELECT equipment_id, equipment_type, brand_model, operator_name FROM equipment ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
 }
 
 // Data Antrean Alokasi Slot Masuk (Yard Planner), Kontainer Sudah Dialokasikan (Menunggu Alat Berat), & Riwayat Penataan Yard
@@ -443,6 +460,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 <tbody class="divide-y divide-slate-100">
                     <?php foreach ($slot_unassigned_rows as $pIdx => $pq):
                         $rowKey = 'pq_' . (int)$pIdx;
+                        $rowRule = $yard_block_op_rules[strtoupper((string)$pq['rec_block'])] ?? $yard_block_op_rules['A'];
                     ?>
                     <tr class="hover:bg-blue-50/40 transition">
                         <td class="py-2.5 px-2.5">
@@ -455,7 +473,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                         </td>
                         <td class="py-2.5 px-2.5">
                             <div class="inline-flex flex-wrap items-center gap-1.5">
-                                <select id="<?= $rowKey ?>_blk" onchange="cidpPopulateEmptyYardSelect(this.value, '<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', document.getElementById('<?= $rowKey ?>_slot'), { bay: <?= (int)$pq['rec_bay'] ?>, row: <?= (int)$pq['rec_row'] ?>, tier: <?= (int)$pq['rec_tier'] ?> }, document.getElementById('<?= $rowKey ?>_btn'))" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-extrabold text-slate-900">
+                                <select id="<?= $rowKey ?>_blk" onchange="cidpPopulateEmptyYardSelect(this.value, '<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', document.getElementById('<?= $rowKey ?>_slot'), { bay: <?= (int)$pq['rec_bay'] ?>, row: <?= (int)$pq['rec_row'] ?>, tier: <?= (int)$pq['rec_tier'] ?> }, document.getElementById('<?= $rowKey ?>_btn')); cidpUpdateRowAutoOpBadge('<?= $rowKey ?>_autoOp', this.value);" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-extrabold text-slate-900">
                                     <?php foreach (['A','B','C','D','E','REEFER','DG','EMPTY','CFS'] as $bOpt): ?>
                                         <option value="<?= $bOpt ?>" <?= ($pq['rec_block'] === $bOpt) ? 'selected' : '' ?>>Blok <?= $bOpt ?></option>
                                     <?php endforeach; ?>
@@ -465,6 +483,9 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                                         <?= sprintf('%s-B%02d-R%02d-T%02d', $pq['rec_block'], (int)$pq['rec_bay'], (int)$pq['rec_row'], (int)$pq['rec_tier']) ?> (Kosong)
                                     </option>
                                 </select>
+                                <span id="<?= $rowKey ?>_autoOp" class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[10px] font-bold">
+                                    <i class="fa-solid fa-user-check mr-0.5"></i><?= htmlspecialchars($rowRule['equipment_id'] . ' • ' . $rowRule['operator_name']) ?>
+                                </span>
                             </div>
                         </td>
                         <td class="py-2.5 px-2.5 text-right">
@@ -1063,6 +1084,36 @@ function openYardPutawayModal(blk = null, bay = 1, row = 1, tier = 1) {
 
 window.YARD_OCCUPIED_MAP = <?= json_encode($yard_occupied_map, JSON_UNESCAPED_UNICODE) ?>;
 window.YARD_BLOCK_CATALOG = <?= json_encode($yard_block_cat, JSON_UNESCAPED_UNICODE) ?>;
+window.YARD_BLOCK_OP_RULES = <?= json_encode($yard_block_op_rules, JSON_UNESCAPED_UNICODE) ?>;
+
+function cidpUpdateRowAutoOpBadge(badgeId, blk) {
+    const el = document.getElementById(badgeId);
+    const rule = window.YARD_BLOCK_OP_RULES?.[String(blk || 'A').toUpperCase()];
+    if (el && rule) {
+        el.innerHTML = `<i class="fa-solid fa-user-check mr-0.5"></i>${rule.equipment_id} • ${rule.operator_name}`;
+    }
+}
+
+function cidpSyncRelocateOperatorByBlock(blkVal) {
+    const blk = String(blkVal || document.getElementById('relocateToBlock')?.value || 'A').toUpperCase();
+    const rule = window.YARD_BLOCK_OP_RULES?.[blk];
+    const eqSel = document.getElementById('relocateEquipSelect');
+    const opInp = document.getElementById('relocateOperatorInput');
+    const hint = document.getElementById('relocateRuleHint');
+    if (rule) {
+        if (eqSel) eqSel.value = rule.equipment_id;
+        if (opInp) opInp.value = rule.operator_name;
+        if (hint) hint.textContent = `Otomatis Blok ${blk}: ${rule.equipment_id} (${rule.operator_name})`;
+    }
+}
+
+function cidpSyncRelocateOperatorByEquip(selEl) {
+    const opInp = document.getElementById('relocateOperatorInput');
+    const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
+    if (opInp && opt && opt.dataset.op) {
+        opInp.value = opt.dataset.op;
+    }
+}
 
 function cidpIsYardSlotOccupied(blk, bay, row, tier, excludeCtr = '') {
     const bKey = String(blk || 'A').toUpperCase();
@@ -1767,6 +1818,7 @@ function openModalYardRelocate(prefillId = '') {
             if (sel) sel.value = prefillId;
         }
         cidpRefreshRelocateEmptySlots();
+        cidpSyncRelocateOperatorByBlock();
     }
 }
 
@@ -2029,18 +2081,20 @@ window.cidpOnSoftRefresh = function() {
             <div class="grid grid-cols-2 gap-3">
                 <div>
                     <label class="block text-[11px] font-bold text-gray-700 mb-1">Alat Berat Eksekutor *</label>
-                    <select name="equipment_id" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500">
-                        <option value="RS-01">RS-01 (Kalmar DRG450 - Budi Santoso)</option>
-                        <option value="RS-02">RS-02 (Kalmar DRG450 - Agus Setiawan)</option>
-                        <option value="RS-03">RS-03 (Sany SRSC45 - Rudi Hermawan)</option>
-                        <option value="RS-04">RS-04 (Kalmar DRG450 - Slamet Riyadi)</option>
-                        <option value="RTG-01">RTG-01 (ZPMC 16-Wheel - Joko Susilo)</option>
-                        <option value="RTG-02">RTG-02 (Konecranes E-RTG - Hendra Wijaya)</option>
+                    <select name="equipment_id" id="relocateEquipSelect" onchange="cidpSyncRelocateOperatorByEquip(this)" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500">
+                        <?php foreach ($yard_eq_list as $ye): ?>
+                            <option value="<?= htmlspecialchars($ye['equipment_id']) ?>" data-op="<?= htmlspecialchars($ye['operator_name'] ?? 'Operator') ?>">
+                                <?= htmlspecialchars($ye['equipment_id']) ?> (<?= htmlspecialchars($ye['brand_model'] ?? 'MHE') ?> — <?= htmlspecialchars($ye['operator_name'] ?? '-') ?>)
+                            </option>
+                        <?php endforeach; ?>
                     </select>
                 </div>
                 <div>
-                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Nama Operator VMT</label>
-                    <input type="text" name="operator_name" value="Budi Santoso" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:ring-2 focus:ring-blue-500">
+                    <div class="flex items-center justify-between mb-1">
+                        <label class="block text-[11px] font-bold text-gray-700">Nama Operator VMT</label>
+                        <span id="relocateRuleHint" class="text-[9.5px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1.5 py-0.2 rounded">Auto per Blok</span>
+                    </div>
+                    <input type="text" name="operator_name" id="relocateOperatorInput" value="<?= htmlspecialchars($yard_block_op_rules['A']['operator_name'] ?? 'Budi Santoso') ?>" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:ring-2 focus:ring-blue-500">
                 </div>
             </div>
 
@@ -2052,7 +2106,7 @@ window.cidpOnSoftRefresh = function() {
                 <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                         <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Blok Yard *</label>
-                        <select name="to_block" id="relocateToBlock" onchange="cidpRefreshRelocateEmptySlots()" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800">
+                        <select name="to_block" id="relocateToBlock" onchange="cidpRefreshRelocateEmptySlots(); cidpSyncRelocateOperatorByBlock(this.value);" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800">
                             <option value="A">Blok A (Ekspor)</option>
                             <option value="B">Blok B (Impor)</option>
                             <option value="C">Blok C (Domestik)</option>

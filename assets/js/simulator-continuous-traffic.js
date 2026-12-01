@@ -699,7 +699,7 @@
                     { x: in1,   z: 76.0,   pause: 0,   badge: 'KORIDOR BUFFER',      theme: 'blue' },
                     { x: in1,   z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',     theme: 'blue' },
                     { x: 4.0,   z: 47.0,   pause: 0,   badge: 'BOULEVARD TENGAH',    theme: 'blue' },
-                    { x: 4.0,   z: 4.5,    pause: 0,   badge: 'JALUR BAWAH RTG',     theme: 'amber' },
+                    { x: 4.0,   z: 4.5,    pause: 0,   yardBayPick: 'A', badge: 'JALUR BAWAH RTG',     theme: 'amber' },
                     { x: 64.0,  z: 4.5,    pause: 3.4, action: 'unload',  assistEq: 'RTG-02', assistMode: 'dropoff', badge: 'LIFT-OFF • RTG-02', theme: 'amber', log: '[YARD BLOK A] RTG-02 mengangkat kontainer dari B 9481 UIX ke 8x8 stack.' },
                     { x: 126.5, z: 4.5,    pause: 0,   badge: 'MID-WEST AVE',        theme: 'slate' },
                     { x: 126.5, z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',     theme: 'purple' },
@@ -722,7 +722,7 @@
                     { x: in4,    z: 76.0,   pause: 0,   badge: 'KORIDOR BUFFER',     theme: 'amber' },
                     { x: in4,    z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'amber' },
                     { x: -4.0,   z: 47.0,   pause: 0,   badge: 'BOULEVARD SELATAN',  theme: 'amber' },
-                    { x: -4.0,   z: 4.5,    pause: 0,   badge: 'MASUK BAY BLOK B',   theme: 'amber' },
+                    { x: -4.0,   z: 4.5,    pause: 0,   yardBayPick: 'B', badge: 'MASUK BAY BLOK B',   theme: 'amber' },
                     { x: -64.0,  z: 4.5,    pause: 3.4, action: 'load',    assistEq: 'RTG-03', assistMode: 'pickup', badge: 'LIFT-ON • RTG-03', theme: 'emerald', log: '[YARD BLOK B] RTG-03 menurunkan box impor ke sasis B 9120 KLP.' },
                     { x: -126.5, z: 4.5,    pause: 0,   badge: 'MID-EAST AVE',       theme: 'purple' },
                     { x: -126.5, z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'purple' },
@@ -771,7 +771,7 @@
                     { x: in2,    z: 76.0,   pause: 0,   badge: 'KORIDOR BUFFER',     theme: 'blue' },
                     { x: in2,    z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'blue' },
                     { x: -4.0,   z: 47.0,   pause: 0,   badge: 'BOULEVARD SELATAN',  theme: 'blue' },
-                    { x: -4.0,   z: -4.5,   pause: 0,   badge: 'JALUR RTG BLOK D',   theme: 'amber' },
+                    { x: -4.0,   z: -4.5,   pause: 0,   yardBayPick: 'D', badge: 'JALUR RTG BLOK D',   theme: 'amber' },
                     { x: -64.0,  z: -4.5,   pause: 3.4, action: 'unload',  assistEq: 'RTG-05', assistMode: 'dropoff', badge: 'LIFT-OFF • RTG-05', theme: 'purple', log: '[YARD BLOK D] RTG-05 mengangkat box buffer dari B 9633 EKO.' },
                     { x: -126.5, z: -4.5,   pause: 0,   badge: 'MID-EAST AVE',       theme: 'purple' },
                     { x: -126.5, z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'purple' },
@@ -815,7 +815,7 @@
                     { x: in3,   z: 76.0,   pause: 0,   badge: 'KORIDOR BUFFER',     theme: 'amber' },
                     { x: in3,   z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'amber' },
                     { x: -4.0,  z: 47.0,   pause: 0,   badge: 'BOULEVARD SELATAN',  theme: 'amber' },
-                    { x: -4.0,  z: -4.5,   pause: 0,   badge: 'JALUR RTG BLOK C',   theme: 'amber' },
+                    { x: -4.0,  z: -4.5,   pause: 0,   yardBayPick: 'C', badge: 'JALUR RTG BLOK C',   theme: 'amber' },
                     { x: 64.0,  z: -4.5,   pause: 3.4, action: 'load',    assistEq: 'RTG-04', assistMode: 'pickup', badge: 'LIFT-ON • RTG-04', theme: 'emerald', log: '[YARD BLOK C] RTG-04 menurunkan kontainer domestik ke sasis B 9504 MKS.' },
                     { x: 126.5, z: -4.5,   pause: 0,   badge: 'MID-WEST AVE',       theme: 'purple' },
                     { x: 126.5, z: 47.0,   pause: 0,   badge: 'NORTH CROSS AVE',    theme: 'purple' },
@@ -854,7 +854,8 @@
             });
         });
 
-        // --- 2 INTERNAL TERMINAL SHUTTLES (CFS <-> RAIL SIDING & CUSTOMS/BLOK E <-> BLOK C) ---
+        // --- 3 INTERNAL TERMINAL SHUTTLES (CFS/RAIL LOADING QUEUE <-> RAIL APRON <-> BLOK B YARD) ---
+        const railApronZ = gm.railZ + 9.2; // Lajur antre truk tepat di sisi selatan gerbong di bawah gawang RTG-01
         const tShuttle1 = createTrafficTruckMesh({
             id: 'CDP-TT-01', cabColor: 0xeab308, containerColor: 0x1d4ed8,
             containerNo: 'CMAU4410293', cargoType: 'dry', startLoaded: true
@@ -862,18 +863,45 @@
         tShuttle1.mesh.position.set(183, 0, -24);
         tShuttle1.mesh.rotation.y = Math.PI / 2;
         state.trucks.push({
-            id: 'CDP-TT-01', label: 'CDP-TT-01', company: 'Shuttle CFS ↔ Rail',
+            id: 'CDP-TT-01', label: 'CDP-TT-01', company: 'Shuttle Muat → KA',
             iconType: 'shuttle', mesh: tShuttle1.mesh, boxMesh: tShuttle1.boxMesh, wheels: tShuttle1.wheels,
             isPrimaryTruck: false, speed: 13.8, wpIndex: 1, pauseRemaining: 0, pauseDuration: 2.2,
             waitTimer: 0, cooldownMoveTimer: 0,
-            badgeText: 'KE RAIL APRON', badgeTheme: 'amber', hasCargo: true,
+            badgeText: 'MUAT MENUJU RAIL APRON', badgeTheme: 'amber', hasCargo: true,
             waypoints: [
-                { x: 183,  z: 0,     pause: 2.0, action: 'load',   badge: 'MUAT GUDANG CFS', theme: 'cyan', log: '[CFS] CDP-TT-01 memuat konsolidasi LCL dari CFS Dock.' },
-                { x: 183,  z: -47.0, pause: 0,   badge: 'SOUTH HAUL AVE',  theme: 'amber' },
-                { x: 4.0,  z: -47.0, pause: 0,   badge: 'APRON RAIL KA',   theme: 'amber' },
-                { x: 4.0,  z: -66.0, pause: 2.8, action: 'unload', assistEq: 'RTG-01', assistMode: 'dropoff', badge: 'RTG-01 RAIL LIFT', theme: 'emerald', log: '[RAIL SIDING] RTG-01 memindahkan box CDP-TT-01 ke gerbong KA 2518.' },
-                { x: 4.0,  z: -47.0, pause: 0,   badge: 'SOUTH HAUL AVE',  theme: 'blue' },
-                { x: 183,  z: -47.0, pause: 0,   badge: 'KEMBALI KE CFS',  theme: 'blue' }
+                { x: 183,  z: 0,          pause: 2.0, action: 'load',   badge: 'MUAT GUDANG CFS', theme: 'cyan', log: '[CFS] CDP-TT-01 memuat konsolidasi LCL untuk dimuat ke kereta.' },
+                { x: 183,  z: -47.0,      pause: 0,   badge: 'SOUTH HAUL AVE',  theme: 'amber' },
+                { x: -18.0, z: -47.0,     pause: 0,   badge: 'MASUK ANTREAN KA', theme: 'amber' },
+                { x: -18.0, z: railApronZ, pause: 0,  railWagonPick: 'empty', badge: 'ANTRE MUAT RAIL', theme: 'amber' },
+                { x: 4.0,  z: railApronZ, pause: 3.0, action: 'unload', assistEq: 'RTG-01', assistMode: 'dropoff', badge: 'RTG-01 MUAT KE GERBONG', theme: 'emerald', log: '[RAIL LOADING] RTG-01 mengangkat box dari antrean CDP-TT-01 ke gerbong KA.' },
+                { x: 88.0, z: railApronZ, pause: 0,   badge: 'KELUAR APRON KA', theme: 'blue' },
+                { x: 88.0, z: -47.0,      pause: 0,   badge: 'SOUTH HAUL AVE',  theme: 'blue' },
+                { x: 183,  z: -47.0,      pause: 0,   badge: 'KEMBALI KE CFS',  theme: 'blue' }
+            ]
+        });
+
+        const tShuttle3 = createTrafficTruckMesh({
+            id: 'CDP-TT-03', cabColor: 0xf97316, containerColor: 0x059669,
+            containerNo: 'KAIU5519204', cargoType: 'dry', startLoaded: false
+        });
+        tShuttle3.mesh.position.set(-28, 0, railApronZ);
+        tShuttle3.mesh.rotation.y = 0;
+        state.trucks.push({
+            id: 'CDP-TT-03', label: 'CDP-TT-03', company: 'Shuttle Bongkar KA → Yard',
+            iconType: 'shuttle', mesh: tShuttle3.mesh, boxMesh: tShuttle3.boxMesh, wheels: tShuttle3.wheels,
+            isPrimaryTruck: false, speed: 13.4, wpIndex: 1, pauseRemaining: 0, pauseDuration: 2.4,
+            waitTimer: 0, cooldownMoveTimer: 0,
+            badgeText: 'ANTRE BONGKAR KA', badgeTheme: 'orange', hasCargo: false,
+            waypoints: [
+                { x: -18.0, z: -47.0,      pause: 0,   badge: 'MENUJU ANTREAN KA', theme: 'blue' },
+                { x: -18.0, z: railApronZ, pause: 0,   railWagonPick: 'occupied', badge: 'ANTRE BONGKAR KA',  theme: 'amber' },
+                { x: 4.0,   z: railApronZ, pause: 3.0, action: 'load',   assistEq: 'RTG-01', assistMode: 'pickup',  badge: 'RTG-01 BONGKAR KA -> TRUK', theme: 'emerald', log: '[RAIL UNLOAD] RTG-01 menurunkan kontainer dari gerbong KA ke antrean CDP-TT-03.' },
+                { x: 88.0,  z: railApronZ, pause: 0,   badge: 'BAWA KE BLOK B',    theme: 'emerald' },
+                { x: 88.0,  z: -47.0,      pause: 0,   badge: 'SOUTH HAUL AVE',    theme: 'emerald' },
+                { x: -126.5, z: -47.0,     pause: 0,   badge: 'KORIDOR BLOK B',    theme: 'emerald' },
+                { x: -126.5, z: 4.5,       pause: 0,   yardBayPick: 'B', badge: 'MASUK JALUR BLOK B', theme: 'amber' },
+                { x: -64.0, z: 4.5,        pause: 2.6, action: 'unload', assistEq: 'RTG-03', assistMode: 'dropoff', yardStackBlock: 'B', badge: 'RTG-03 TUMPUK BLOK B', theme: 'amber', log: '[BLOK B] RTG-03 membongkar muatan rel dari CDP-TT-03 ke Blok B.' },
+                { x: -18.0, z: 4.5,        pause: 0,   badge: 'KOSONG -> ANTRE KA', theme: 'blue' }
             ]
         });
 
@@ -983,12 +1011,12 @@
             }, opts));
         };
 
-        // RTG-01: Rail Siding Crane (Z = -83)
+        // RTG-01: Rail Siding Crane (Z = railZ + 2.5 = -79.5, merangkul kereta Z=-78.5 [localZ=+1.0] & truk apron Z=-72.8 [localZ=+6.7])
         if (equipmentMeshes['RTG-01']) {
-            equipmentMeshes['RTG-01'].position.z = gm.railZ - 1.0;
+            equipmentMeshes['RTG-01'].position.z = gm.railZ + 2.5;
         }
         registerRTG('RTG-01', 'RTG-01 • RAIL', 0xd97706, {
-            mode: 'rail', minX: -45, maxX: 45, truckLocalZ: 3.8, stackLocalZ: -3.5, phase: 0, cycleDur: 15, theme: 'emerald'
+            mode: 'rail', minX: -45, maxX: 45, truckLocalZ: 6.7, stackLocalZ: 1.0, phase: 0, cycleDur: 15, theme: 'emerald'
         });
 
         // RTG-02 & RTG-03: E-RTG Lapangan Blok A & B (Z=20.5, bentangan 39m merangkul 8 Row + jalur truk Z=+4.5)
@@ -1056,21 +1084,113 @@
         return false;
     }
 
-    function dispatchEquipmentAssist(eqId, truck, mode, durationSec) {
+    const YARD_RTG_BLOCKS = { 'RTG-02': 'A', 'RTG-03': 'B', 'RTG-04': 'C', 'RTG-05': 'D' };
+    const _yardSlotCursor = { A: 0, B: 2, C: 4, D: 6 };
+
+    function computeYardSlotForEq(eq, blockCode, bay, row, tier) {
+        const blk = blockCode || YARD_RTG_BLOCKS[eq ? eq.id : ''] || 'A';
+        const fallbackX = (eq && typeof eq.centerX === 'number') ? eq.centerX : 64;
+        const rawPos = (typeof getSlotWorldPosition === 'function')
+            ? getSlotWorldPosition(blk, bay, row, tier, false)
+            : { x: fallbackX + (4.5 - bay) * 13.5, y: 1.5 + (tier - 1) * 2.6, z: ((eq && eq.mesh ? eq.mesh.position.z : 20.5) + (row - 4.5) * 2.8) };
+        const minX = (eq && typeof eq.minX === 'number') ? (eq.minX + 2) : (fallbackX - 42);
+        const maxX = (eq && typeof eq.maxX === 'number') ? (eq.maxX - 2) : (fallbackX + 42);
+        return {
+            block: blk,
+            bay: bay,
+            row: row,
+            tier: tier,
+            worldX: Math.max(minX, Math.min(maxX, rawPos.x)),
+            worldY: rawPos.y,
+            worldZ: rawPos.z
+        };
+    }
+
+    function nextYardRehandleJob(eq) {
+        const blk = YARD_RTG_BLOCKS[eq.id] || 'A';
+        const seq = (_yardSlotCursor[blk] = (_yardSlotCursor[blk] || 0) + 1);
+        const fromBay = ((seq * 3) % 8) + 1;
+        const fromRow = ((seq * 2) % 8) + 1;
+        const fromTier = (seq % 2) + 1;
+        const toBay = ((fromBay + 2 + (seq % 3)) % 8) + 1;
+        const toRow = ((fromRow + 3) % 8) + 1;
+        const toTier = ((seq + 1) % 3) + 1;
+        const fromSlot = computeYardSlotForEq(eq, blk, fromBay, fromRow, fromTier);
+        const toSlot = computeYardSlotForEq(eq, blk, toBay, toRow, toTier);
+        return { fromSlot: fromSlot, toSlot: toSlot };
+    }
+
+    function pickYardSlotForTruck(trk, blockCode) {
+        const nextWp = trk.waypoints[trk.wpIndex + 1];
+        const assistId = (nextWp && nextWp.assistEq) ? nextWp.assistEq : Object.keys(YARD_RTG_BLOCKS).find(k => YARD_RTG_BLOCKS[k] === blockCode);
+        const eq = state.equipments.find(e => e.id === assistId) || null;
+        const seq = (_yardSlotCursor[blockCode] = (_yardSlotCursor[blockCode] || 0) + 1);
+        let bay = ((seq * 3) % 8) + 1;
+        let row = ((seq * 5) % 8) + 1;
+        let tier = (seq % 3) + 1;
+
+        // Jika mode pickup & ada containerMesh nyata di blok target, ambil koordinat nyatanya secara bergilir
+        if (nextWp && nextWp.assistMode === 'pickup' && typeof window !== 'undefined' && window.containerMeshes) {
+            const list = Object.values(window.containerMeshes).filter(m => m && m.userData && m.userData.block === blockCode);
+            if (list.length > 0) {
+                const picked = list[seq % list.length].userData;
+                bay = Math.max(1, parseInt(picked.bay || bay, 10) || bay);
+                row = Math.max(1, parseInt(picked.row || row, 10) || row);
+                tier = Math.max(1, parseInt(picked.tier || tier, 10) || tier);
+            }
+        }
+
+        const slot = computeYardSlotForEq(eq, blockCode, bay, row, tier);
+        if (nextWp) nextWp.x = slot.worldX;
+        trk.targetYardSlot = slot;
+        trk.badgeText = `KE BLOK ${blockCode} B0${bay}-R0${row}`;
+        if (eq) eq.preTarget = slot;
+    }
+
+    function dispatchEquipmentAssist(eqId, truck, mode, durationSec, wagonIdx) {
         const eq = state.equipments.find(e => e.id === eqId);
         if (!eq) return;
+        const targetSlot = truck.targetYardSlot || null;
+        truck.targetYardSlot = null;
+        eq.preTarget = null;
         eq.assistTarget = {
             truck: truck,
             mode: mode || 'dropoff',
             elapsed: 0,
-            duration: durationSec || 3.0
+            duration: durationSec || 3.0,
+            wagonIdx: (typeof wagonIdx === 'number') ? wagonIdx : null,
+            targetSlot: targetSlot,
+            wagonDone: false
         };
+    }
+
+    function pickRailTargetWagonForTruck(trk, pickMode) {
+        const boxes = (typeof window !== 'undefined' && Array.isArray(window.trainContainerBoxes)) ? window.trainContainerBoxes : [];
+        if (!boxes.length) return;
+        let idx = boxes.findIndex(b => b && (pickMode === 'occupied' ? b.visible : !b.visible));
+        if (idx < 0) idx = (pickMode === 'occupied') ? 0 : (boxes.length - 1);
+        const box = boxes[idx];
+        const nextWp = trk.waypoints[trk.wpIndex + 1];
+        if (box && nextWp && typeof THREE !== 'undefined') {
+            const v = new THREE.Vector3();
+            box.getWorldPosition(v);
+            nextWp.x = Math.max(-55, Math.min(55, v.x));
+            trk.targetWagonIdx = idx;
+            trk.badgeText = `KE GERBONG #0${idx + 1} KA`;
+        }
     }
 
     function executeWaypointTrigger(trk, wp) {
         if (wp.badge) trk.badgeText = wp.badge;
         if (wp.theme) trk.badgeTheme = wp.theme;
         trk.pauseDuration = wp.pause || 1.5;
+
+        if (wp.railWagonPick) {
+            pickRailTargetWagonForTruck(trk, wp.railWagonPick);
+        }
+        if (wp.yardBayPick) {
+            pickYardSlotForTruck(trk, wp.yardBayPick);
+        }
 
         if (wp.action === 'warpToStart') {
             const startWp = trk.waypoints[0];
@@ -1094,7 +1214,7 @@
         if (wp.assistEq) {
             trk.pendingCargoSwap = (wp.action === 'load' || wp.action === 'unload') ? wp.action : null;
             trk.cargoSwapDone = false;
-            dispatchEquipmentAssist(wp.assistEq, trk, wp.assistMode || 'dropoff', wp.pause || 3.0);
+            dispatchEquipmentAssist(wp.assistEq, trk, wp.assistMode || 'dropoff', wp.pause || 3.0, trk.targetWagonIdx);
         } else {
             if (wp.action === 'unload') {
                 refreshTruckBoxVisual(trk, false);
@@ -1146,6 +1266,24 @@
                 trk.cargoSwapDone = true;
                 refreshTruckBoxVisual(trk, trk.pendingCargoSwap === 'load');
                 state.totalBoxesHandled++;
+                if (trk.pendingCargoSwap === 'unload' && wp.yardStackBlock && (state.railStackedCount || 0) < 6 &&
+                    typeof findOpenSandboxSlot === 'function' && typeof getSlotWorldPosition === 'function' &&
+                    typeof createContainerMesh === 'function' && typeof containerMeshes !== 'undefined' && typeof scene !== 'undefined') {
+                    const sl = findOpenSandboxSlot(wp.yardStackBlock);
+                    const bPos = getSlotWorldPosition(sl.block, sl.bay, sl.row, sl.tier, false);
+                    const cNo = 'KAIU' + String(8810000 + ((state.totalBoxesHandled * 137) % 899999));
+                    const boxM = createContainerMesh(12.0, 2.60, 2.44, 0x059669, cNo);
+                    boxM.position.set(bPos.x, bPos.y, bPos.z);
+                    boxM.userData = {
+                        container_number: cNo, size_type: '40FT HIGH CUBE', cargo_type: 'dry',
+                        block: sl.block, bay: sl.bay, row: sl.row, tier: sl.tier,
+                        owner_company: 'PT Kereta Api Logistik', gross_weight_kg: 26200,
+                        customs_status: 'SPPB_CLEARED', status: 'in_yard'
+                    };
+                    scene.add(boxM);
+                    containerMeshes[cNo] = boxM;
+                    state.railStackedCount = (state.railStackedCount || 0) + 1;
+                }
                 trk.pendingCargoSwap = null;
             }
 
@@ -1267,26 +1405,29 @@
             const tz = as.truck.mesh.position.z;
 
             if (eq.type === 'rtg') {
-                // RTG Lapangan (RTG-02..05 Blok A-D, RTG-01 Rail)
-                eq.mesh.position.x = lerp(eq.mesh.position.x, tx, dt * 4.5);
+                // RTG Lapangan (RTG-02..05 Blok A-D, RTG-01 Rail): berhenti tepat pada Bay X sebelum menurunkan spreader
+                const ySlot = (eq.mode === 'yard' && as.targetSlot) ? as.targetSlot : null;
+                const bayX = ySlot ? ySlot.worldX : tx;
+                eq.mesh.position.x = lerp(eq.mesh.position.x, bayX, dt * 6.5);
                 const trolley = eq.mesh.getObjectByName('rtgTrolley');
                 const spreader = eq.mesh.getObjectByName('rtgSpreader');
 
-                // Jalur truk di bawah RTG mengikuti koordinat lokal masing-masing blok (Utara: -16.0, Selatan: +16.0)
                 const truckLocalZ = (eq.mode === 'yard') ? (tz - eq.mesh.position.z) : (eq.truckLocalZ || 3.8);
-                const stackLocalZ = (typeof eq.stackLocalZ === 'number') ? eq.stackLocalZ : -3.5;
+                const stackLocalZ = ySlot ? (ySlot.worldZ - eq.mesh.position.z) : ((typeof eq.stackLocalZ === 'number') ? eq.stackLocalZ : -3.5);
+                const stackDropY = ySlot ? Math.min(11.4, Math.max(5.0, ySlot.worldY + 1.9)) : 5.5;
+                const bayTag = ySlot ? `B0${ySlot.bay}-R0${ySlot.row}` : '';
 
                 let curLocalZ = truckLocalZ;
-                let curSpreaderY = 12.5;
+                let curSpreaderY = 12.8;
                 let boxVis = false;
 
                 if (as.mode === 'dropoff') {
-                    // Bongkar dari truk -> angkat ke stack yard!
+                    // Bongkar dari truk -> angkat ke stack Bay/Row/Tier yard atau gerbong KA!
                     if (k < 0.25) {
                         curLocalZ = truckLocalZ;
-                        curSpreaderY = lerp(12.5, 4.7, k / 0.25);
+                        curSpreaderY = lerp(12.8, 4.7, k / 0.25);
                         boxVis = false;
-                        eq.badgeText = 'TURUN LOCK BOX TRUK';
+                        eq.badgeText = bayTag ? `LOCK TRUK -> ${bayTag}` : 'TURUN LOCK BOX TRUK';
                     } else if (k < 0.55) {
                         curLocalZ = truckLocalZ;
                         curSpreaderY = lerp(4.7, 13.0, (k - 0.25) / 0.30);
@@ -1294,27 +1435,27 @@
                         eq.badgeText = 'ANGKAT DARI TRUK';
                     } else if (k < 0.85) {
                         curLocalZ = lerp(truckLocalZ, stackLocalZ, (k - 0.55) / 0.30);
-                        curSpreaderY = lerp(13.0, 5.5, (k - 0.55) / 0.30);
+                        curSpreaderY = lerp(13.0, stackDropY, (k - 0.55) / 0.30);
                         boxVis = true;
-                        eq.badgeText = 'TUMPUK KE YARD';
+                        eq.badgeText = (eq.mode === 'rail') ? 'MUAT KE GERBONG KA' : `TUMPUK ${bayTag || 'YARD'}`;
                     } else {
                         curLocalZ = stackLocalZ;
-                        curSpreaderY = lerp(5.5, 13.0, (k - 0.85) / 0.15);
+                        curSpreaderY = lerp(stackDropY, 13.0, (k - 0.85) / 0.15);
                         boxVis = false;
-                        eq.badgeText = 'LIFT-OFF SELESAI';
+                        eq.badgeText = (eq.mode === 'rail') ? 'MUAT KA SELESAI' : `SELESAI ${bayTag} ✓`;
                     }
                 } else {
-                    // Pick-Up: Ambil dari stack yard -> turunkan tepat ke sasis truk!
+                    // Pick-Up: Ambil dari stack Bay/Row/Tier yard / gerbong KA -> turunkan tepat ke sasis truk!
                     if (k < 0.28) {
                         curLocalZ = stackLocalZ;
-                        curSpreaderY = lerp(12.5, 5.5, k / 0.28);
+                        curSpreaderY = lerp(12.8, stackDropY, k / 0.28);
                         boxVis = k > 0.20;
-                        eq.badgeText = 'AMBIL DARI YARD';
+                        eq.badgeText = (eq.mode === 'rail') ? 'AMBIL DARI GERBONG KA' : `AMBIL ${bayTag || 'YARD'}`;
                     } else if (k < 0.52) {
                         curLocalZ = lerp(stackLocalZ, truckLocalZ, (k - 0.28) / 0.24);
                         curSpreaderY = 13.0;
                         boxVis = true;
-                        eq.badgeText = 'BAWA KE SASIS TRUK';
+                        eq.badgeText = (eq.mode === 'rail') ? 'GESER KE TRUK ANTRE' : 'BAWA KE SASIS TRUK';
                     } else if (k < 0.82) {
                         curLocalZ = truckLocalZ;
                         curSpreaderY = lerp(13.0, 4.7, (k - 0.52) / 0.30);
@@ -1324,7 +1465,7 @@
                         curLocalZ = truckLocalZ;
                         curSpreaderY = lerp(4.7, 13.0, (k - 0.82) / 0.18);
                         boxVis = false;
-                        eq.badgeText = 'LIFT-ON SELESAI';
+                        eq.badgeText = `LIFT-ON ${bayTag || 'OK'} ✓`;
                     }
                 }
 
@@ -1334,6 +1475,16 @@
                     spreader.position.y = lerp(spreader.position.y, curSpreaderY, dt * 8);
                 }
                 if (eq.spreaderBox) eq.spreaderBox.visible = boxVis;
+                // Sinkronkan visibilitas kontainer tepat di atas gerbong target kereta
+                if (eq.mode === 'rail' && typeof as.wagonIdx === 'number' && !as.wagonDone && Array.isArray(window.trainContainerBoxes) && window.trainContainerBoxes[as.wagonIdx]) {
+                    if (as.mode === 'dropoff' && k >= 0.80) {
+                        window.trainContainerBoxes[as.wagonIdx].visible = true;
+                        as.wagonDone = true;
+                    } else if (as.mode === 'pickup' && k >= 0.24) {
+                        window.trainContainerBoxes[as.wagonIdx].visible = false;
+                        as.wagonDone = true;
+                    }
+                }
             } else if (eq.type === 'rs') {
                 // Reach Stacker bergerak merapat & berputar menghadap truk yang menunggu!
                 const boom = eq.mesh.getObjectByName('rsBoom');
@@ -1397,43 +1548,121 @@
                 eq.badgeText = inStack ? 'LIFTING TWISTLOCK' : 'STANDBY PATROLI';
             }
         } else if (eq.type === 'rtg') {
-            const midX = (eq.minX + eq.maxX) / 2;
-            const ampX = (eq.maxX - eq.minX) / 2;
-            const targetX = midX + Math.sin(p * Math.PI * 2) * ampX;
-            eq.mesh.position.x = lerp(eq.mesh.position.x, targetX, dt * 2.5);
-
             const trolley = eq.mesh.getObjectByName('rtgTrolley');
             const spreader = eq.mesh.getObjectByName('rtgSpreader');
             const zLow = (typeof eq.stackLocalZ === 'number') ? eq.stackLocalZ : -3.5;
             const zHigh = (typeof eq.truckLocalZ === 'number') ? eq.truckLocalZ : 3.8;
 
-            let spreaderY = 12.8;
-            let trolleyZ = 0;
-            if (p < 0.25) {
-                trolleyZ = zHigh;
-                spreaderY = 5.4 + Math.abs(Math.cos(p / 0.25 * Math.PI)) * 6.5;
-                if (eq.spreaderBox) eq.spreaderBox.visible = p > 0.14;
-                eq.badgeText = eq.mode === 'yard' ? 'REHANDLE STACK' : 'AMBIL BOX KERETA';
-            } else if (p < 0.55) {
-                trolleyZ = lerp(zHigh, zLow, (p - 0.25) / 0.30);
-                spreaderY = 13.0;
-                if (eq.spreaderBox) eq.spreaderBox.visible = true;
-                eq.badgeText = 'GESER TROLI RTG';
-            } else if (p < 0.80) {
-                trolleyZ = zLow;
-                spreaderY = 5.4 + Math.abs(Math.cos((p - 0.55) / 0.25 * Math.PI)) * 6.8;
-                if (eq.spreaderBox) eq.spreaderBox.visible = p < 0.68;
-                eq.badgeText = 'TUMPUK BAY BARU';
-            } else {
-                trolleyZ = lerp(zLow, zHigh, (p - 0.80) / 0.20);
-                spreaderY = 13.0;
+            if (eq.preTarget && eq.mode === 'yard') {
+                // Pre-posisi gantry ke Bay target sebelum truk tiba di lajur transfer
+                const pt = eq.preTarget;
+                eq.mesh.position.x = lerp(eq.mesh.position.x, pt.worldX, dt * 4.5);
+                if (trolley) trolley.position.z = lerp(trolley.position.z, zHigh, dt * 6);
+                if (spreader) {
+                    spreader.position.z = lerp(spreader.position.z, zHigh, dt * 6);
+                    spreader.position.y = lerp(spreader.position.y, 13.0, dt * 6);
+                }
                 if (eq.spreaderBox) eq.spreaderBox.visible = false;
-                eq.badgeText = 'GANTRY BERGESER';
+                eq.badgeText = `SIAP BAY 0${pt.bay}-R0${pt.row}`;
+                return;
             }
-            if (trolley) trolley.position.z = lerp(trolley.position.z, trolleyZ, dt * 4);
-            if (spreader) {
-                spreader.position.z = lerp(spreader.position.z, trolleyZ, dt * 4);
-                spreader.position.y = lerp(spreader.position.y, spreaderY, dt * 4);
+
+            if (eq.mode === 'yard') {
+                // Koreografi Rehandle antar Bay & Row nyata: Gantry diam di Bay saat spreader turun!
+                const prevPhase = eq._prevCyclePhase || 0;
+                if (!eq.housekeepJob || p < prevPhase) {
+                    eq.housekeepJob = nextYardRehandleJob(eq);
+                }
+                eq._prevCyclePhase = p;
+                const hk = eq.housekeepJob;
+                const fSlot = hk.fromSlot;
+                const tSlot = hk.toSlot;
+                const fZ = fSlot.worldZ - eq.mesh.position.z;
+                const tZ = tSlot.worldZ - eq.mesh.position.z;
+                const fY = Math.min(11.4, Math.max(5.0, fSlot.worldY + 1.9));
+                const tY = Math.min(11.4, Math.max(5.0, tSlot.worldY + 1.9));
+
+                let targetX = eq.mesh.position.x;
+                let trolleyZ = 0;
+                let spreaderY = 13.0;
+                let boxVis = false;
+
+                if (p < 0.18) {
+                    targetX = fSlot.worldX;
+                    trolleyZ = fZ;
+                    spreaderY = 13.0;
+                    boxVis = false;
+                    eq.badgeText = `KE BAY 0${fSlot.bay}-R0${fSlot.row}`;
+                } else if (p < 0.40) {
+                    const k = (p - 0.18) / 0.22;
+                    targetX = fSlot.worldX;
+                    trolleyZ = fZ;
+                    spreaderY = k < 0.55 ? lerp(13.0, fY, k / 0.55) : lerp(fY, 13.0, (k - 0.55) / 0.45);
+                    boxVis = k >= 0.52;
+                    eq.badgeText = `ANGKAT B0${fSlot.bay}-R0${fSlot.row}`;
+                } else if (p < 0.64) {
+                    const k = (p - 0.40) / 0.24;
+                    targetX = lerp(fSlot.worldX, tSlot.worldX, k);
+                    trolleyZ = lerp(fZ, tZ, k);
+                    spreaderY = 13.0;
+                    boxVis = true;
+                    eq.badgeText = `GESER -> B0${tSlot.bay}-R0${tSlot.row}`;
+                } else if (p < 0.88) {
+                    const k = (p - 0.64) / 0.24;
+                    targetX = tSlot.worldX;
+                    trolleyZ = tZ;
+                    spreaderY = k < 0.55 ? lerp(13.0, tY, k / 0.55) : lerp(tY, 13.0, (k - 0.55) / 0.45);
+                    boxVis = k < 0.55;
+                    eq.badgeText = `TUMPUK B0${tSlot.bay}-R0${tSlot.row}`;
+                } else {
+                    targetX = tSlot.worldX;
+                    trolleyZ = tZ;
+                    spreaderY = 13.0;
+                    boxVis = false;
+                    eq.badgeText = `STACK B0${tSlot.bay}-R0${tSlot.row} ✓`;
+                }
+
+                eq.mesh.position.x = lerp(eq.mesh.position.x, targetX, dt * 4.5);
+                if (trolley) trolley.position.z = lerp(trolley.position.z, trolleyZ, dt * 6);
+                if (spreader) {
+                    spreader.position.z = lerp(spreader.position.z, trolleyZ, dt * 6);
+                    spreader.position.y = lerp(spreader.position.y, spreaderY, dt * 6);
+                }
+                if (eq.spreaderBox) eq.spreaderBox.visible = boxVis;
+            } else {
+                const midX = (eq.minX + eq.maxX) / 2;
+                const ampX = (eq.maxX - eq.minX) / 2;
+                const targetX = midX + Math.sin(p * Math.PI * 2) * ampX;
+                eq.mesh.position.x = lerp(eq.mesh.position.x, targetX, dt * 2.5);
+
+                let spreaderY = 12.8;
+                let trolleyZ = 0;
+                if (p < 0.25) {
+                    trolleyZ = zHigh;
+                    spreaderY = 5.4 + Math.abs(Math.cos(p / 0.25 * Math.PI)) * 6.5;
+                    if (eq.spreaderBox) eq.spreaderBox.visible = p > 0.14;
+                    eq.badgeText = 'AMBIL BOX KERETA';
+                } else if (p < 0.55) {
+                    trolleyZ = lerp(zHigh, zLow, (p - 0.25) / 0.30);
+                    spreaderY = 13.0;
+                    if (eq.spreaderBox) eq.spreaderBox.visible = true;
+                    eq.badgeText = 'GESER TROLI RTG';
+                } else if (p < 0.80) {
+                    trolleyZ = zLow;
+                    spreaderY = 5.4 + Math.abs(Math.cos((p - 0.55) / 0.25 * Math.PI)) * 6.8;
+                    if (eq.spreaderBox) eq.spreaderBox.visible = p < 0.68;
+                    eq.badgeText = 'TUMPUK BAY BARU';
+                } else {
+                    trolleyZ = lerp(zLow, zHigh, (p - 0.80) / 0.20);
+                    spreaderY = 13.0;
+                    if (eq.spreaderBox) eq.spreaderBox.visible = false;
+                    eq.badgeText = 'GANTRY BERGESER';
+                }
+                if (trolley) trolley.position.z = lerp(trolley.position.z, trolleyZ, dt * 4);
+                if (spreader) {
+                    spreader.position.z = lerp(spreader.position.z, trolleyZ, dt * 4);
+                    spreader.position.y = lerp(spreader.position.y, spreaderY, dt * 4);
+                }
             }
         }
     }

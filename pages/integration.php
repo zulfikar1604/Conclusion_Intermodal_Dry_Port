@@ -1364,12 +1364,23 @@ async function refreshIntegrationStats() {
 
 async function loadPreadviceTable() {
     const st = document.getElementById('preadviceFilterStatus').value;
+    const tbody = document.getElementById('preadviceTableBody');
     try {
         const r = await fetch('api/demo_control.php?action=list&status=' + encodeURIComponent(st));
+        if (!r.ok) throw new Error('HTTP ' + r.status);
         const d = await r.json();
+        if (!d || d.success === false) throw new Error((d && d.error) || 'Gagal memuat antrean');
         allPreadviceRows = d.data || [];
         renderPreadviceFiltered();
-    } catch (e) {}
+    } catch (e) {
+        allPreadviceRows = [];
+        if (tbody) {
+            tbody.innerHTML = `<tr data-empty-row><td colspan="7" class="py-6 text-center text-rose-600 text-xs font-semibold">Gagal memuat data Pre-Advice (${(e && e.message) ? e.message : 'Koneksi terganggu'}). <button type="button" onclick="loadPreadviceTable()" class="ml-2 px-2.5 py-1 rounded bg-slate-900 text-white font-bold cursor-pointer">Muat Ulang</button></td></tr>`;
+        }
+        if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
+            window.CIDPGrid.refreshForTable('#preadviceTable');
+        }
+    }
 }
 
 function renderPreadviceFiltered() {
@@ -1388,6 +1399,9 @@ function renderPreadviceFiltered() {
 
     if (rows.length === 0) {
         tbody.innerHTML = '<tr data-empty-row><td colspan="7" class="py-6 text-center text-slate-400">Tidak ada data antrean sesuai filter.</td></tr>';
+        if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
+            window.CIDPGrid.refreshForTable('#preadviceTable');
+        }
         return;
     }
 
@@ -1408,7 +1422,7 @@ function renderPreadviceFiltered() {
             empty: 'bg-amber-50 text-amber-700'
         };
         const cBadge = cargoColors[r.cargo_type] || cargoColors.dry;
-        const rowJson = encodeURIComponent(JSON.stringify(r));
+        const rowJson = encodeURIComponent(JSON.stringify(r)).replace(/'/g, '%27');
 
         let condHtml = `<span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200"><i class="fa-solid fa-check"></i> Dokumen &amp; VGM Sesuai</span>`;
         if (hasAnom) {
@@ -1886,6 +1900,15 @@ async function callOdooApi(act) {
 function copyConsoleJson() {
     navigator.clipboard.writeText(document.getElementById('liveJsonConsole').textContent || '');
 }
+
+window.cidpOnSoftRefresh = function () {
+    if (typeof refreshIntegrationStats === 'function') refreshIntegrationStats();
+    if (typeof loadPreadviceTable === 'function') loadPreadviceTable();
+    const dlqPane = document.getElementById('tab-dlq');
+    if (dlqPane && !dlqPane.classList.contains('hidden') && typeof loadDlqTable === 'function') {
+        loadDlqTable();
+    }
+};
 
 document.addEventListener('DOMContentLoaded', () => {
     refreshIntegrationStats();

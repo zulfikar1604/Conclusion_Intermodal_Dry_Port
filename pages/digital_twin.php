@@ -278,7 +278,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     <div id="twinMainSplitGrid" class="grid grid-cols-1 xl:grid-cols-12 gap-4 items-stretch">
         
         <!-- KOLOM KIRI (XL:COL-7): KANVAS 3D WEBGL THREE.JS -->
-        <div id="twinLeft3DCol" class="xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]">
+        <div id="twinLeft3DCol" class="xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[560px] xl:min-h-[calc(100dvh-145px)] transition-all duration-200">
             
             <!-- Canvas Toolbar: Camera Presets, Color Mode, Coordinates, Lighting -->
             <div class="flex items-center justify-between pb-2.5 mb-2 border-b border-slate-100 flex-wrap gap-2 text-xs">
@@ -306,6 +306,9 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <button type="button" onclick="toggleTwin3DNightMode()" class="w-7 h-7 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center justify-center text-xs transition cursor-pointer ml-0.5" id="btnTwinNight" title="Ubah Tema Siang Terang (TOS Daylight) / Shift Malam">
                         <i class="fa-solid fa-moon" id="iconTwinLight"></i>
                     </button>
+                    <button type="button" onclick="toggleTwin3DExpand()" class="w-7 h-7 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 flex items-center justify-center text-xs transition cursor-pointer ml-0.5" id="btnTwinExpand3D" title="Lebarkan Panel 3D Selayar Penuh">
+                        <i class="fa-solid fa-up-right-and-down-left-from-center" id="iconTwinExpand3D"></i>
+                    </button>
                 </div>
 
             </div>
@@ -313,7 +316,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
             <!-- =========================================================== -->
             <!-- VIEWPORT 1: 3D WEBGL THREE.JS CANVAS CONTAINER (DEFAULT)    -->
             <!-- =========================================================== -->
-            <div id="webglTwinContainer" class="relative w-full flex-1 h-[480px] sm:h-[550px] xl:h-[630px] bg-[#cbd5e1] rounded-xl overflow-hidden border border-slate-300 select-none">
+            <div id="webglTwinContainer" class="relative w-full flex-1 h-[60dvh] sm:h-[66dvh] xl:h-[calc(100dvh-250px)] min-h-[480px] bg-[#cbd5e1] rounded-xl overflow-hidden border border-slate-300 select-none">
                 <canvas id="twinWebglCanvas" class="w-full h-full block cursor-grab active:cursor-grabbing"></canvas>
 
                 <!-- Floating 3D HTML Labels Overlay (Projected from 3D world coords) -->
@@ -387,6 +390,23 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     </div>
                     <div class="text-[10px] font-mono text-slate-400">
                         <span class="text-[#0170b9] font-bold">Multi-Device Sync</span> + Live Blueprint
+                    </div>
+                </div>
+
+                <!-- Bar Kontrol Siklus Bongkar/Muat KA -> Truk Internal & Tagih Invoice -->
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 bg-slate-50/80 -mx-1 px-2 py-1.5 rounded-xl text-[10.5px]">
+                    <div class="flex items-center gap-2 min-w-0">
+                        <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0" id="twinRailStatusDot"></span>
+                        <span class="font-bold text-slate-700">Operasi KA Siding:</span>
+                        <span id="twinRailBatchStatus" class="font-mono font-extrabold text-[#004b87] truncate">Menyiapkan antrean gerbong...</span>
+                    </div>
+                    <div class="flex items-center gap-1.5 shrink-0">
+                        <button type="button" onclick="replayTwinRailBatch()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold cursor-pointer flex items-center gap-1" title="Putar Ulang Siklus Bongkar/Muat Gerbong 3D">
+                            <i class="fa-solid fa-rotate-right text-[10px]"></i><span>Ulangi Siklus KA</span>
+                        </button>
+                        <button type="button" onclick="executeTwinRealRailStep(this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs" title="Eksekusi Nyata 1 Kontainer ke/dari KA & Terbitkan Invoice Billing">
+                            <i class="fa-solid fa-file-invoice-dollar text-[10px]"></i><span>Simpan Bongkar/Muat KA + Tagih Invoice</span>
+                        </button>
                     </div>
                 </div>
             </div>
@@ -839,6 +859,7 @@ let showTwin3DLabels = true;
 let twinColorMode = 'flow'; // 'flow' (TOS Unload/Load/Stored/Hold) | 'cargo'
 let twinBayPlanFilter = 'all';
 let twinYardSlotsGroup = null;
+let twinRailYardDropGroup = null;
 let twinEmptySlotsGroup = null;
 let twinPulseRingsGroup = null;
 let twinCfsPalletsGroup = null;
@@ -846,6 +867,12 @@ let twinCfsDockBoxesGroup = null;
 let twinTransitTrucksGroup = null;
 let twinGateTrucksGroup = null;
 let twinRailWagonsGroup = null;
+let twinTrain1Group = null;
+let twinTrain2Group = null;
+const twinTrainAnimState = {
+    t1: { x: -158, targetX: -88, lastStatus: '', lastCount: -1, lastSig: '', wheels: [], wagons: [] },
+    t2: { x: -88,  targetX: -88, lastStatus: '', lastCount: -1, lastSig: '', wheels: [], wagons: [] }
+};
 let twinEnvMeshes = { ground: null, grid: null, pads: [] };
 let containerCorrugationTex = null;
 let containerDoorTex = null;
@@ -1011,8 +1038,10 @@ const twin3DUnits = {
     rs01: null, rs02: null, rs03: null, rs04: null,
     rtg01: null, rtg02: null, rtg03: null, rtg04: null, rtg05: null,
     fl01: null, fl02: null, fl03: null, fl04: null,
-    tt01: null, tt02: null
+    tt01: null, tt02: null,
+    railQueueLoad: null, railQueueUnload: null
 };
+let twinRailManualHoldUntil = 0;
 
 // 3D HTML Floating Labels Map
 const twin3DLabels = {};
@@ -1098,6 +1127,10 @@ function initTwinWebGL() {
     canvas.addEventListener('click', onTwinCanvasClick);
     canvas.addEventListener('mousemove', onTwinCanvasHover);
     window.addEventListener('resize', onTwinWindowResize);
+    if (typeof ResizeObserver !== 'undefined' && !container._twinResizeObserver) {
+        container._twinResizeObserver = new ResizeObserver(() => onTwinWindowResize());
+        container._twinResizeObserver.observe(container);
+    }
 }
 
 function onTwinWindowResize() {
@@ -1479,6 +1512,23 @@ function buildTwin3DTerminalEnvironment() {
         line.position.set(pos.x, 0.17, pos.z);
         twinScene.add(line);
 
+        // Rel Beton + Garis Panduan E-RTG (Blok A, B, C, D) tepat di Z = ±23m agar bogie RTG-02..05 melaju presisi
+        if (['A', 'B', 'C', 'D'].includes(b.id)) {
+            const runwayMat = new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.72, metalness: 0.25 });
+            const runwayWarnMat = new THREE.MeshBasicMaterial({ color: 0xfacc15, transparent: true, opacity: 0.78 });
+            [-23.0, 23.0].forEach(rz => {
+                const trackPad = new THREE.Mesh(new THREE.BoxGeometry(49.0, 0.12, 1.5), runwayMat);
+                trackPad.position.set(pos.x, 0.26, pos.z + rz);
+                trackPad.receiveShadow = true;
+                twinScene.add(trackPad);
+
+                const warnLine = new THREE.Mesh(new THREE.PlaneGeometry(49.0, 0.22), runwayWarnMat);
+                warnLine.rotation.x = -Math.PI / 2;
+                warnLine.position.set(pos.x, 0.33, pos.z + rz);
+                twinScene.add(warnLine);
+            });
+        }
+
         // Jika Reefer Hub, tambahkan rak Gantry Listrik 380V & Catwalk Inspeksi
         if (b.id === 'REEFER') {
             const rackMat = new THREE.MeshStandardMaterial({ color: 0x06b6d4, metalness: 0.55, roughness: 0.35 });
@@ -1498,6 +1548,9 @@ function buildTwin3DTerminalEnvironment() {
 
     twinYardSlotsGroup = new THREE.Group();
     twinScene.add(twinYardSlotsGroup);
+
+    twinRailYardDropGroup = new THREE.Group();
+    twinScene.add(twinRailYardDropGroup);
 
     twinPulseRingsGroup = new THREE.Group();
     twinScene.add(twinPulseRingsGroup);
@@ -1664,18 +1717,18 @@ function buildTwin3DTerminalEnvironment() {
     const railGroup = new THREE.Group();
     railGroup.position.set(railPos.x, 0, railPos.z);
 
-    // Ballast Batu Kricak Rel + Bantalan Beton Kereta Api
+    // Ballast Batu Kricak Rel + Bantalan Beton Kereta Api (memanjang penuh x=-169..+169 di atas lahan)
     const ballast = new THREE.Mesh(
-        new THREE.BoxGeometry(272, 0.35, 14),
+        new THREE.BoxGeometry(338, 0.35, 14),
         new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.95 })
     );
-    ballast.position.y = 0.18;
+    ballast.position.y = 0.175;
     ballast.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: 'Intermodal Rail Siding Pasoso (Gerbong KA)' };
     twinZoneHitMeshes.push(ballast);
     railGroup.add(ballast);
 
     const sleeperMat = new THREE.MeshStandardMaterial({ color: 0x64748b, roughness: 0.85 });
-    for (let sx = -130; sx <= 130; sx += 3.2) {
+    for (let sx = -166; sx <= 166; sx += 3.2) {
         [-2.2, 2.2].forEach(sz => {
             const sleeper = new THREE.Mesh(new THREE.BoxGeometry(0.55, 0.12, 2.8), sleeperMat);
             sleeper.position.set(sx, 0.36, sz);
@@ -1683,63 +1736,48 @@ function buildTwin3DTerminalEnvironment() {
         });
     }
 
-    // Batang Rel Baja Ganda
+    // Batang Rel Baja Ganda (permukaan atas rel = y: 0.55)
     const railSteelMat = new THREE.MeshStandardMaterial({ color: 0x94a3b8, metalness: 0.82, roughness: 0.2 });
     [-3.2, -1.2, 1.2, 3.2].forEach(rz => {
-        const railBar = new THREE.Mesh(new THREE.BoxGeometry(268, 0.22, 0.18), railSteelMat);
-        railBar.position.set(0, 0.44, rz);
+        const railBar = new THREE.Mesh(new THREE.BoxGeometry(336, 0.20, 0.18), railSteelMat);
+        railBar.position.set(0, 0.45, rz);
         railGroup.add(railBar);
     });
 
-    // Lokomotif CC206 + Gerbong Datar Kontainer
-    const locoGroup = new THREE.Group();
-    locoGroup.position.set(-95, 0.5, -2.2);
-    const locoBody = new THREE.Mesh(
-        new THREE.BoxGeometry(16, 3.8, 3.1),
-        new THREE.MeshStandardMaterial({ color: 0xea580c, roughness: 0.32, metalness: 0.25 })
-    );
-    locoBody.position.y = 2.1;
-    locoBody.castShadow = true;
-    locoBody.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: 'Lokomotif CC 206 • Rail Siding Pasoso' };
-    twinZoneHitMeshes.push(locoBody);
-    const locoStripe = new THREE.Mesh(
-        new THREE.BoxGeometry(16.1, 0.7, 3.15),
-        new THREE.MeshStandardMaterial({ color: 0xffffff })
-    );
-    locoStripe.position.y = 1.8;
-    const locoCab = new THREE.Mesh(
-        new THREE.BoxGeometry(4.2, 1.6, 2.9),
-        new THREE.MeshStandardMaterial({ color: 0x0f172a })
-    );
-    locoCab.position.set(-4.5, 3.1, 0);
-    locoGroup.add(locoBody, locoStripe, locoCab);
-
-    // 4 Gerbong Datar PPCW dengan Kontainer Dinamis di belakang Lokomotif
-    const wagonColors = [0xf97316, 0x10b981, 0x64748b, 0xf97316];
-    for (let w = 0; w < 4; w++) {
-        const wx = 15 + w * 15.5;
-        const flatcar = new THREE.Mesh(
-            new THREE.BoxGeometry(14, 0.6, 2.9),
-            new THREE.MeshStandardMaterial({ color: 0x334155 })
-        );
-        flatcar.position.set(wx, 0.8, 0);
-        const wBox = createTwin3DContainerBox(12.2, 2.6, 2.5, wagonColors[w], w === 1, false);
-        wBox.position.set(wx, 2.4, 0);
-        locoGroup.add(flatcar, wBox);
-    }
-    railGroup.add(locoGroup);
+    // Portal Rel Masuk/Keluar di ujung Barat & Timur agar kereta keluar/masuk dari koridor rel
+    const portalMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.6 });
+    [-166, 166].forEach(px => {
+        [-5.2, 0, 5.2].forEach(pz => {
+            const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 6.2, 0.8), portalMat);
+            pillar.position.set(px, 3.1, pz);
+            railGroup.add(pillar);
+        });
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 11.6), portalMat);
+        beam.position.set(px, 6.4, 0);
+        railGroup.add(beam);
+    });
     twinScene.add(railGroup);
 
-    // Grup Dinamis untuk Truk In-Transit (Transfer Gate -> Blok), Truk Multi-Lane Gate, & Gerbong Tambahan On-Rail
+    // Rangkaian Kereta Dinamis 2-Arah tepat di permukaan rel y=0 (Track 1: KA 2518 di z=-2.2 | Track 2: KA 2519 di z=+2.2)
+    window.twinRailOriginX = railPos.x;
+    twinTrain1Group = new THREE.Group();
+    twinTrain1Group.position.set(railPos.x + twinTrainAnimState.t1.x, 0, railPos.z - 2.2);
+    twinScene.add(twinTrain1Group);
+
+    twinTrain2Group = new THREE.Group();
+    twinTrain2Group.position.set(railPos.x + twinTrainAnimState.t2.x, 0, railPos.z + 2.2);
+    twinScene.add(twinTrain2Group);
+
+    twinRailWagonsGroup = new THREE.Group();
+    twinRailWagonsGroup.position.set(railPos.x, 0, railPos.z);
+    twinScene.add(twinRailWagonsGroup);
+
+    // Grup Dinamis untuk Truk In-Transit (Transfer Gate -> Blok) & Truk Multi-Lane Gate
     twinTransitTrucksGroup = new THREE.Group();
     twinScene.add(twinTransitTrucksGroup);
 
     twinGateTrucksGroup = new THREE.Group();
     twinScene.add(twinGateTrucksGroup);
-
-    twinRailWagonsGroup = new THREE.Group();
-    twinRailWagonsGroup.position.set(railPos.x + 25, 0, railPos.z + 1.8);
-    twinScene.add(twinRailWagonsGroup);
 }
 
 // Helper Pembuat Boks Kontainer 3D Bertekstur Corrugated Steel + Pintu ISO Locking Rods Realistis
@@ -1873,7 +1911,7 @@ function buildTwin3DDynamicEquipment() {
         twinScene.add(twin3DUnits[key].group);
     });
 
-    // E. 2 TERMINAL SHUTTLE TRACTORS (CDP-TT-01..02)
+    // E. 2 TERMINAL SHUTTLE TRACTORS (CDP-TT-01..02) + 2 ANTREAN SHUTTLE RAIL
     ['tt01', 'tt02'].forEach(key => {
         const eqId = KEY_TO_EQUIP_ID[key];
         twin3DUnits[key] = createTwin3DShuttleTractor(eqId);
@@ -1881,6 +1919,13 @@ function buildTwin3DDynamicEquipment() {
         twin3DUnits[key].group.position.set(p.x, 0, p.z);
         twinScene.add(twin3DUnits[key].group);
     });
+    twin3DUnits.railQueueLoad = createTwin3DShuttleTractor('TT-03 (ANTRE MUAT)', 0x10b981);
+    twin3DUnits.railQueueLoad.group.visible = false;
+    twinScene.add(twin3DUnits.railQueueLoad.group);
+
+    twin3DUnits.railQueueUnload = createTwin3DShuttleTractor('TT-04 (ANTRE BONGKAR)', 0xf97316);
+    twin3DUnits.railQueueUnload.group.visible = false;
+    twinScene.add(twin3DUnits.railQueueUnload.group);
 }
 
 // Model 3D Truk Kontainer (Kepala Truk + Sasis Trailer + Boks Kontainer)
@@ -2023,65 +2068,113 @@ function createTwin3DReachStacker(unitId, bodyColorHex) {
 function createTwin3DRTGCrane(unitId, frameColorHex = 0xeab308) {
     const group = new THREE.Group();
     group.userData = { type: 'RTG_CRANE', id: unitId };
+    const isRailGantry = (unitId === 'RTG-01');
+    // RTG-01 merangkul rel KA + apron (±9.8m); E-RTG Blok A..D merangkul seluruh 4 Row (±14.25m) + lajur truk apron (±18.6m) di rel ±23.0m
+    const legSpanZ  = isRailGantry ? 9.8  : 23.0;
+    const beamLenZ  = isRailGantry ? 21.6 : 48.0;
+    const legH      = isRailGantry ? 13.5 : 15.6;
+    const legCenterY = isRailGantry ? 7.6 : 8.4;
+    const beamY     = isRailGantry ? 14.4 : 16.4;
+    const trolleyY  = isRailGantry ? 14.0 : 16.0;
+    const initHoist = isRailGantry ? -3.2 : -2.4;
 
     const mainMat = new THREE.MeshStandardMaterial({ color: frameColorHex, roughness: 0.38, metalness: 0.3 });
     const darkMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 });
+    const trimMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b, roughness: 0.4 });
     const bogieTireGeo = new THREE.CylinderGeometry(0.65, 0.65, 0.5, 14);
     bogieTireGeo.rotateX(Math.PI / 2);
 
     [-7, 7].forEach(px => {
-        // Sill beam bawah + roda bogie
-        const sillBeam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.7, 17.5), darkMat);
-        sillBeam.position.set(px, 0.9, 0);
-        group.add(sillBeam);
+        if (isRailGantry) {
+            const sillBeam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 0.7, beamLenZ - 0.5), darkMat);
+            sillBeam.position.set(px, 0.9, 0);
+            group.add(sillBeam);
+        }
 
-        [-8, 8].forEach(pz => {
-            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.85, 13.5, 0.85), mainMat);
-            leg.position.set(px, 7.6, pz);
+        [-legSpanZ, legSpanZ].forEach(pz => {
+            if (!isRailGantry) {
+                // Bogie individual per kaki sudut agar area bawah gawang terbuka untuk arus truk & stack kontainer
+                const cornerSill = new THREE.Mesh(new THREE.BoxGeometry(1.15, 0.75, 4.6), trimMat);
+                cornerSill.position.set(px, 1.05, pz);
+                group.add(cornerSill);
+
+                [-1.35, 1.35].forEach(rz => {
+                    const bTire = new THREE.Mesh(bogieTireGeo, darkMat);
+                    bTire.position.set(px, 0.65, pz + rz);
+                    group.add(bTire);
+                });
+            } else {
+                const tire = new THREE.Mesh(bogieTireGeo, darkMat);
+                tire.position.set(px, 0.65, pz);
+                group.add(tire);
+            }
+
+            const leg = new THREE.Mesh(new THREE.BoxGeometry(0.85, legH, 0.85), mainMat);
+            leg.position.set(px, legCenterY, pz);
             leg.castShadow = true;
             group.add(leg);
-
-            const tire = new THREE.Mesh(bogieTireGeo, darkMat);
-            tire.position.set(px, 0.65, pz);
-            group.add(tire);
         });
     });
 
     [-7, 7].forEach(px => {
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, 18), mainMat);
-        beam.position.set(px, 14.4, 0);
+        const beam = new THREE.Mesh(new THREE.BoxGeometry(1.1, 1.3, beamLenZ), mainMat);
+        beam.position.set(px, beamY, 0);
         beam.castShadow = true;
         group.add(beam);
     });
-    const topBridge = new THREE.Mesh(new THREE.BoxGeometry(15.5, 1.0, 3.8), mainMat);
-    topBridge.position.set(0, 15.2, 0);
-    group.add(topBridge);
 
-    // Operator Control Cab hanging beside bridge
-    const cab = new THREE.Mesh(
-        new THREE.BoxGeometry(2.2, 1.8, 2.2),
-        new THREE.MeshStandardMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.75, roughness: 0.2 })
-    );
-    cab.position.set(-4.5, 12.8, 2.2);
-    group.add(cab);
+    if (isRailGantry) {
+        const topBridge = new THREE.Mesh(new THREE.BoxGeometry(15.5, 1.0, 3.8), mainMat);
+        topBridge.position.set(0, 15.2, 0);
+        group.add(topBridge);
 
-    const trolley = new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.8, 3.8), darkMat);
-    trolley.position.set(0, 14.0, 0);
+        const cab = new THREE.Mesh(
+            new THREE.BoxGeometry(2.2, 1.8, 2.2),
+            new THREE.MeshStandardMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.75, roughness: 0.2 })
+        );
+        cab.position.set(-4.5, 12.8, 2.2);
+        group.add(cab);
+    } else {
+        // Cross end-ties kaku pada ujung depan-belakang portal Yard E-RTG
+        [-legSpanZ, legSpanZ].forEach(ez => {
+            const endTie = new THREE.Mesh(new THREE.BoxGeometry(15.4, 1.05, 1.05), mainMat);
+            endTie.position.set(0, beamY + 0.1, ez);
+            group.add(endTie);
+        });
+    }
+
+    const trolley = isRailGantry
+        ? new THREE.Mesh(new THREE.BoxGeometry(3.8, 0.8, 3.8), darkMat)
+        : new THREE.Mesh(new THREE.BoxGeometry(15.0, 0.75, 3.6), trimMat);
+    trolley.position.set(0, trolleyY, 0);
     group.add(trolley);
+
+    if (!isRailGantry) {
+        const winchHouse = new THREE.Mesh(new THREE.BoxGeometry(4.2, 0.9, 3.8), darkMat);
+        winchHouse.position.set(0, 0.65, 0);
+        trolley.add(winchHouse);
+
+        const cab = new THREE.Mesh(
+            new THREE.BoxGeometry(2.1, 1.75, 2.1),
+            new THREE.MeshStandardMaterial({ color: 0x0ea5e9, transparent: true, opacity: 0.8, roughness: 0.2 })
+        );
+        cab.position.set(-4.5, -1.45, 2.1);
+        trolley.add(cab);
+    }
 
     // Hoist Cables (4 Steel Wire Ropes) + Yellow Spreader Rig
     const cableMat = new THREE.MeshBasicMaterial({ color: 0x475569 });
     const hoistCables = [];
     [[-1.6, -1.0], [1.6, -1.0], [-1.6, 1.0], [1.6, 1.0]].forEach(([cx, cz]) => {
         const rope = new THREE.Mesh(new THREE.CylinderGeometry(0.06, 0.06, 1, 6), cableMat);
-        rope.position.set(cx, -1.6, cz);
-        rope.scale.y = 3.2;
+        rope.position.set(cx, initHoist * 0.5, cz);
+        rope.scale.y = Math.abs(initHoist);
         trolley.add(rope);
         hoistCables.push(rope);
     });
 
     const spreaderRig = new THREE.Group();
-    spreaderRig.position.set(0, -3.2, 0);
+    spreaderRig.position.set(0, initHoist, 0);
     const spreaderBeam = new THREE.Mesh(
         new THREE.BoxGeometry(12.2, 0.42, 2.6),
         new THREE.MeshStandardMaterial({ color: 0xfacc15, roughness: 0.35 })
@@ -2094,10 +2187,10 @@ function createTwin3DRTGCrane(unitId, frameColorHex = 0xeab308) {
     spreaderRig.add(carriedBox);
     trolley.add(spreaderRig);
 
-    topBridge.userData = { parentUnit: unitId };
+    if (!isRailGantry) trolley.children[0].userData = { parentUnit: unitId };
     trolley.userData = { parentUnit: unitId };
     spreaderBeam.userData = { parentUnit: unitId };
-    twinInteractableMeshes.push(topBridge, trolley, spreaderBeam);
+    twinInteractableMeshes.push(trolley, spreaderBeam);
 
     return { group, trolley, spreaderRig, hoistCables, carriedBox };
 }
@@ -2165,8 +2258,8 @@ function createTwin3DForklift(unitId, bodyColorHex = 0x10b981) {
     return { group, wheels, forkCarriage, carriedBox: carriedPalletObj.group };
 }
 
-// Model 3D Kalmar Ottawa T2 Terminal Shuttle Tractor (CDP-TT-01..02)
-function createTwin3DShuttleTractor(unitId) {
+// Model 3D Kalmar Ottawa T2 Terminal Shuttle Tractor (CDP-TT-01..04)
+function createTwin3DShuttleTractor(unitId, cabColorHex = 0x8b5cf6) {
     const group = new THREE.Group();
     group.userData = { type: 'TERMINAL_TRACTOR', id: unitId };
 
@@ -2179,7 +2272,7 @@ function createTwin3DShuttleTractor(unitId) {
 
     const cab = new THREE.Mesh(
         new THREE.BoxGeometry(2.8, 2.7, 2.4),
-        new THREE.MeshStandardMaterial({ color: 0x8b5cf6, roughness: 0.35 })
+        new THREE.MeshStandardMaterial({ color: cabColorHex, roughness: 0.35 })
     );
     cab.position.set(5.2, 2.1, 0);
     cab.castShadow = true;
@@ -2234,6 +2327,8 @@ function createTwin3DFloatingLabels() {
         { key: 'fl04',  title: 'FL-04',     sub: 'CFS Racking A-F', color: 'bg-emerald-700/95 border-emerald-400' },
         { key: 'tt01',  title: 'CDP-TT-01', sub: 'Shuttle KA',      color: 'bg-purple-800/90 border-purple-400/60' },
         { key: 'tt02',  title: 'CDP-TT-02', sub: 'Shuttle CFS/E',   color: 'bg-purple-800/90 border-purple-400/60' },
+        { key: 'railQueueLoad',   title: 'TT-03', sub: 'Antre Muat KA',    color: 'bg-emerald-800/90 border-emerald-400/60' },
+        { key: 'railQueueUnload', title: 'TT-04', sub: 'Antre Bongkar KA', color: 'bg-orange-700/90 border-orange-400/60' },
         { key: 'truck', title: 'B 9812 UIX',sub: 'Truk Kontainer',  color: 'bg-sky-700 border-sky-400' }
     ];
 
@@ -2274,7 +2369,7 @@ function updateTwin3DFloatingLabels() {
         rs01: 6.5, rs02: 7.5, rs03: 6.5, rs04: 6.5,
         rtg01: 16.8, rtg02: 16.8, rtg03: 16.8, rtg04: 16.8, rtg05: 16.8,
         fl01: 4.2, fl02: 4.2, fl03: 4.2, fl04: 4.2,
-        tt01: 4.8, tt02: 4.8, truck: 5.2
+        tt01: 4.8, tt02: 4.8, railQueueLoad: 4.8, railQueueUnload: 4.8, truck: 5.2
     };
 
     Object.keys(twin3DLabels).forEach(key => {
@@ -2573,35 +2668,159 @@ function render3DTransitAndRail(physical) {
         });
     }
 
-    // 2. Render gerbong datar tambahan di Jalur Rel 2 untuk kontainer on_rail nyata (+ gerbong kosong siap muat)
-    if (twinRailWagonsGroup) {
-        while (twinRailWagonsGroup.children.length > 0) {
-            twinRailWagonsGroup.remove(twinRailWagonsGroup.children[0]);
+    // 2. Render Rangkaian Kereta Nyata 2-Arah (Track 1: KA 2518 Inbound, Track 2: KA 2519 Outbound) tepat menapak di atas rel baja (y=0.55)
+    const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12);
+    wheelGeo.rotateX(Math.PI / 2);
+    const wheelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.25 });
+    const addBogieWheels = (parentGrp, wheelsArr, centerX) => {
+        [-1.3, 1.3].forEach(ox => {
+            [-1.0, 1.0].forEach(oz => {
+                const w = new THREE.Mesh(wheelGeo, wheelMat);
+                w.position.set(centerX + ox, 0.87, oz); // 0.87 - 0.32 = 0.55 tepat di atas rel!
+                parentGrp.add(w);
+                wheelsArr.push(w);
+            });
+        });
+    };
+
+    const buildTrainConsist3D = (targetGroup, animSlot, trainMeta, containersList, isOutbound) => {
+        if (!targetGroup) return false;
+        const st = String(trainMeta?.status || (isOutbound ? 'loading' : 'arrived')).toLowerCase();
+        const tCode = String(trainMeta?.train_code || (isOutbound ? 'KA 2519' : 'KA 2518'));
+        const wagonCount = Math.max(6, Math.min(8, containersList.length));
+        const sig = `${st}|${wagonCount}|${containersList.map(c => c.container_number || '').join(',')}`;
+
+        // Atur posisi kereta tetap di dalam lintasan rel (-158 .. +68) saat masuk/parkir/berangkat
+        const nextTargetX = (st === 'departed') ? 68 : -88;
+        if (animSlot.lastStatus && animSlot.lastStatus !== st) {
+            if (st === 'departed') {
+                animSlot.targetX = 68;
+            } else {
+                animSlot.x = -158;
+                animSlot.targetX = -88;
+            }
+        } else {
+            animSlot.targetX = nextTargetX;
         }
-        const onRail = (physical.on_rail_containers || []).slice(0, 6);
-        const totalTrack2Wagons = Math.max(5, onRail.length);
-        for (let idx = 0; idx < totalTrack2Wagons; idx++) {
-            const wx = (idx - 2.0) * 15.5;
-            const rc = onRail[idx] || null;
+        targetGroup.visible = true;
+
+        // Jangan hancurkan mesh gerbong jika komposisi DB belum berubah agar animasi bongkar/muat mulus
+        if (animSlot.lastSig === sig && targetGroup.children.length > 0) {
+            animSlot.lastStatus = st;
+            animSlot.lastCount = containersList.length;
+            return false;
+        }
+
+        while (targetGroup.children.length > 0) {
+            targetGroup.remove(targetGroup.children[0]);
+        }
+        animSlot.wheels = [];
+        animSlot.wagons = [];
+
+        const locoColor = isOutbound ? 0x0170b9 : 0xea580c;
+
+        // Sasis + Roda Lokomotif CC 206 menapak di rel
+        const locoChassis = new THREE.Mesh(
+            new THREE.BoxGeometry(15.8, 0.35, 3.05),
+            new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 })
+        );
+        locoChassis.position.set(0, 1.32, 0);
+        addBogieWheels(targetGroup, animSlot.wheels, -4.5);
+        addBogieWheels(targetGroup, animSlot.wheels, 4.5);
+
+        const locoBody = new THREE.Mesh(
+            new THREE.BoxGeometry(15.5, 3.4, 3.05),
+            new THREE.MeshStandardMaterial({ color: locoColor, roughness: 0.32, metalness: 0.25 })
+        );
+        locoBody.position.set(0, 3.15, 0);
+        locoBody.castShadow = true;
+        locoBody.userData = {
+            zoneType: 'RAIL',
+            zoneId: 'RAIL',
+            zoneLabel: `Lokomotif CC 206 (${tCode} • ${st.toUpperCase()} • ${containersList.length} Kontainer On-Rail)`
+        };
+        twinDynamicSlotMeshes.push(locoBody);
+
+        const locoStripe = new THREE.Mesh(
+            new THREE.BoxGeometry(15.6, 0.65, 3.12),
+            new THREE.MeshStandardMaterial({ color: 0xffffff })
+        );
+        locoStripe.position.set(0, 2.85, 0);
+        const locoCab = new THREE.Mesh(
+            new THREE.BoxGeometry(4.2, 1.5, 2.85),
+            new THREE.MeshStandardMaterial({ color: 0x0f172a })
+        );
+        locoCab.position.set(isOutbound ? 4.3 : -4.3, 4.2, 0);
+
+        const headlight = new THREE.Mesh(
+            new THREE.BoxGeometry(0.4, 0.5, 1.2),
+            new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 1.4 })
+        );
+        headlight.position.set(isOutbound ? 7.8 : -7.8, 3.4, 0);
+        targetGroup.add(locoChassis, locoBody, locoStripe, locoCab, headlight);
+
+        // 6+ Gerbong Datar PPCW dengan slot kontainer hidup (visible saat terisi / dimuat)
+        for (let idx = 0; idx < wagonCount; idx++) {
+            const wx = 15.5 + idx * 15.2;
+            const rc = containersList[idx] || null;
+            addBogieWheels(targetGroup, animSlot.wheels, wx - 4.4);
+            addBogieWheels(targetGroup, animSlot.wheels, wx + 4.4);
+
             const flatcar = new THREE.Mesh(
-                new THREE.BoxGeometry(14, 0.55, 2.85),
+                new THREE.BoxGeometry(13.8, 0.48, 2.85),
                 new THREE.MeshStandardMaterial({ color: rc ? 0x475569 : 0x334155, roughness: 0.7 })
             );
-            flatcar.position.set(wx, 0.85, 0);
-            flatcar.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: `Gerbong Datar #0${idx + 1} (${rc ? 'TERISI' : 'KOSONG'})` };
+            flatcar.position.set(wx, 1.38, 0);
+            flatcar.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: `${tCode} • Gerbong #0${idx + 1} (${rc ? rc.container_number : 'KOSONG'})` };
             twinDynamicSlotMeshes.push(flatcar);
-            twinRailWagonsGroup.add(flatcar);
+            targetGroup.add(flatcar);
 
-            if (rc) {
-                const box = createTwin3DContainerBox(12.0, 2.55, 2.45, getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL'), rc.customs === 'SPPB_CLEARED', rc.type === 'reefer', rc.role_flow === 'hold');
-                box.position.set(wx, 2.42, 0);
-                box.children.forEach(ch => {
-                    ch.userData = { slotData: rc, zoneType: 'RAIL', zoneId: 'RAIL' };
-                    twinDynamicSlotMeshes.push(ch);
-                });
-                twinRailWagonsGroup.add(box);
-            }
+            const box = createTwin3DContainerBox(
+                12.0, 2.55, 2.45,
+                rc ? getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL') : getFlowColorHex('load_out', 'dry', 'RAIL'),
+                rc ? (rc.customs === 'SPPB_CLEARED') : true,
+                rc ? (rc.type === 'reefer') : false,
+                rc ? (rc.role_flow === 'hold') : false
+            );
+            box.position.set(wx, 2.90, 0);
+            box.visible = Boolean(rc);
+            box.children.forEach(ch => {
+                ch.userData = {
+                    slotData: rc || { container_number: `EXP-G0${idx + 1}`, block: 'RAIL', bay: `GD-0${idx + 1}`, row: 1, tier: 1, size_type: '40FT HIGH CUBE' },
+                    zoneType: 'RAIL',
+                    zoneId: 'RAIL'
+                };
+                twinDynamicSlotMeshes.push(ch);
+            });
+            targetGroup.add(box);
+
+            animSlot.wagons.push({
+                idx,
+                wx,
+                box,
+                flatcar,
+                hasDbBox: Boolean(rc),
+                containerNumber: rc ? rc.container_number : null
+            });
         }
+
+        animSlot.lastStatus = st;
+        animSlot.lastCount = containersList.length;
+        animSlot.lastSig = sig;
+        return true;
+    };
+
+    const allTrains = physical.trains || [];
+    const trIn  = allTrains.find(t => String(t.train_code || '').includes('2518') || String(t.origin || '').toLowerCase().includes('priok')) || { train_code: 'KA 2518', status: 'arrived' };
+    const trOut = allTrains.find(t => String(t.train_code || '').includes('2519') || (t !== trIn)) || { train_code: 'KA 2519', status: 'loading' };
+    const allOnRail = physical.on_rail_containers || [];
+    const inOnRail  = allOnRail.filter(c => String(c.flow_direction || '').toUpperCase() === 'IMPORT_FULL');
+    const outOnRail = allOnRail.filter(c => String(c.flow_direction || '').toUpperCase() !== 'IMPORT_FULL');
+
+    const c1Changed = buildTrainConsist3D(twinTrain1Group, twinTrainAnimState.t1, trIn, inOnRail, false);
+    const c2Changed = buildTrainConsist3D(twinTrain2Group, twinTrainAnimState.t2, trOut, outOnRail, true);
+    if ((c1Changed || c2Changed) && typeof rebuildTwinRailBatchQueue === 'function') {
+        rebuildTwinRailBatchQueue(false);
     }
 }
 
@@ -2871,14 +3090,33 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
                 diffSummaries.push(`${cn} masuk koridor Gate-In`);
             } else {
                 const bm = blockSvgMap[blk] || blockSvgMap['A'];
-                const p3d = svgTo3D(bm.x, bm.y);
-                spawn3DPulseRing(p3d.x, p3d.z, 0x10b981);
-                // Nudge corresponding MHE slightly toward active bay so standby viewer sees crane reaction
-                if (bm.eq && sprites[bm.eq]) {
-                    const bayNum = Math.max(1, parseInt(c.bay || '1', 10) || 1);
-                    sprites[bm.eq].targetX = bm.x + (((bayNum - 1) % 3) - 1) * 28;
-                    sprites[bm.eq].targetY = bm.y - 36;
-                    sprites[bm.eq].isActiveJob = true;
+                const bayNum = Math.max(1, parseInt(c.bay || '1', 10) || 1);
+                const rowNum = Math.max(1, parseInt(c.row || '1', 10) || 1);
+                const tierNum = Math.max(1, parseInt(c.tier || '1', 10) || 1);
+                if (typeof enqueueTwinYardRtgJob === 'function' && ['A', 'B', 'C', 'D'].includes(blk)) {
+                    const prevData = (prevLiveSnapshotMap && prevLiveSnapshotMap.containers && prevLiveSnapshotMap.containers[cn])
+                        ? prevLiveSnapshotMap.containers[cn].data : null;
+                    const sameBlockMove = prevData && String(prevData.block || '').toUpperCase() === blk
+                        && (String(prevData.bay || '') !== String(c.bay || '') || String(prevData.row || '') !== String(c.row || '') || String(prevData.tier || '') !== String(c.tier || ''));
+                    enqueueTwinYardRtgJob({
+                        block: blk,
+                        mode: sameBlockMove ? 'RELOCATE' : 'DROP_STACK',
+                        fromBay: sameBlockMove ? (parseInt(prevData.bay || '1', 10) || 1) : bayNum,
+                        fromRow: sameBlockMove ? (parseInt(prevData.row || '1', 10) || 1) : rowNum,
+                        fromTier: sameBlockMove ? (parseInt(prevData.tier || '1', 10) || 1) : tierNum,
+                        bay: bayNum,
+                        row: rowNum,
+                        tier: tierNum,
+                        containerNo: cn
+                    });
+                } else {
+                    const p3d = svgTo3D(bm.x, bm.y);
+                    spawn3DPulseRing(p3d.x, p3d.z, 0x10b981);
+                    if (bm.eq && sprites[bm.eq]) {
+                        sprites[bm.eq].targetX = bm.x + (((bayNum - 1) % 3) - 1) * 28;
+                        sprites[bm.eq].targetY = bm.y - 36;
+                        sprites[bm.eq].isActiveJob = true;
+                    }
                 }
                 diffSummaries.push(`${cn} ➔ Blok ${blk}-${c.bay}-${c.row}-T${c.tier}`);
             }
@@ -2890,7 +3128,20 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
         if (!nextSnap.containers[cn]) {
             const oldC = prevLiveSnapshotMap.containers[cn].data;
             recentChangedKeys.set(`ZONE:GATE`, now);
-            if (oldC && oldC.block) recentChangedKeys.set(`ZONE:${String(oldC.block).toUpperCase()}`, now);
+            if (oldC && oldC.block) {
+                const oldBlk = String(oldC.block).toUpperCase();
+                recentChangedKeys.set(`ZONE:${oldBlk}`, now);
+                if (typeof enqueueTwinYardRtgJob === 'function' && ['A', 'B', 'C', 'D'].includes(oldBlk)) {
+                    enqueueTwinYardRtgJob({
+                        block: oldBlk,
+                        mode: 'PICK_OUT',
+                        bay: Math.max(1, parseInt(oldC.bay || '1', 10) || 1),
+                        row: Math.max(1, parseInt(oldC.row || '1', 10) || 1),
+                        tier: Math.max(1, parseInt(oldC.tier || '1', 10) || 1),
+                        containerNo: cn
+                    });
+                }
+            }
             const out3d = svgTo3D(938, -40);
             spawn3DPulseRing(out3d.x, out3d.z, 0x22c55e);
             diffSummaries.push(`${cn} rilis keluar melalui Gate-Out`);
@@ -3055,25 +3306,60 @@ function applyTwinStateUpdate(state, isInitial = false) {
 
     // B. Update Posisi & Spreader/Mast Seluruh 15 Unit Alat Berat (RS-01..04, RTG-01..05, FL-01..04, CDP-TT-01..02)
     if (state.physical.equipment) {
+        const railChoreoOwnsUnits = (typeof isTwinRailChoreographyActive === 'function') && isTwinRailChoreographyActive();
+        const yardMetaMap = (typeof TWIN_YARD_RTG_META !== 'undefined') ? TWIN_YARD_RTG_META : null;
         Object.keys(EQUIP_ID_TO_KEY).forEach(eqId => {
             const key = EQUIP_ID_TO_KEY[eqId];
             const eqData = state.physical.equipment[eqId];
             if (!eqData || !sprites[key]) return;
+            if (railChoreoOwnsUnits && (key === 'rtg01' || key === 'tt01' || key === 'tt02')) return;
 
             const prevX = sprites[key].targetX;
             const prevY = sprites[key].targetY;
             const newX = parseFloat(eqData.gps_x) || sprites[key].targetX;
             const newY = parseFloat(eqData.gps_y) || sprites[key].targetY;
-            sprites[key].targetX = newX;
-            sprites[key].targetY = newY;
+            const yardMeta = yardMetaMap ? yardMetaMap[key] : null;
+
+            if (yardMeta) {
+                // Yard E-RTG gantry selalu terkunci pada lintasan rel Y blok; perpindahan Y diterjemahkan ke posisi trolley Z!
+                sprites[key].targetX = Math.max(yardMeta.svgX - 58, Math.min(yardMeta.svgX + 58, newX));
+                sprites[key].targetY = yardMeta.svgY;
+            } else {
+                sprites[key].targetX = newX;
+                sprites[key].targetY = newY;
+            }
 
             const hasContainer = Boolean(eqData.carried_container);
             const prevCarried = sprites[key].carried;
             sprites[key].carried = eqData.carried_container || null;
             sprites[key].isActiveJob = (eqData.status === 'operating' || eqData.status === 'loading' || hasContainer);
 
-            if (!isInitial && (Math.hypot(newX - prevX, newY - prevY) > 1.5 || hasContainer !== Boolean(prevCarried))) {
+            const gpsMoved = Math.hypot(newX - prevX, newY - prevY) > 2.5;
+            if (!isInitial && (gpsMoved || hasContainer !== Boolean(prevCarried))) {
                 lastActiveEquipId = eqId;
+            }
+
+            if (yardMeta) {
+                const stY = (typeof twinYardRtgState !== 'undefined') ? twinYardRtgState[key] : null;
+                if (!isInitial && (gpsMoved || (eqData.status === 'operating' && stY && !stY.active && stY.queue.length === 0))) {
+                    const targetTz = Math.max(-19.0, Math.min(19.0, (newY - yardMeta.svgY) * (215 / 760)));
+                    enqueueTwinYardRtgJob({
+                        block: yardMeta.block,
+                        mode: 'MOVE_INSPECT',
+                        targetSvgX: sprites[key].targetX,
+                        targetTrolleyZ: targetTz,
+                        containerNo: eqData.carried_container || '',
+                        bay: 2,
+                        row: 2,
+                        tier: 1
+                    });
+                }
+                if (stY && stY.active) return; // Sedang eksekusi koreografi slot presisi
+                const stIdleLabel = hasContainer
+                    ? `ANGKUT ${eqData.carried_container}`
+                    : (stY && stY.lastDoneLabel ? stY.lastDoneLabel : 'STANDBY REL');
+                updateLabelStatus(key, eqId, stIdleLabel);
+                return;
             }
 
             const unit3D = twin3DUnits[key];
@@ -3302,14 +3588,957 @@ const SPRITE_DOM_MAP = {
     tt01: 'spriteTT01', tt02: 'spriteTT02'
 };
 
+let twinRailPulseMark = -1;
+
+function sampleTwinRoadPath(pts, progress) {
+    const p = Math.max(0, Math.min(1, progress));
+    if (pts.length < 2) return { x: pts[0]?.x || 0, y: pts[0]?.y || 0, heading: 0 };
+    let total = 0;
+    const segs = [];
+    for (let i = 0; i < pts.length - 1; i++) {
+        const dx = pts[i + 1].x - pts[i].x;
+        const dy = pts[i + 1].y - pts[i].y;
+        const len = Math.hypot(dx, dy);
+        segs.push({ len, dx, dy, x0: pts[i].x, y0: pts[i].y });
+        total += len;
+    }
+    if (total <= 0.001) return { x: pts[0].x, y: pts[0].y, heading: 0 };
+    let dist = p * total;
+    for (let i = 0; i < segs.length; i++) {
+        const s = segs[i];
+        if (dist <= s.len || i === segs.length - 1) {
+            const frac = s.len > 0 ? Math.min(1, dist / s.len) : 0;
+            return {
+                x: s.x0 + s.dx * frac,
+                y: s.y0 + s.dy * frac,
+                heading: -Math.atan2(s.dy, s.dx)
+            };
+        }
+        dist -= s.len;
+    }
+    const last = segs[segs.length - 1];
+    return { x: pts[pts.length - 1].x, y: pts[pts.length - 1].y, heading: -Math.atan2(last.dy, last.dx) };
+}
+
+let twinRailBatch = { sig: '', jobs: [], startMs: null, completed: false, jobSec: 12.0 };
+let twinRailDoneToastShown = false;
+let twinRailYardPulseMark = -1;
+let twinRailYardDispatchMark = -1;
+let twinRailLoadDispatchMark = -1;
+
+// =========================================================================
+// YARD E-RTG PRECISION SLOT CHOREOGRAPHY ENGINE (RTG-02..RTG-05 BLOK A-D)
+// Gerakan identik dengan RTG-01 Rail: Gantry melaju pada rel X menuju Bay,
+// trolley bergeser presisi ke Row tujuan / apron truk, lalu spreader & kabel turun.
+// =========================================================================
+const TWIN_YARD_RTG_META = {
+    rtg02: { eqId: 'RTG-02', block: 'A', svgX: 270, svgY: 250, truckLocalZ:  18.6, colorHex: 0x0284c7 },
+    rtg03: { eqId: 'RTG-03', block: 'B', svgX: 490, svgY: 250, truckLocalZ:  18.6, colorHex: 0x0ea5e9 },
+    rtg04: { eqId: 'RTG-04', block: 'C', svgX: 270, svgY: 470, truckLocalZ: -18.6, colorHex: 0x8b5cf6 },
+    rtg05: { eqId: 'RTG-05', block: 'D', svgX: 490, svgY: 470, truckLocalZ: -18.6, colorHex: 0x6366f1 }
+};
+const TWIN_BLOCK_TO_RTG_KEY = { A: 'rtg02', B: 'rtg03', C: 'rtg04', D: 'rtg05' };
+const twinYardRtgState = {
+    rtg02: { queue: [], active: null, trolleyZ: 0, hoistY: -2.4, lastDoneLabel: '' },
+    rtg03: { queue: [], active: null, trolleyZ: 0, hoistY: -2.4, lastDoneLabel: '' },
+    rtg04: { queue: [], active: null, trolleyZ: 0, hoistY: -2.4, lastDoneLabel: '' },
+    rtg05: { queue: [], active: null, trolleyZ: 0, hoistY: -2.4, lastDoneLabel: '' }
+};
+
+function computeYardSlotTarget(block, bay, row, tier) {
+    const blk = String(block || 'A').toUpperCase();
+    const key = TWIN_BLOCK_TO_RTG_KEY[blk] || 'rtg02';
+    const meta = TWIN_YARD_RTG_META[key];
+    const bNum = Math.max(1, parseInt(bay, 10) || 1);
+    const rNum = Math.max(1, parseInt(row, 10) || 1);
+    const tNum = Math.max(1, Math.min(4, parseInt(tier, 10) || 1));
+    const colIdx = (bNum - 1) % 3;
+    const rowIdx = (rNum - 1) % 4;
+    const offsetX = (colIdx - 1) * 14.5;
+    const offsetZ = (rowIdx - 1.5) * 9.5;
+    const center3D = svgTo3D(meta.svgX, meta.svgY);
+    const slotWorldY = 1.48 + (tNum - 1) * 2.68;
+    const stackHoistY = Math.max(-13.25, (slotWorldY + 1.50) - 16.0);
+    return {
+        key,
+        meta,
+        colIdx,
+        rowIdx,
+        bayNum: bNum,
+        rowNum: rNum,
+        tierNum: tNum,
+        svgX: meta.svgX + offsetX * (1200 / 340),
+        svgY: meta.svgY,
+        worldX: center3D.x + offsetX,
+        worldZ: center3D.z + offsetZ,
+        stackLocalZ: offsetZ,
+        truckLocalZ: meta.truckLocalZ,
+        stackHoistY,
+        truckHoistY: -12.1,
+        code: `${blk}-0${colIdx + 1}-0${rowIdx + 1}-T${tNum}`
+    };
+}
+
+function enqueueTwinYardRtgJob(opts = {}) {
+    const blk = String(opts.block || 'A').toUpperCase();
+    const key = TWIN_BLOCK_TO_RTG_KEY[blk];
+    if (!key || !twinYardRtgState[key]) return;
+    const st = twinYardRtgState[key];
+    const meta = TWIN_YARD_RTG_META[key];
+    const mode = String(opts.mode || 'DROP_STACK').toUpperCase();
+    const toTarget = computeYardSlotTarget(blk, opts.bay || 1, opts.row || 1, opts.tier || 1);
+    const fromTarget = (mode === 'RELOCATE')
+        ? computeYardSlotTarget(blk, opts.fromBay || opts.bay || 1, opts.fromRow || opts.row || 1, opts.fromTier || opts.tier || 1)
+        : toTarget;
+
+    const job = {
+        mode,
+        containerNo: opts.containerNo || '',
+        toTarget,
+        fromTarget,
+        targetSvgX: (typeof opts.targetSvgX === 'number') ? opts.targetSvgX : toTarget.svgX,
+        targetTrolleyZ: (typeof opts.targetTrolleyZ === 'number') ? opts.targetTrolleyZ : toTarget.stackLocalZ,
+        colorHex: opts.colorHex || meta.colorHex,
+        durationSec: opts.durationSec || (mode === 'MOVE_INSPECT' ? 4.2 : (mode === 'RELOCATE' ? 8.2 : 6.4)),
+        waitTruckRatio: opts.waitTruckRatio || 0,
+        startMs: null,
+        pulseDone: false,
+        pickDone: false,
+        onPicked: (typeof opts.onPicked === 'function') ? opts.onPicked : null,
+        onLanded: (typeof opts.onLanded === 'function') ? opts.onLanded : null
+    };
+
+    if (opts.immediate) {
+        st.active = job;
+        st.active.startMs = performance.now();
+        st.queue = [];
+        return;
+    }
+    if (st.queue.length >= 6) st.queue.shift();
+    st.queue.push(job);
+}
+
+function updateTwinYardRtgChoreography() {
+    const keys = Object.keys(TWIN_YARD_RTG_META);
+    for (let i = 0; i < keys.length; i++) {
+        const key = keys[i];
+        const meta = TWIN_YARD_RTG_META[key];
+        const st = twinYardRtgState[key];
+        const sp = sprites[key];
+        const u3d = twin3DUnits[key];
+        if (!sp || !u3d || !u3d.group || !st) continue;
+
+        if (!st.active && st.queue.length > 0) {
+            st.active = st.queue.shift();
+            st.active.startMs = performance.now();
+        }
+
+        let targetSvgX = sp.targetX || meta.svgX;
+        let targetTz = st.trolleyZ || 0;
+        let targetHy = -2.4;
+        let hasBox = false;
+        let statusTxt = st.lastDoneLabel || 'STANDBY REL';
+        let gantryLerp = 0.11;
+        let activeMoving = false;
+
+        const job = st.active;
+        if (job) {
+            const elapsedSec = (performance.now() - job.startMs) / 1000.0;
+            const u = Math.min(1.0, Math.max(0.0, elapsedSec / (job.durationSec || 6.4)));
+            const tSlot = job.toTarget;
+            const fSlot = job.fromTarget || tSlot;
+            activeMoving = true;
+
+            if (job.mode === 'DROP_STACK') {
+                const waitR = job.waitTruckRatio || 0;
+                const p1End = Math.max(0.24, waitR); // fase 1: posisikan gantry & trolley di apron truk
+                const p2End = p1End + 0.22;          // fase 2: turun ambil dari sasis truk
+                const p3End = p2End + 0.22;          // fase 3: geser trolley ke Row slot target
+                const p4End = 0.93;                  // fase 4: turun tumpuk tepat ke Bay/Row/Tier
+
+                targetSvgX = tSlot.svgX;
+                gantryLerp = 0.14;
+                if (u < p1End) {
+                    targetTz = tSlot.truckLocalZ;
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `KE BAY 0${tSlot.colIdx + 1} (APRON)`;
+                } else if (u < p2End) {
+                    const k = (u - p1End) / (p2End - p1End);
+                    targetTz = tSlot.truckLocalZ;
+                    targetHy = k < 0.58 ? (-2.4 + (tSlot.truckHoistY + 2.4) * (k / 0.58)) : (tSlot.truckHoistY + (-2.4 - tSlot.truckHoistY) * ((k - 0.58) / 0.42));
+                    hasBox = k >= 0.58;
+                    if (hasBox && !job.pickDone) {
+                        job.pickDone = true;
+                        if (job.onPicked) job.onPicked(job);
+                    }
+                    statusTxt = `ANGKAT -> BAY 0${tSlot.colIdx + 1}`;
+                } else if (u < p3End) {
+                    const k = (u - p2End) / (p3End - p2End);
+                    targetTz = tSlot.truckLocalZ + (tSlot.stackLocalZ - tSlot.truckLocalZ) * k;
+                    targetHy = -2.4;
+                    hasBox = true;
+                    statusTxt = `TROLI -> ROW 0${tSlot.rowIdx + 1}`;
+                } else if (u < p4End) {
+                    const k = (u - p3End) / (p4End - p3End);
+                    targetTz = tSlot.stackLocalZ;
+                    targetHy = k < 0.60
+                        ? (-2.4 + (tSlot.stackHoistY + 2.4) * (k / 0.60))
+                        : (tSlot.stackHoistY + (-2.4 - tSlot.stackHoistY) * ((k - 0.60) / 0.40));
+                    hasBox = k < 0.60;
+                    statusTxt = `TUMPUK ${tSlot.code}`;
+                    if (k >= 0.60 && !job.pulseDone) {
+                        job.pulseDone = true;
+                        spawn3DPulseRing(tSlot.worldX, tSlot.worldZ, job.colorHex);
+                        if (job.onLanded) job.onLanded(job);
+                    }
+                } else {
+                    const k = (u - p4End) / (1.0 - p4End);
+                    targetTz = tSlot.stackLocalZ * (1.0 - 0.45 * k);
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `SLOT ${tSlot.code} ✓`;
+                }
+            } else if (job.mode === 'PICK_OUT') {
+                targetSvgX = tSlot.svgX;
+                gantryLerp = 0.14;
+                if (u < 0.22) {
+                    targetTz = tSlot.stackLocalZ;
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `KE ${tSlot.code}`;
+                } else if (u < 0.44) {
+                    const k = (u - 0.22) / 0.22;
+                    targetTz = tSlot.stackLocalZ;
+                    targetHy = k < 0.58
+                        ? (-2.4 + (tSlot.stackHoistY + 2.4) * (k / 0.58))
+                        : (tSlot.stackHoistY + (-2.4 - tSlot.stackHoistY) * ((k - 0.58) / 0.42));
+                    hasBox = k >= 0.58;
+                    statusTxt = `AMBIL ${tSlot.code}`;
+                } else if (u < 0.68) {
+                    const k = (u - 0.44) / 0.24;
+                    targetTz = tSlot.stackLocalZ + (tSlot.truckLocalZ - tSlot.stackLocalZ) * k;
+                    targetHy = -2.4;
+                    hasBox = true;
+                    statusTxt = `GESER -> APRON TRUK`;
+                } else if (u < 0.92) {
+                    const k = (u - 0.68) / 0.24;
+                    targetTz = tSlot.truckLocalZ;
+                    targetHy = k < 0.60
+                        ? (-2.4 + (tSlot.truckHoistY + 2.4) * (k / 0.60))
+                        : (tSlot.truckHoistY + (-2.4 - tSlot.truckHoistY) * ((k - 0.60) / 0.40));
+                    hasBox = k < 0.60;
+                    statusTxt = `LIFT-ON TRUK ✓`;
+                    if (k >= 0.60 && !job.pulseDone) {
+                        job.pulseDone = true;
+                        const apPos = svgTo3D(tSlot.svgX, meta.svgY + tSlot.truckLocalZ * (760 / 215));
+                        spawn3DPulseRing(apPos.x, apPos.z, 0x22c55e);
+                        if (job.onLanded) job.onLanded(job);
+                    }
+                } else {
+                    targetTz = tSlot.truckLocalZ * (1.0 - (u - 0.92) / 0.08 * 0.5);
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `LIFT-ON SELESAI ✓`;
+                }
+            } else if (job.mode === 'RELOCATE') {
+                gantryLerp = 0.14;
+                if (u < 0.18) {
+                    targetSvgX = fSlot.svgX;
+                    targetTz = fSlot.stackLocalZ;
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `KE ASAL ${fSlot.code}`;
+                } else if (u < 0.38) {
+                    const k = (u - 0.18) / 0.20;
+                    targetSvgX = fSlot.svgX;
+                    targetTz = fSlot.stackLocalZ;
+                    targetHy = k < 0.55
+                        ? (-2.4 + (fSlot.stackHoistY + 2.4) * (k / 0.55))
+                        : (fSlot.stackHoistY + (-2.4 - fSlot.stackHoistY) * ((k - 0.55) / 0.45));
+                    hasBox = k >= 0.55;
+                    statusTxt = `ANGKAT ${fSlot.code}`;
+                } else if (u < 0.64) {
+                    const k = (u - 0.38) / 0.26;
+                    targetSvgX = fSlot.svgX + (tSlot.svgX - fSlot.svgX) * k;
+                    targetTz = fSlot.stackLocalZ + (tSlot.stackLocalZ - fSlot.stackLocalZ) * k;
+                    targetHy = -2.4;
+                    hasBox = true;
+                    statusTxt = `GESER -> ${tSlot.code}`;
+                } else if (u < 0.92) {
+                    const k = (u - 0.64) / 0.28;
+                    targetSvgX = tSlot.svgX;
+                    targetTz = tSlot.stackLocalZ;
+                    targetHy = k < 0.60
+                        ? (-2.4 + (tSlot.stackHoistY + 2.4) * (k / 0.60))
+                        : (tSlot.stackHoistY + (-2.4 - tSlot.stackHoistY) * ((k - 0.60) / 0.40));
+                    hasBox = k < 0.60;
+                    statusTxt = `RELOC -> ${tSlot.code}`;
+                    if (k >= 0.60 && !job.pulseDone) {
+                        job.pulseDone = true;
+                        spawn3DPulseRing(tSlot.worldX, tSlot.worldZ, job.colorHex);
+                        if (job.onLanded) job.onLanded(job);
+                    }
+                } else {
+                    targetSvgX = tSlot.svgX;
+                    targetTz = tSlot.stackLocalZ * 0.6;
+                    targetHy = -2.4;
+                    hasBox = false;
+                    statusTxt = `RELOC ${tSlot.code} ✓`;
+                }
+            } else {
+                // MOVE_INSPECT
+                targetSvgX = job.targetSvgX;
+                targetTz = job.targetTrolleyZ;
+                if (u < 0.60) {
+                    targetHy = -2.4;
+                    statusTxt = `POSISI REL X:${Math.round(targetSvgX)}`;
+                } else {
+                    const k = (u - 0.60) / 0.40;
+                    targetHy = -2.4 - Math.sin(k * Math.PI) * 3.8;
+                    statusTxt = `SIAP OPERASI REL`;
+                }
+            }
+
+            if (u >= 1.0) {
+                st.lastDoneLabel = statusTxt;
+                st.active = null;
+            }
+        }
+
+        // Gantry hanya bergerak sepanjang sumbu rel X blok (svgY dikunci permanen agar roda tidak pernah keluar rel!)
+        sp.targetX = targetSvgX;
+        sp.targetY = meta.svgY;
+        const dx = targetSvgX - sp.currentX;
+        const dy = meta.svgY - sp.currentY;
+        if (Math.abs(dx) > 0.25) sp.currentX += dx * gantryLerp;
+        else sp.currentX = targetSvgX;
+        if (Math.abs(dy) > 0.25) sp.currentY += dy * 0.20;
+        else sp.currentY = meta.svgY;
+
+        sp.isMoving = activeMoving || Math.abs(dx) > 0.5;
+        const p3d = svgTo3D(sp.currentX, sp.currentY);
+        u3d.group.position.set(p3d.x, 0, p3d.z);
+
+        // Smooth trolley & hoist update + skala kabel Wire Rope
+        if (u3d.trolley) {
+            u3d.trolley.position.z += (targetTz - u3d.trolley.position.z) * 0.20;
+            st.trolleyZ = u3d.trolley.position.z;
+        }
+        if (u3d.spreaderRig) {
+            u3d.spreaderRig.position.y += (targetHy - u3d.spreaderRig.position.y) * 0.22;
+            st.hoistY = u3d.spreaderRig.position.y;
+            if (u3d.hoistCables) {
+                const cLen = Math.max(0.8, Math.abs(u3d.spreaderRig.position.y));
+                u3d.hoistCables.forEach(rope => {
+                    rope.scale.y = cLen;
+                    rope.position.y = -cLen * 0.5;
+                });
+            }
+        }
+        if (u3d.carriedBox) u3d.carriedBox.visible = hasBox;
+
+        updateLabelStatus(key, meta.eqId, statusTxt);
+        const domId = SPRITE_DOM_MAP[key];
+        if (domId) {
+            const svgEl = document.getElementById(domId);
+            if (svgEl) svgEl.setAttribute('transform', `translate(${sp.currentX.toFixed(1)}, ${sp.currentY.toFixed(1)})`);
+        }
+    }
+}
+
+function clearTwinRailYardDrops() {
+    if (!twinRailYardDropGroup) return;
+    while (twinRailYardDropGroup.children.length > 0) {
+        twinRailYardDropGroup.remove(twinRailYardDropGroup.children[0]);
+    }
+}
+
+function allocateTwinUnloadBlockDSlot(usedSet) {
+    const center3D = svgTo3D(490, 470); // Blok D (Buffer Siding KA)
+    for (let tier = 1; tier <= 3; tier++) {
+        for (let row = 4; row >= 1; row--) {
+            for (let bay = 1; bay <= 3; bay++) {
+                const key = `D_${bay}_${row}_${tier}`;
+                if (!usedSet.has(key)) {
+                    usedSet.add(key);
+                    const colIdx = (bay - 1) % 3;
+                    const rowIdx = (row - 1) % 4;
+                    return {
+                        block: 'D', bay, row, tier,
+                        worldX: center3D.x + (colIdx - 1) * 14.5,
+                        worldY: 1.48 + (tier - 1) * 2.68,
+                        worldZ: center3D.z + (rowIdx - 1.5) * 9.5,
+                        code: `D-B0${bay}-R0${row}-T0${tier}`
+                    };
+                }
+            }
+        }
+    }
+    return {
+        block: 'D', bay: 1, row: 4, tier: 1,
+        worldX: center3D.x - 14.5, worldY: 1.48, worldZ: center3D.z + 1.5 * 9.5,
+        code: 'D-B01-R04-T01'
+    };
+}
+
+function getTwinWagonSvgX(animSlot, wagonIdx) {
+    const baseX = (typeof window.twinRailOriginX === 'number') ? window.twinRailOriginX : 0;
+    const consistX = animSlot ? animSlot.targetX : -88;
+    const worldX = baseX + consistX + 15.5 + wagonIdx * 15.2;
+    return 600 + worldX * (1200 / 340);
+}
+
+function updateTwinRailBarUI(text, dotColor = 'amber') {
+    const el = document.getElementById('twinRailBatchStatus');
+    const dot = document.getElementById('twinRailStatusDot');
+    if (el) el.textContent = text;
+    if (dot) {
+        dot.className = dotColor === 'emerald'
+            ? 'w-2 h-2 rounded-full bg-emerald-500 shrink-0'
+            : (dotColor === 'slate' ? 'w-2 h-2 rounded-full bg-slate-400 shrink-0' : 'w-2 h-2 rounded-full bg-amber-500 animate-pulse shrink-0');
+    }
+}
+
+function rebuildTwinRailBatchQueue(forceReplay = false) {
+    const t1 = twinTrainAnimState.t1;
+    const t2 = twinTrainAnimState.t2;
+    const batchSig = `${t1 ? t1.lastSig : ''}|${t2 ? t2.lastSig : ''}`;
+    if (!forceReplay && twinRailBatch.sig === batchSig) return;
+
+    clearTwinRailYardDrops();
+    const activeSlots = (currentTwinState && currentTwinState.physical && Array.isArray(currentTwinState.physical.active_slots))
+        ? currentTwinState.physical.active_slots : [];
+    const usedDSlots = new Set();
+    activeSlots.forEach(s => {
+        if (String(s.block || '').toUpperCase() === 'D') {
+            const b = Math.max(1, parseInt(s.bay || '1', 10) || 1);
+            const r = Math.max(1, parseInt(s.row || '1', 10) || 1);
+            const t = Math.max(1, parseInt(s.tier || '1', 10) || 1);
+            usedDSlots.add(`D_${((b - 1) % 3) + 1}_${((r - 1) % 4) + 1}_${t}`);
+        }
+    });
+
+    const unloadJobs = [];
+    const loadJobs = [];
+    const t1Active = t1 && (t1.lastStatus === 'arrived' || t1.lastStatus === 'unloading');
+    const t2Active = t2 && (t2.lastStatus === 'loading');
+
+    if (t1Active && Array.isArray(t1.wagons)) {
+        t1.wagons.forEach(w => {
+            if (w.hasDbBox && unloadJobs.length < 3) {
+                const cNo = w.containerNumber || `IMP-GD0${w.idx + 1}`;
+                const dropSlot = allocateTwinUnloadBlockDSlot(usedDSlots);
+                let yardDropBox = null;
+                if (twinRailYardDropGroup && typeof createTwin3DContainerBox === 'function') {
+                    yardDropBox = createTwin3DContainerBox(12.2, 2.55, 2.5, getFlowColorHex('unload_in', 'dry', 'D'), false, false, false);
+                    yardDropBox.position.set(dropSlot.worldX, dropSlot.worldY, dropSlot.worldZ);
+                    yardDropBox.visible = false;
+                    yardDropBox.children.forEach(ch => {
+                        ch.userData = {
+                            slotData: { container_number: cNo, block: 'D', bay: dropSlot.bay, row: dropSlot.row, tier: dropSlot.tier, size_type: '40FT HIGH CUBE', owner: 'Hasil Bongkar KA 2518', customs: 'AWAITING_CLEARANCE', billing: 'PENDING', role_flow: 'unload_in' },
+                            zoneType: 'YARD_BLOCK',
+                            zoneId: 'D'
+                        };
+                        twinDynamicSlotMeshes.push(ch);
+                    });
+                    twinRailYardDropGroup.add(yardDropBox);
+                }
+                unloadJobs.push({
+                    mode: 'unload',
+                    trainSlot: 't1',
+                    trainCode: 'KA 2518',
+                    wagonIdx: w.idx,
+                    wagonNo: w.idx + 1,
+                    containerNo: cNo,
+                    targetSvgX: getTwinWagonSvgX(t1, w.idx),
+                    dropSlot,
+                    yardDropBox
+                });
+            }
+        });
+    }
+
+    if (t2Active && Array.isArray(t2.wagons)) {
+        const expPool = activeSlots.filter(s => String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL');
+        const emptyWagons = t2.wagons.filter(w => !w.hasDbBox);
+        const maxLoads = Math.min(emptyWagons.length, Math.max(expPool.length, 2), 3);
+        for (let i = 0; i < maxLoads; i++) {
+            const w = emptyWagons[i];
+            const cand = expPool[i] || null;
+            const cBlk = cand ? String(cand.block || '').toUpperCase() : 'A';
+            const sourceSlot = ['A', 'B', 'C', 'D'].includes(cBlk)
+                ? { block: cBlk, bay: parseInt(cand.bay || '1', 10) || 1, row: parseInt(cand.row || '1', 10) || 1, tier: parseInt(cand.tier || '1', 10) || 1 }
+                : { block: 'A', bay: (i % 3) + 1, row: (i % 4) + 1, tier: 1 };
+            loadJobs.push({
+                mode: 'load',
+                trainSlot: 't2',
+                trainCode: 'KA 2519',
+                wagonIdx: w.idx,
+                wagonNo: w.idx + 1,
+                containerNo: cand ? cand.container_number : `EXP-KA2519-0${w.idx + 1}`,
+                targetSvgX: getTwinWagonSvgX(t2, w.idx),
+                sourceSlot
+            });
+        }
+    }
+
+    const jobs = [];
+    const maxLen = Math.max(loadJobs.length, unloadJobs.length);
+    for (let i = 0; i < maxLen; i++) {
+        if (loadJobs[i]) jobs.push(loadJobs[i]);
+        if (unloadJobs[i]) jobs.push(unloadJobs[i]);
+    }
+
+    twinRailBatch = {
+        sig: batchSig,
+        jobs,
+        startMs: forceReplay ? performance.now() : null,
+        completed: (jobs.length === 0),
+        jobSec: 12.0
+    };
+    twinRailPulseMark = -1;
+    twinRailYardPulseMark = -1;
+    twinRailYardDispatchMark = -1;
+    twinRailLoadDispatchMark = -1;
+    twinRailDoneToastShown = false;
+}
+
+function replayTwinRailBatch() {
+    twinRailManualHoldUntil = 0;
+    rebuildTwinRailBatchQueue(true);
+    if (twinRailBatch.jobs.length === 0) {
+        spawnTwinFloatingToast('REL KA STANDBY', 'Tidak ada rangkaian aktif yang perlu bongkar/muat saat ini.', 'cyan');
+    } else {
+        spawnTwinFloatingToast('SIMULASI KA SIDING', `Memulai ulang siklus ${twinRailBatch.jobs.length} gerbong target dengan truk internal & RTG-01.`, 'cyan');
+    }
+}
+
+function executeTwinRealRailStep(btn) {
+    if (btn) btn.disabled = true;
+    fetch('api/dryport_action.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ action: 'execute_rail_step', direction: 'auto' })
+    })
+    .then(r => r.json())
+    .then(res => {
+        if (!res || !res.success) {
+            throw new Error((res && res.message) ? res.message : 'Gagal memproses transfer kereta.');
+        }
+        spawnTwinFloatingToast(
+            `${res.direction === 'load' ? 'MUAT KA' : 'BONGKAR KA'} + INVOICE TERBIT`,
+            `${res.container_number} • ${res.invoice_number} (+Rp ${Number(res.amount || 0).toLocaleString('id-ID')})`,
+            'amber'
+        );
+        return fetch('api/stream_twin.php?poll=1&force=1')
+            .then(r => r.json())
+            .then(st => applyTwinStateUpdate(st, false));
+    })
+    .catch(err => {
+        spawnTwinFloatingToast('GAGAL EKSEKUSI KA', err.message || 'Periksa status kontainer/izin role.', 'cyan');
+    })
+    .finally(() => {
+        if (btn) btn.disabled = false;
+    });
+}
+
+function isTwinRailChoreographyActive() {
+    if (Date.now() < twinRailManualHoldUntil) return false;
+    const t1Sliding = twinTrainAnimState.t1 && Math.abs(twinTrainAnimState.t1.targetX - twinTrainAnimState.t1.x) > 1.5;
+    const t2Sliding = twinTrainAnimState.t2 && Math.abs(twinTrainAnimState.t2.targetX - twinTrainAnimState.t2.x) > 1.5;
+    if (t1Sliding || t2Sliding) return false;
+    return true;
+}
+
+function syncTwinWagonVisuals(stepIdx, u, isCompleted) {
+    ['t1', 't2'].forEach(slotKey => {
+        const slot = twinTrainAnimState[slotKey];
+        if (!slot || !Array.isArray(slot.wagons)) return;
+        slot.wagons.forEach(w => {
+            if (w.box) w.box.visible = Boolean(w.hasDbBox);
+        });
+    });
+
+    const jobs = twinRailBatch.jobs || [];
+    for (let i = 0; i < jobs.length; i++) {
+        const j = jobs[i];
+        const slot = twinTrainAnimState[j.trainSlot];
+        const w = slot && slot.wagons ? slot.wagons[j.wagonIdx] : null;
+        const doneThis = isCompleted || i < stepIdx;
+        const isCurrent = !isCompleted && i === stepIdx;
+
+        if (w && w.box && (doneThis || isCurrent)) {
+            if (doneThis) {
+                w.box.visible = (j.mode === 'load');
+            } else {
+                w.box.visible = (j.mode === 'load') ? (u >= 0.78) : (u < 0.36);
+            }
+        }
+        // Kontainer hasil bongkar kereta tetap terpasang/bertumpuk fisik di Blok D Lapangan Yard setelah diturunkan RTG-05!
+        if (j.mode === 'unload' && j.yardDropBox) {
+            j.yardDropBox.visible = doneThis || Boolean(j._rtgLanded) || (isCurrent && u >= 0.99);
+        }
+    }
+}
+
+function positionTwinShuttleAt(key, svgX, svgY, heading, hasBox, moving) {
+    const u3d = twin3DUnits[key];
+    if (!u3d || !u3d.group) return;
+    u3d.group.visible = true;
+    const p3d = svgTo3D(svgX, svgY);
+    u3d.group.position.set(p3d.x, 0, p3d.z);
+    u3d.group.rotation.y = heading;
+    if (u3d.carriedBox) u3d.carriedBox.visible = Boolean(hasBox);
+    if (moving && u3d.wheels) u3d.wheels.forEach(w => { w.rotation.z -= 0.18; });
+    if (sprites[key]) {
+        sprites[key].currentX = svgX;
+        sprites[key].currentY = svgY;
+        sprites[key].targetX = svgX;
+        sprites[key].targetY = svgY;
+        sprites[key].heading = heading;
+        sprites[key].isMoving = moving;
+    }
+    const domId = SPRITE_DOM_MAP[key];
+    if (domId) {
+        const svgEl = document.getElementById(domId);
+        if (svgEl) svgEl.setAttribute('transform', `translate(${svgX.toFixed(1)}, ${svgY.toFixed(1)})`);
+    }
+}
+
+function updateTwinRailShuttleChoreography(tSec) {
+    if (!isTwinRailChoreographyActive()) {
+        if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
+        if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
+        updateTwinRailBarUI('Menunggu rangkaian kereta masuk ke Rel Siding...', 'amber');
+        return false;
+    }
+
+    if (twinRailBatch.jobs.length === 0 && !twinRailBatch.completed) {
+        rebuildTwinRailBatchQueue(false);
+    }
+
+    const jobs = twinRailBatch.jobs || [];
+    if (jobs.length === 0) {
+        syncTwinWagonVisuals(0, 0, true);
+        if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
+        if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
+        updateTwinRailBarUI('Rail Siding Standby (0 tugas bongkar/muat tertunda)', 'slate');
+        return false;
+    }
+
+    if (twinRailBatch.startMs === null) {
+        twinRailBatch.startMs = performance.now();
+    }
+
+    const elapsedSec = (performance.now() - twinRailBatch.startMs) / 1000.0;
+    const jobSec = twinRailBatch.jobSec || 12.0;
+    const stepIdx = Math.floor(elapsedSec / jobSec);
+
+    // Jika semua tugas bongkar/muat dalam batch selesai -> BERHENTI rapi di standby (tidak mutar terus-menerus!)
+    if (twinRailBatch.completed || stepIdx >= jobs.length) {
+        twinRailBatch.completed = true;
+        syncTwinWagonVisuals(jobs.length, 1.0, true);
+
+        const rtgUnit = twin3DUnits.rtg01;
+        if (rtgUnit) {
+            if (rtgUnit.trolley) rtgUnit.trolley.position.z += (0 - rtgUnit.trolley.position.z) * 0.15;
+            if (rtgUnit.spreaderRig) {
+                rtgUnit.spreaderRig.position.y += (-2.8 - rtgUnit.spreaderRig.position.y) * 0.15;
+                if (rtgUnit.hoistCables) {
+                    const cLen = Math.max(0.8, Math.abs(rtgUnit.spreaderRig.position.y));
+                    rtgUnit.hoistCables.forEach(rope => { rope.scale.y = cLen; rope.position.y = -cLen * 0.5; });
+                }
+            }
+            if (rtgUnit.carriedBox) rtgUnit.carriedBox.visible = false;
+        }
+        updateLabelStatus('rtg01', 'RTG-01', `SELESAI (${jobs.length}/${jobs.length} Gerbong)`);
+        positionTwinShuttleAt('tt01', 380, 505, -Math.PI / 2, false, false);
+        updateLabelStatus('tt01', 'CDP-TT-01', 'STANDBY (MUAT SELESAI)');
+        positionTwinShuttleAt('tt02', 630, 505, Math.PI / 2, false, false);
+        updateLabelStatus('tt02', 'CDP-TT-02', 'STANDBY (BONGKAR SELESAI)');
+        if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
+        if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
+
+        const droppedCodes = jobs.filter(j => j.mode === 'unload' && j.dropSlot).map(j => j.dropSlot.code);
+        const dropInfo = droppedCodes.length ? ` • Ditumpuk di Blok D (${droppedCodes.join(', ')})` : '';
+        updateTwinRailBarUI(`SELESAI (${jobs.length}/${jobs.length} Gerbong)${dropInfo} • Simpan Permanen + Tagih Invoice`, 'emerald');
+        if (!twinRailDoneToastShown) {
+            twinRailDoneToastShown = true;
+            spawnTwinFloatingToast('OPERASI KA SIDING SELESAI', `${jobs.length} gerbong selesai${dropInfo}. Klik Simpan Bongkar/Muat KA untuk commit DB.`, 'amber');
+        }
+        return true;
+    }
+
+    const job = jobs[stepIdx];
+    const nextJob = jobs[stepIdx + 1] || null;
+    const u = (elapsedSec % jobSec) / jobSec; // 0..1
+    const mode = job.mode;
+    const targetX = job.targetSvgX;
+    const apronY = 597.5;
+    const rtgCenterY = 619.0;
+
+    // Sinkronkan kontainer langsung di atas gerbong target & penumpukan Blok D!
+    syncTwinWagonVisuals(stepIdx, u, false);
+
+    updateTwinRailBarUI(
+        `Gerbong #${job.wagonNo} (${stepIdx + 1}/${jobs.length}) • ${job.trainCode} • ${mode === 'load' ? 'MUAT ' : 'BONGKAR -> ' + (job.dropSlot ? job.dropSlot.code : 'Blok D')}`,
+        'amber'
+    );
+
+    const approachPath = [
+        { x: 380, y: 465 },
+        { x: 380, y: apronY },
+        { x: targetX, y: apronY }
+    ];
+    const departPath = [
+        { x: targetX, y: apronY },
+        { x: 630, y: apronY },
+        { x: 630, y: 465 }
+    ];
+    const dropBaySvgX = (job.dropSlot)
+        ? (490 + (((Math.max(1, job.dropSlot.bay || 1) - 1) % 3) - 1) * 14.5 * (1200 / 340))
+        : 490;
+    const blockDApronY = 404.25;
+    const unloadDropPath = [
+        { x: targetX, y: apronY },
+        { x: 618, y: apronY },
+        { x: 618, y: blockDApronY },
+        { x: dropBaySvgX, y: blockDApronY }
+    ];
+    const queueParkX = Math.max(335, targetX - 54);
+    const queueApproachPath = [
+        { x: 325, y: 465 },
+        { x: 325, y: apronY },
+        { x: queueParkX, y: apronY }
+    ];
+
+    // 1. RTG-01 selalu bergerak tepat menuju gerbong target `targetX`
+    const rtgUnit = twin3DUnits.rtg01;
+    const rtgSprite = sprites.rtg01;
+    if (rtgUnit && rtgUnit.group && rtgSprite) {
+        rtgSprite.targetX = targetX;
+        rtgSprite.targetY = rtgCenterY;
+        rtgSprite.currentX += (targetX - rtgSprite.currentX) * 0.14;
+        rtgSprite.currentY += (rtgCenterY - rtgSprite.currentY) * 0.14;
+        const p3d = svgTo3D(rtgSprite.currentX, rtgSprite.currentY);
+        rtgUnit.group.position.set(p3d.x, 0, p3d.z);
+        const svgEl = document.getElementById(SPRITE_DOM_MAP.rtg01);
+        if (svgEl) svgEl.setAttribute('transform', `translate(${rtgSprite.currentX.toFixed(1)}, ${rtgSprite.currentY.toFixed(1)})`);
+
+        const trolleyTruckZ = -6.1;
+        const trolleyRailZ = (mode === 'load') ? 3.9 : -0.5;
+        let tz = trolleyTruckZ;
+        let hy = -2.6;
+        let rtgHasBox = false;
+        let rtgStatus = `GERBONG #${job.wagonNo} (${stepIdx + 1}/${jobs.length})`;
+
+        if (mode === 'load') {
+            if (u < 0.24) {
+                tz = trolleyTruckZ; hy = -2.6; rtgHasBox = false;
+                rtgStatus = `KE GERBONG #${job.wagonNo} • TUNGGU TRUK`;
+            } else if (u < 0.42) {
+                const k = (u - 0.24) / 0.18;
+                tz = trolleyTruckZ;
+                hy = k < 0.65 ? (-2.6 - 7.3 * (k / 0.65)) : (-9.9 + 7.3 * ((k - 0.65) / 0.35));
+                rtgHasBox = k >= 0.65;
+                rtgStatus = `ANGKAT DARI TRUK (#${job.wagonNo})`;
+            } else if (u < 0.64) {
+                const k = (u - 0.42) / 0.22;
+                tz = trolleyTruckZ + (trolleyRailZ - trolleyTruckZ) * k;
+                hy = -2.6; rtgHasBox = true;
+                rtgStatus = `GESER -> GERBONG #${job.wagonNo}`;
+            } else if (u < 0.82) {
+                const k = (u - 0.64) / 0.18;
+                tz = trolleyRailZ;
+                hy = k < 0.65 ? (-2.6 - 6.8 * (k / 0.65)) : (-9.4 + 6.8 * ((k - 0.65) / 0.35));
+                rtgHasBox = k < 0.65;
+                rtgStatus = `MUAT KE GERBONG #${job.wagonNo}`;
+                if (k >= 0.65 && twinRailPulseMark !== stepIdx) {
+                    twinRailPulseMark = stepIdx;
+                    const wp = svgTo3D(targetX, 632.8);
+                    spawn3DPulseRing(wp.x, wp.z, 0x10b981);
+                }
+            } else {
+                const k = (u - 0.82) / 0.18;
+                tz = trolleyRailZ + (trolleyTruckZ - trolleyRailZ) * k;
+                hy = -2.6; rtgHasBox = false;
+                rtgStatus = `GERBONG #${job.wagonNo} TERMUAT ✓`;
+            }
+        } else {
+            if (u < 0.22) {
+                tz = trolleyRailZ; hy = -2.6; rtgHasBox = false;
+                rtgStatus = `KE GERBONG #${job.wagonNo} (BONGKAR)`;
+            } else if (u < 0.42) {
+                const k = (u - 0.22) / 0.20;
+                tz = trolleyRailZ;
+                hy = k < 0.60 ? (-2.6 - 6.8 * (k / 0.60)) : (-9.4 + 6.8 * ((k - 0.60) / 0.40));
+                rtgHasBox = k >= 0.60;
+                rtgStatus = `ANGKAT DARI GERBONG #${job.wagonNo}`;
+            } else if (u < 0.64) {
+                const k = (u - 0.42) / 0.22;
+                tz = trolleyRailZ + (trolleyTruckZ - trolleyRailZ) * k;
+                hy = -2.6; rtgHasBox = true;
+                rtgStatus = `GESER -> TRUK (#${job.wagonNo})`;
+            } else if (u < 0.82) {
+                const k = (u - 0.64) / 0.18;
+                tz = trolleyTruckZ;
+                hy = k < 0.65 ? (-2.6 - 7.3 * (k / 0.65)) : (-9.9 + 7.3 * ((k - 0.65) / 0.35));
+                rtgHasBox = k < 0.65;
+                rtgStatus = `TARUH KE TRUK (#${job.wagonNo})`;
+                if (k >= 0.65 && twinRailPulseMark !== stepIdx) {
+                    twinRailPulseMark = stepIdx;
+                    const wp = svgTo3D(targetX, apronY);
+                    spawn3DPulseRing(wp.x, wp.z, 0xf97316);
+                }
+            } else {
+                const k = (u - 0.82) / 0.18;
+                tz = trolleyTruckZ + (trolleyRailZ - trolleyTruckZ) * k;
+                hy = -2.6; rtgHasBox = false;
+                rtgStatus = `TRUK BAWA KE BLOK D ✓`;
+            }
+        }
+
+        if (rtgUnit.trolley) rtgUnit.trolley.position.z += (tz - rtgUnit.trolley.position.z) * 0.22;
+        if (rtgUnit.spreaderRig) {
+            rtgUnit.spreaderRig.position.y += (hy - rtgUnit.spreaderRig.position.y) * 0.22;
+            if (rtgUnit.hoistCables) {
+                const cLen = Math.max(0.8, Math.abs(rtgUnit.spreaderRig.position.y));
+                rtgUnit.hoistCables.forEach(rope => { rope.scale.y = cLen; rope.position.y = -cLen * 0.5; });
+            }
+        }
+        if (rtgUnit.carriedBox) rtgUnit.carriedBox.visible = rtgHasBox;
+        updateLabelStatus('rtg01', 'RTG-01', rtgStatus);
+    }
+
+    // 2. Truk Internal Aktif & Truk Antrean Belakang sesuai Gerbong Tujuan
+    const truckPickedDone = (mode === 'load') ? (u >= 0.36) : (u >= 0.76);
+    const hasNextLoad = Boolean(nextJob && nextJob.mode === 'load');
+    const hasNextUnload = Boolean(nextJob && nextJob.mode === 'unload');
+
+    if (mode === 'load') {
+        if (job.sourceSlot && twinRailLoadDispatchMark !== stepIdx && u >= 0.02) {
+            twinRailLoadDispatchMark = stepIdx;
+            enqueueTwinYardRtgJob({
+                block: job.sourceSlot.block,
+                mode: 'PICK_OUT',
+                bay: job.sourceSlot.bay,
+                row: job.sourceSlot.row,
+                tier: job.sourceSlot.tier,
+                containerNo: job.containerNo,
+                durationSec: 5.2,
+                immediate: true
+            });
+        }
+        let pose1, moving1 = false, box1 = !truckPickedDone, lbl1 = `MUAT GERBONG #${job.wagonNo}`;
+        if (u < 0.24) {
+            pose1 = sampleTwinRoadPath(approachPath, u / 0.24);
+            moving1 = true;
+            lbl1 = `MENUJU GERBONG #${job.wagonNo}`;
+        } else if (u < 0.56) {
+            pose1 = { x: targetX, y: apronY, heading: 0 };
+            moving1 = false;
+            lbl1 = u < 0.36 ? `ANTRE BAWAH RTG (#${job.wagonNo})` : `RTG MUAT KE GERBONG #${job.wagonNo}`;
+        } else {
+            pose1 = sampleTwinRoadPath(departPath, (u - 0.56) / 0.44);
+            moving1 = true;
+            lbl1 = 'KOSONG -> KEMBALI KE YARD';
+        }
+        positionTwinShuttleAt('tt01', pose1.x, pose1.y, pose1.heading, box1, moving1);
+        updateLabelStatus('tt01', 'CDP-TT-01', lbl1);
+
+        if (hasNextLoad) {
+            const q2Pose = u < 0.30
+                ? sampleTwinRoadPath(queueApproachPath, 0.55 + (u / 0.30) * 0.45)
+                : { x: queueParkX, y: apronY, heading: 0 };
+            positionTwinShuttleAt('railQueueLoad', q2Pose.x, q2Pose.y, q2Pose.heading, true, u < 0.30);
+            updateLabelStatus('railQueueLoad', 'TT-03', `ANTRE MUAT #${nextJob.wagonNo}`);
+        } else if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) {
+            twin3DUnits.railQueueLoad.group.visible = false;
+        }
+
+        if (hasNextUnload) {
+            positionTwinShuttleAt('tt02', 325, 520, -Math.PI / 2, false, false);
+            updateLabelStatus('tt02', 'CDP-TT-02', `SIAGA BONGKAR #${nextJob.wagonNo}`);
+        } else {
+            positionTwinShuttleAt('tt02', 630, 505, Math.PI / 2, false, false);
+            updateLabelStatus('tt02', 'CDP-TT-02', 'SIAGA BONGKAR KA');
+        }
+        if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
+    } else {
+        if (job.dropSlot && twinRailYardDispatchMark !== stepIdx && u >= 0.72) {
+            twinRailYardDispatchMark = stepIdx;
+            enqueueTwinYardRtgJob({
+                block: 'D',
+                mode: 'DROP_STACK',
+                bay: job.dropSlot.bay,
+                row: job.dropSlot.row,
+                tier: job.dropSlot.tier,
+                containerNo: job.containerNo,
+                colorHex: 0xf97316,
+                durationSec: 5.0,
+                waitTruckRatio: 0.44,
+                onPicked: () => { job._rtgPickedFromTruck = true; },
+                onLanded: () => { job._rtgLanded = true; },
+                immediate: true
+            });
+        }
+        let pose2, moving2 = false, box2 = (u >= 0.76 && !job._rtgPickedFromTruck && u < 0.96), lbl2 = `BONGKAR GERBONG #${job.wagonNo}`;
+        if (u < 0.24) {
+            pose2 = sampleTwinRoadPath(approachPath, u / 0.24);
+            moving2 = true;
+            lbl2 = `KOSONG -> GERBONG #${job.wagonNo}`;
+        } else if (u < 0.78) {
+            pose2 = { x: targetX, y: apronY, heading: 0 };
+            moving2 = false;
+            lbl2 = u < 0.76 ? `TERIMA BOX DARI #${job.wagonNo}` : 'BOX DI ATAS CHASSIS';
+        } else {
+            pose2 = sampleTwinRoadPath(unloadDropPath, Math.min(1, (u - 0.78) / 0.14));
+            moving2 = u < 0.92;
+            lbl2 = u < 0.92
+                ? `ANTAR -> BAY 0${((job.dropSlot ? job.dropSlot.bay : 1) - 1) % 3 + 1}`
+                : (job._rtgLanded ? `TERTUMPUK DI ${job.dropSlot ? job.dropSlot.code : 'BLOK D'} ✓` : 'RTG-05 ANGKAT -> BLOK D');
+            if ((u >= 0.99 || job._rtgLanded) && job.dropSlot && twinRailYardPulseMark !== stepIdx) {
+                twinRailYardPulseMark = stepIdx;
+            }
+        }
+        positionTwinShuttleAt('tt02', pose2.x, pose2.y, pose2.heading, box2, moving2);
+        updateLabelStatus('tt02', 'CDP-TT-02', lbl2);
+
+        if (hasNextUnload) {
+            const q4Pose = u < 0.28
+                ? sampleTwinRoadPath(queueApproachPath, 0.50 + (u / 0.28) * 0.50)
+                : { x: queueParkX, y: apronY, heading: 0 };
+            positionTwinShuttleAt('railQueueUnload', q4Pose.x, q4Pose.y, q4Pose.heading, false, u < 0.28);
+            updateLabelStatus('railQueueUnload', 'TT-04', `ANTRE BONGKAR #${nextJob.wagonNo}`);
+        } else if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) {
+            twin3DUnits.railQueueUnload.group.visible = false;
+        }
+
+        if (hasNextLoad) {
+            positionTwinShuttleAt('tt01', 325, 505, -Math.PI / 2, true, false);
+            updateLabelStatus('tt01', 'CDP-TT-01', `SIAGA MUAT #${nextJob.wagonNo}`);
+        } else {
+            positionTwinShuttleAt('tt01', 380, 505, -Math.PI / 2, false, false);
+            updateLabelStatus('tt01', 'CDP-TT-01', 'SIAGA MUAT KA');
+        }
+        if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
+    }
+    return true;
+}
+
 function runTwinMasterRenderLoop(timeMs = 0) {
     requestAnimationFrame(runTwinMasterRenderLoop);
 
     if (typeof TWEEN !== 'undefined') TWEEN.update();
 
     const tSec = (timeMs || performance.now()) * 0.0016;
+    const railChoreoActive = updateTwinRailShuttleChoreography(tSec);
+    updateTwinYardRtgChoreography();
 
     Object.keys(sprites).forEach((key, idx) => {
+        if (railChoreoActive && (key === 'rtg01' || key === 'tt01' || key === 'tt02')) return;
+        if (TWIN_YARD_RTG_META[key]) return;
         const sp = sprites[key];
         const dx = sp.targetX - sp.currentX;
         const dy = sp.targetY - sp.currentY;
@@ -3386,6 +4615,30 @@ function runTwinMasterRenderLoop(timeMs = 0) {
         }
     });
 
+    // Animasi halus kedatangan & keberangkatan kereta api di atas rel Track 1 & Track 2 (kecepatan konstan + putar roda)
+    const railBaseX = (typeof window.twinRailOriginX === 'number') ? window.twinRailOriginX : 0;
+    [
+        { grp: twinTrain1Group, st: twinTrainAnimState.t1 },
+        { grp: twinTrain2Group, st: twinTrainAnimState.t2 }
+    ].forEach(pair => {
+        if (!pair.grp || !pair.st) return;
+        const diff = pair.st.targetX - pair.st.x;
+        if (Math.abs(diff) > 0.25) {
+            const dir = diff > 0 ? 1 : -1;
+            const step = Math.min(Math.abs(diff), Math.max(0.14, Math.min(0.32, Math.abs(diff) * 0.03)));
+            pair.st.x += dir * step;
+            if (pair.st.wheels && pair.st.wheels.length) {
+                pair.st.wheels.forEach(w => { w.rotation.z -= dir * step * 1.4; });
+            }
+        } else {
+            pair.st.x = pair.st.targetX;
+            if (pair.st.lastStatus === 'departed') {
+                pair.grp.visible = false;
+            }
+        }
+        pair.grp.position.x = railBaseX + pair.st.x;
+    });
+
     if (activeRenderMode === '3d' && twinRenderer && twinScene && twinCamera) {
         if (twinControls) twinControls.update();
         twinRenderer.render(twinScene, twinCamera);
@@ -3442,6 +4695,11 @@ function setTwin3DCamera(preset) {
     };
     const p = presets[preset] || presets.overview;
     moveTwin3DCamera(p.pos, p.tar, preset, 950);
+    if (preset === 'rail' && twinTrainAnimState && twinTrainAnimState.t1 && twinTrainAnimState.t1.lastStatus !== 'departed') {
+        // Putar ulang kedatangan KA 2518 dari gerbang rel barat saat pengguna menyorot kamera Rel KA
+        twinTrainAnimState.t1.x = -158;
+        twinTrainAnimState.t1.targetX = -88;
+    }
 }
 
 function renderTwinGateLanePills(lanesMap) {
@@ -3748,6 +5006,9 @@ function onTwinCanvasHover(e) {
 function dispatchEquipmentMoveZone(zoneName, targetX, targetY) {
     const select = document.getElementById('dispatchEquipSelect');
     const eqId = select ? select.value : 'RS-02';
+    if (eqId === 'RTG-01' || eqId === 'CDP-TT-01' || eqId === 'CDP-TT-02') {
+        twinRailManualHoldUntil = Date.now() + 10000;
+    }
     lastActiveEquipId = eqId;
 
     const formData = new URLSearchParams();
@@ -4007,10 +5268,13 @@ function renderTosEquipmentQueues(queues) {
     let grandMoves = 0;
     const badgePalette = {
         sky:     'text-sky-700 bg-sky-50 border-sky-200',
+        indigo:  'text-indigo-700 bg-indigo-50 border-indigo-200',
+        purple:  'text-purple-700 bg-purple-50 border-purple-200',
         orange:  'text-orange-700 bg-orange-50 border-orange-200',
         cyan:    'text-cyan-700 bg-cyan-50 border-cyan-200',
         emerald: 'text-emerald-700 bg-emerald-50 border-emerald-200',
-        teal:    'text-teal-700 bg-teal-50 border-teal-200'
+        teal:    'text-teal-700 bg-teal-50 border-teal-200',
+        slate:   'text-slate-700 bg-slate-100 border-slate-300'
     };
 
     listEl.innerHTML = entries.map(([qKey, q]) => {
@@ -4413,39 +5677,74 @@ function openTwinZoneBlueprint(zoneType, zoneId, opts = {}) {
     renderActiveZoneBlueprint(false);
 }
 
+let isTwin3DExpanded = false;
+function applyTwinSplitLayout(mode) {
+    const leftCol = document.getElementById('twinLeft3DCol');
+    const rightCol = document.getElementById('twinRightPlanCol');
+    const viewport = document.getElementById('webglTwinContainer');
+    const btn = document.getElementById('btnTwinExpand3D');
+    const icon = document.getElementById('iconTwinExpand3D');
+
+    const baseLeft = 'bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between transition-all duration-200';
+    isTwin3DExpanded = (mode === 'expanded3d');
+
+    if (mode === 'expanded3d') {
+        if (leftCol) leftCol.className = `xl:col-span-12 ${baseLeft} min-h-[600px] xl:min-h-[calc(100dvh-115px)]`;
+        if (rightCol) rightCol.className = 'xl:col-span-12 grid grid-cols-1 xl:grid-cols-2 gap-4 items-start';
+    } else if (mode === 'wideBlueprint') {
+        if (leftCol) leftCol.className = `xl:col-span-5 ${baseLeft} min-h-[540px]`;
+        if (rightCol) rightCol.className = 'xl:col-span-7 flex flex-col gap-4';
+    } else {
+        if (leftCol) leftCol.className = `xl:col-span-7 ${baseLeft} min-h-[560px] xl:min-h-[calc(100dvh-145px)]`;
+        if (rightCol) rightCol.className = 'xl:col-span-5 flex flex-col gap-4';
+    }
+
+    if (viewport) {
+        viewport.classList.toggle('xl:h-[calc(100dvh-250px)]', !isTwin3DExpanded);
+        viewport.classList.toggle('xl:h-[calc(100dvh-190px)]', isTwin3DExpanded);
+    }
+    if (btn) btn.title = isTwin3DExpanded ? 'Kembalikan Ukuran Split Panel 3D' : 'Lebarkan Panel 3D Selayar Penuh';
+    if (icon) {
+        icon.className = isTwin3DExpanded
+            ? 'fa-solid fa-down-left-and-up-right-to-center'
+            : 'fa-solid fa-up-right-and-down-left-from-center';
+    }
+    setTimeout(onTwinWindowResize, 60);
+}
+
+function toggleTwin3DExpand() {
+    if (!isTwin3DExpanded) {
+        activeZoneBlueprintState.isWide = false;
+        applyTwinSplitLayout('expanded3d');
+    } else {
+        applyTwinSplitLayout('normal');
+    }
+}
+
 function closeTwinZoneBlueprint() {
     activeZoneBlueprintState.isOpen = false;
     activeZoneBlueprintState.isWide = false;
     const bpCard = document.getElementById('twinZoneBlueprintCard');
     const defStack = document.getElementById('tosDefaultRightStack');
-    const leftCol = document.getElementById('twinLeft3DCol');
-    const rightCol = document.getElementById('twinRightPlanCol');
     if (bpCard) bpCard.classList.add('hidden');
     if (defStack) defStack.classList.remove('hidden');
-    if (leftCol) leftCol.className = 'xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]';
-    if (rightCol) rightCol.className = 'xl:col-span-5 flex flex-col gap-4';
-    setTimeout(onTwinWindowResize, 60);
+    applyTwinSplitLayout('normal');
 }
 
 function toggleZoneBlueprintWide() {
     activeZoneBlueprintState.isWide = !activeZoneBlueprintState.isWide;
-    const leftCol = document.getElementById('twinLeft3DCol');
-    const rightCol = document.getElementById('twinRightPlanCol');
     const btn = document.getElementById('btnZbWide');
     const viewport = document.getElementById('zbBlueprintViewport');
 
     if (activeZoneBlueprintState.isWide) {
-        if (leftCol) leftCol.className = 'xl:col-span-5 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[540px]';
-        if (rightCol) rightCol.className = 'xl:col-span-7 flex flex-col gap-4';
+        applyTwinSplitLayout('wideBlueprint');
         if (viewport) viewport.style.maxHeight = '560px';
         if (btn) btn.innerHTML = '<i class="fa-solid fa-compress text-[10px]"></i><span class="hidden sm:inline">Normal</span>';
     } else {
-        if (leftCol) leftCol.className = 'xl:col-span-7 bg-white rounded-2xl p-3 sm:p-4 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col justify-between min-h-[600px] xl:min-h-[730px]';
-        if (rightCol) rightCol.className = 'xl:col-span-5 flex flex-col gap-4';
+        applyTwinSplitLayout('normal');
         if (viewport) viewport.style.maxHeight = '455px';
         if (btn) btn.innerHTML = '<i class="fa-solid fa-expand text-[10px]"></i><span class="hidden sm:inline">Perlebar</span>';
     }
-    setTimeout(onTwinWindowResize, 60);
 }
 
 function selectBlueprintBay(bayStr) {

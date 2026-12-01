@@ -17,6 +17,7 @@ $customs_info = [
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
 
@@ -31,37 +32,39 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['customs_ac
     if (!empty($ctr_num) && isset($pdo)) {
         try {
             if ($c_action === 'release_sppb') {
-                $sppb_code = 'SPPB-' . rand(100000, 999999) . '/KPU.01/' . date('Y');
-                $stmtUp = $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED' WHERE container_number = ?");
-                $stmtUp->execute([$ctr_num]);
-                $pdo->prepare("UPDATE cfs_jobs SET customs_status = 'SPPB_CLEARED' WHERE container_number = ?")->execute([$ctr_num]);
-                $pdo->prepare("UPDATE cfs_pallets SET customs_status = 'CLEARED' WHERE container_origin = ?")->execute([$ctr_num]);
-
-                $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, operator_name, notes, created_at) VALUES ('CUSTOMS_SPPB_RELEASE', ?, ?, ?, NOW())");
-                $stmtEv->execute([$ctr_num, $officer, "Penerbitan $sppb_code CEISA 4.0 Jalur Hijau. Kargo dinyatakan cleared dan siap untuk pengeluaran di Gate Out."]);
-
+                $dec = cidp_apply_ceisa_risk_decision($pdo, $ctr_num, [
+                    'issue_green_clearance' => true,
+                    'officer' => $officer
+                ]);
                 get_live_twin_state($pdo, true);
-
-                $customs_alert = [
-                    'type' => 'success',
-                    'title' => 'Tahap 4 Selesai: SPPB Berhasil Diterbitkan (Jalur Hijau CEISA 4.0)',
-                    'msg' => "Peti kemas <strong>$ctr_num</strong> telah memperoleh status <strong>SPPB_CLEARED</strong> ($sppb_code). Syarat pabean terpenuhi!<br><a href='dashboard.php?page=billing&search=" . urlencode($ctr_num) . "' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 5: Cek &amp; Lunasi Tagihan Terminal ({$ctr_num}) &rarr;</a>"
-                ];
+                if (($dec['lane'] ?? 'GREEN') === 'RED') {
+                    $woTxt = $dec['wo_number'] ?? '-';
+                    $customs_alert = [
+                        'type' => 'warning',
+                        'title' => 'SPJM Terbit Otomatis: Kontainer Masuk Jalur Merah (Skor ' . ($dec['score'] ?? 75) . '/100)',
+                        'msg' => "Mesin Risiko CEISA 4.0 menetapkan <strong>$ctr_num</strong> ke <strong>Jalur Merah</strong> ({$dec['summary']}). Work Order Relokasi Blok E: <strong>{$woTxt}</strong>."
+                    ];
+                } else {
+                    $sppb_code = $dec['clearance_no'] ?? '-';
+                    $customs_alert = [
+                        'type' => 'success',
+                        'title' => 'Tahap 4 Selesai: SPPB Berhasil Diterbitkan (Jalur Hijau CEISA 4.0)',
+                        'msg' => "Peti kemas <strong>$ctr_num</strong> lolos evaluasi risiko CEISA 4.0 (Skor {$dec['score']}/100) dengan nomor <strong>$sppb_code</strong>.<br><a href='dashboard.php?page=billing&search=" . urlencode($ctr_num) . "' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 5: Cek &amp; Lunasi Tagihan Terminal ({$ctr_num}) &rarr;</a>"
+                    ];
+                }
             } elseif ($c_action === 'hold_red_lane') {
-                $pdo->prepare("UPDATE containers SET customs_status = 'RED_LANE_CHECK', block = 'E' WHERE container_number = ?")->execute([$ctr_num]);
-                $pdo->prepare("UPDATE cfs_jobs SET customs_status = 'HOLD' WHERE container_number = ?")->execute([$ctr_num]);
-                $pdo->prepare("UPDATE cfs_pallets SET customs_status = 'HOLD' WHERE container_origin = ?")->execute([$ctr_num]);
-                accrue_billing($pdo, $ctr_num, 'Behandle / Physical Inspection Blok E', 'lolo_amount', 350000);
-
-                $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, billable_amount, notes, created_at) VALUES ('CUSTOMS_RED_LANE_HOLD', ?, 'E', ?, 350000, ?, NOW())");
-                $stmtEv->execute([$ctr_num, $officer, "Penetapan Jalur Merah & Instruksi Pemeriksaan Fisik Terminal Behandle Blok E / X-Ray 6 MeV. Catatan: $notes"]);
-
+                $nhiNote = $notes !== '' ? $notes : 'Nota Hasil Intelijen (NHI) P2 DJBC';
+                $dec = cidp_apply_ceisa_risk_decision($pdo, $ctr_num, [
+                    'nhi_reason' => $nhiNote,
+                    'officer'    => $officer
+                ]);
                 get_live_twin_state($pdo, true);
-
+                $woNo = $dec['wo_number'] ?? '-';
+                $invBeh = $dec['invoice_no'] ?? '-';
                 $customs_alert = [
                     'type' => 'warning',
-                    'title' => 'Kontainer Ditetapkan Jalur Merah (Pemeriksaan Fisik Behandle)',
-                    'msg' => "Peti kemas <strong>$ctr_num</strong> dialokasikan ke <strong>Blok E (Terminal Behandle & Pemindai X-Ray)</strong>. Palang gerbang Gate Out otomatis terkunci hingga pemeriksaan selesai."
+                    'title' => 'Penahanan NHI P2 Diterbitkan (Jalur Merah & Work Order Behandle)',
+                    'msg' => "Peti kemas <strong>$ctr_num</strong> ditetapkan <strong>Jalur Merah</strong> berdasarkan NHI P2 ({$nhiNote}). Work Order Blok E: <strong>{$woNo}</strong> &bull; Faktur Behandle: <strong>{$invBeh}</strong>.<br><a href='dashboard.php?page=alat#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-rose-700 hover:bg-rose-800 text-white font-extrabold text-xs shadow-2xs'>Eksekusi Work Order {$woNo} di Alat Berat &rarr;</a>"
                 ];
             }
         } catch (Exception $e) {
@@ -482,35 +485,58 @@ $customs_docs = [
     ]
 ];
 
-// Sinkronisasi Status Dokumen Pabean dengan Basis Data Nyata (containers — SSoT Zero Re-entry)
+// Sinkronisasi Status Dokumen Pabean dengan Basis Data Nyata (containers + customs_docs + CEISA Risk Engine)
+$red_behandle_rows = [];
 if (isset($pdo)) {
     try {
-        $stmtSync = $pdo->query("SELECT * FROM containers WHERE status IN ('in_yard','in_transit','on_rail','gate_out') ORDER BY id DESC");
+        $cdMap = [];
+        $stCd = $pdo->query("SELECT * FROM customs_docs ORDER BY id DESC");
+        while ($cdr = $stCd->fetch(PDO::FETCH_ASSOC)) {
+            if (!isset($cdMap[$cdr['container_number']])) {
+                $cdMap[$cdr['container_number']] = $cdr;
+            }
+        }
+        $woMap = [];
+        $stWo = $pdo->query("SELECT container_number, wo_number FROM work_orders WHERE wo_type = 'MOVE_TO_INSPECTION' AND status IN ('QUEUED','IN_PROGRESS') ORDER BY id DESC");
+        while ($wor = $stWo->fetch(PDO::FETCH_ASSOC)) {
+            $woMap[$wor['container_number']] = $wor['wo_number'];
+        }
+
+        $stmtSync = $pdo->query("SELECT * FROM containers WHERE load_status = 'FULL' AND status IN ('in_yard','in_transit','on_rail','gate_out') ORDER BY id DESC");
         $customs_docs = [];
         $idxDoc = 1;
         while ($r = $stmtSync->fetch(PDO::FETCH_ASSOC)) {
-            $cStat = $r['customs_status'] ?? 'BC23_TRANSIT';
+            $cnKey     = $r['container_number'];
+            $cdRow     = $cdMap[$cnKey] ?? null;
+            $pendWo    = $woMap[$cnKey] ?? '';
+            $cStat     = $r['customs_status'] ?? 'PENDING';
             $isCleared = ($cStat === 'SPPB_CLEARED');
-            $isHold    = ($cStat === 'RED_LANE_CHECK' || $cStat === 'DOC_HOLD' || $cStat === 'RED_LANE');
+            $isHold    = ($cStat === 'RED_LANE_CHECK' || $cStat === 'DOC_HOLD' || ($r['customs_lane'] ?? '') === 'RED') && !$isCleared;
+            $riskEval  = function_exists('cidp_evaluate_ceisa_risk')
+                ? cidp_evaluate_ceisa_risk($pdo, $cnKey, ['disable_random' => $isCleared])
+                : ['score' => ($isHold ? 78 : 12), 'profile_tier' => 'AEO / MITA Pabean', 'summary_reason' => 'Validasi Manifest CEISA 4.0'];
+            $riskScore = $isHold ? max(55, (int)$riskEval['score']) : (int)$riskEval['score'];
+            $alasanTxt = (!empty($cdRow['inspection_notes'])) ? $cdRow['inspection_notes'] : $riskEval['summary_reason'];
+
             $cifUsd    = 45000 + (($r['id'] % 7) * 12500);
             $cifIdr    = $cifUsd * 15800;
             $bm        = round($cifIdr * 0.05);
             $ppn       = round(($cifIdr + $bm) * 0.11);
             $pph       = round(($cifIdr + $bm) * 0.025);
-            $customs_docs[] = [
+            $docItem = [
                 'id'             => $idxDoc,
                 'no_aju'         => '000020-001234-' . date('Ymd') . '-' . str_pad($idxDoc, 6, '0', STR_PAD_LEFT),
-                'no_daftar'      => str_pad(42800 + (int)$r['id'], 6, '0', STR_PAD_LEFT) . '/KPU.01/2026',
+                'no_daftar'      => $cdRow['doc_number'] ?? (str_pad(42800 + (int)$r['id'], 6, '0', STR_PAD_LEFT) . '/KPU.01/2026'),
                 'tgl_daftar'     => $r['gate_in_time'] ?? date('Y-m-d H:i'),
-                'jenis_dok'      => $cStat === 'BC23_TRANSIT' ? 'BC 2.3 (PLP/TPB)' : 'PIB (BC 2.0)',
-                'importir'       => $r['owner_company'] ?? 'Importir Terdaftar CIDP',
+                'jenis_dok'      => ($r['flow_direction'] ?? '') === 'EXPORT_FULL' ? 'PEB (BC 3.0)' : ($cStat === 'BC23_TRANSIT' ? 'BC 2.3 (PLP/TPB)' : 'PIB (BC 2.0)'),
+                'importir'       => $r['consignee_shipper'] ?: ($r['owner_company'] ?? 'Importir Terdaftar CIDP'),
                 'npwp'           => '01.000.' . str_pad((int)$r['id'], 3, '0', STR_PAD_LEFT) . '.8-054.000',
-                'kategori_mitra' => $isHold ? 'Importir Umum (Pemeriksaan Fisik)' : 'AEO / MITA Pabean',
-                'no_kontainer'   => $r['container_number'],
+                'kategori_mitra' => $riskEval['profile_tier'] ?? ($isHold ? 'Importir Umum (Pemeriksaan Fisik)' : 'AEO / MITA Pabean'),
+                'no_kontainer'   => $cnKey,
                 'ukuran'         => strpos($r['size_type'] ?? '', '20') !== false ? "20' GP" : "40' HC",
-                'tipe_box'       => strtoupper($r['cargo_type'] ?? 'DRY') === 'REEFER' ? 'Reefer High Cube' : 'Dry High Cube',
-                'hs_code'        => '8708.99.80',
-                'uraian_barang'  => 'Kargo Kontainer ' . ($r['size_type'] ?? '40FT') . ' — ' . ($r['owner_company'] ?? 'CIDP'),
+                'tipe_box'       => strtoupper($r['cargo_type'] ?? 'DRY') === 'REEFER' ? 'Reefer High Cube' : (strtoupper($r['cargo_type'] ?? '') === 'DG' ? 'Hazmat DG Box' : 'Dry High Cube'),
+                'hs_code'        => strtoupper($r['cargo_type'] ?? '') === 'DG' ? '2905.11.00' : '8708.99.80',
+                'uraian_barang'  => 'Kargo Kontainer ' . ($r['size_type'] ?? '40FT') . ' — ' . ($r['consignee_shipper'] ?: ($r['owner_company'] ?? 'CIDP')),
                 'negara_asal'    => 'Singapura / Jepang (Transit Priok)',
                 'cif_usd'        => $cifUsd,
                 'cif_idr'        => $cifIdr,
@@ -518,19 +544,25 @@ if (isset($pdo)) {
                 'ppn'            => $ppn,
                 'pph'            => $pph,
                 'total_pungutan' => $bm + $ppn + $pph,
-                'ntpn'           => $isCleared ? strtoupper(substr(md5($r['container_number']), 0, 16)) : '-',
-                'jalur'          => $isHold ? 'MERAH' : 'HIJAU',
-                'status'         => $isCleared ? 'SPPB_TERBIT' : ($cStat === 'RED_LANE_CHECK' || $cStat === 'RED_LANE' ? 'DALAM_BEHANDLE' : ($cStat === 'DOC_HOLD' ? 'SPJM_TERBIT' : 'PROSES_VERIFIKASI')),
-                'alasan_jalur'   => $isHold ? 'Anomali Pemindaian Gantry X-Ray 6 MeV / Pemeriksaan Fisik' : 'Validasi Dokumen & Manifest CEISA 4.0 Sesuai',
-                'no_sppb'        => $isCleared ? ('SPPB-' . str_pad(42800 + (int)$r['id'], 6, '0', STR_PAD_LEFT) . '/KPU.01/2026') : '-',
+                'ntpn'           => $isCleared ? strtoupper(substr(md5($cnKey), 0, 16)) : '-',
+                'jalur'          => ($isHold || ($r['customs_lane'] ?? '') === 'RED') ? 'MERAH' : 'HIJAU',
+                'risk_score'     => $riskScore,
+                'pending_wo'     => $pendWo,
+                'status'         => $isCleared ? 'SPPB_TERBIT' : ($isHold ? 'DALAM_BEHANDLE' : 'PROSES_VERIFIKASI'),
+                'alasan_jalur'   => $alasanTxt,
+                'no_sppb'        => $isCleared ? ($r['sppb_npe_no'] ?: ($cdRow['clearance_number'] ?? ('SPPB-' . str_pad(42800 + (int)$r['id'], 6, '0', STR_PAD_LEFT) . '/KPU.01/2026'))) : '-',
                 'tgl_sppb'       => $isCleared ? (date('Y-m-d H:i') . ' WIB') : '-',
-                'petugas_pfpb'   => $isHold ? 'Pemeriksa Bea Cukai Blok E' : 'Sistem Otomatis CEISA 4.0',
+                'petugas_pfpb'   => $isHold ? 'PFPB Bea Cukai Blok E' : 'Mesin Risiko Otomatis CEISA 4.0',
                 'e_seal_id'      => 'JT701-ID-' . str_pad((int)$r['id'], 4, '0', STR_PAD_LEFT),
                 'e_seal_status'  => $isCleared ? 'UNLOCKED' : 'LOCKED',
                 'lokasi_yard'    => 'Blok ' . ($r['block'] ?? 'A') . '-0' . ($r['bay'] ?? 1) . '-0' . ($r['row'] ?? 1) . '-' . ($r['tier'] ?? 1),
-                'scan_xray'      => $isHold ? 'ANOMALI_TERDETEKSI' : 'SESUAI_MANIFEST',
-                'behandle_bay'   => $isHold ? 'Bay 01 (Blok E Behandle)' : null
+                'scan_xray'      => $isHold ? 'WAJIB_BEHANDLE' : 'SESUAI_MANIFEST',
+                'behandle_bay'   => (strtoupper((string)($r['block'] ?? '')) === 'E') ? ('Bay 0' . (($r['bay'] ?? 1))) : 'Menunggu Relokasi ke Blok E'
             ];
+            $customs_docs[] = $docItem;
+            if ($isHold) {
+                $red_behandle_rows[] = $docItem;
+            }
             $idxDoc++;
         }
     } catch (Exception $e) {}
@@ -681,13 +713,19 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
             <div>
                 <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-file-shield text-[#0170b9]"></i>
-                    <span>Meja Kendali PIB/SPPB (Impor), PEB/NPE (Ekspor) &amp; Rilis Delivery Order (D/O)</span>
+                    <span>Meja Kendali Mesin Risiko Otomatis CEISA 4.0 (PIB/SPPB, PEB/NPE &amp; e-D/O)</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Kontainer Impor wajib <strong>SPPB + D/O Released</strong> agar bebas status <code>HOLD</code>; Kontainer Ekspor wajib <strong>PEB &rarr; NPE</strong> sebelum dimuat ke Kereta/Truk.</p>
+                <p class="text-[11px] text-slate-500">Penetapan <strong>Jalur Hijau vs Merah (SPJM)</strong> ditentukan otomatis oleh <strong>Risk Engine CEISA 4.0</strong> (Profil AEO/MITA, Kargo DG/Lartas, Deviasi VGM 80T, X-Ray 6 MeV, &amp; Random Sampling). Kontainer Jalur Merah wajib melalui <strong>Relokasi Blok E &rarr; LHP PFPB</strong> sebelum SPPB terbit.</p>
             </div>
-            <a href="dashboard.php?page=billing" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0">
-                Lanjut ke Billing &amp; Tarif &rarr;
-            </a>
+            <div class="flex flex-wrap items-center gap-2 shrink-0">
+                <button type="button" onclick="runBatchCeisaRisk(this)" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5 shadow-2xs">
+                    <i class="fa-solid fa-wand-magic-sparkles text-amber-300"></i>
+                    <span>Seleksi Risiko Otomatis CEISA (Semua)</span>
+                </button>
+                <a href="dashboard.php?page=billing" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0">
+                    Lanjut ke Billing &rarr;
+                </a>
+            </div>
         </div>
 
         <div class="overflow-x-auto">
@@ -696,25 +734,38 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                     <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
                         <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Alur</th>
                         <th class="py-2 px-2.5 font-extrabold">Dokumen Pabean (PIB / PEB)</th>
-                        <th class="py-2 px-2.5 font-extrabold">Jalur &amp; SPPB / NPE</th>
+                        <th class="py-2 px-2.5 font-extrabold">Skor Risiko &amp; Penetapan Jalur</th>
                         <th class="py-2 px-2.5 font-extrabold">Delivery Order (D/O Pelayaran)</th>
                         <th class="py-2 px-2.5 font-extrabold">State &amp; Hold</th>
-                        <th class="py-2 px-2.5 font-extrabold text-right">Tindakan Petugas</th>
+                        <th class="py-2 px-2.5 font-extrabold text-right">Tahap Penyelesaian Resmi</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     <?php if (empty($full_doc_ctrs)): ?>
                         <tr><td colspan="6" class="py-4 text-center text-slate-400">Belum ada kontainer isi aktif di dalam terminal.</td></tr>
                     <?php else: foreach ($full_doc_ctrs as $fc):
+                        $fcCn  = (string)$fc['container_number'];
                         $isExp = ($fc['flow_direction'] === 'EXPORT_FULL');
                         $clrLabel = $isExp ? 'NPE' : 'SPPB';
                         $isCleared = ($fc['customs_status'] === 'SPPB_CLEARED');
-                        $isRed = ($fc['customs_lane'] === 'RED' || $fc['customs_status'] === 'RED_LANE_CHECK');
+                        $isRed = (($fc['customs_lane'] === 'RED' || $fc['customs_status'] === 'RED_LANE_CHECK') && !$isCleared);
                         $doOk = ($fc['do_status'] === 'RELEASED');
+                        $fcRisk = function_exists('cidp_evaluate_ceisa_risk')
+                            ? cidp_evaluate_ceisa_risk($pdo, $fcCn, ['disable_random' => $isCleared])
+                            : ['score' => ($isRed ? 78 : 12), 'profile_tier' => 'AEO/MITA', 'reasons' => ['Validasi Manifest']];
+                        $fcScore = $isRed ? max(55, (int)$fcRisk['score']) : (int)$fcRisk['score'];
+                        $fcReason = !empty($cdMap[$fcCn]['inspection_notes']) ? $cdMap[$fcCn]['inspection_notes'] : ($fcRisk['reasons'][0] ?? 'Manifest Sesuai');
+                        $fcPendWo = $woMap[$fcCn] ?? '';
+                        $sppbErrs = function_exists('cidp_get_unresolved_container_errors')
+                            ? cidp_get_unresolved_container_errors($pdo, $fcCn, ['check_customs_hold' => false])
+                            : [];
+                        $doErrs = function_exists('cidp_get_unresolved_container_errors')
+                            ? cidp_get_unresolved_container_errors($pdo, $fcCn, ['check_customs_hold' => true, 'check_customs_wo' => true])
+                            : [];
                     ?>
                     <tr class="hover:bg-slate-50/80">
                         <td class="py-2 px-2.5 font-mono">
-                            <div class="font-black text-slate-900"><?= htmlspecialchars($fc['container_number']) ?></div>
+                            <div class="font-black text-slate-900"><?= htmlspecialchars($fcCn) ?></div>
                             <span class="px-1.5 py-0.2 rounded text-[9.5px] font-bold <?= $isExp ? 'bg-orange-100 text-orange-800' : 'bg-blue-100 text-[#004b87]' ?>">
                                 <?= $isExp ? 'EKSPOR (PEB)' : 'IMPOR (PIB)' ?> &bull; Blok <?= htmlspecialchars($fc['block'] ?: '-') ?>
                             </span>
@@ -724,11 +775,16 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                             <div class="text-[10px] text-slate-500"><?= htmlspecialchars($fc['consignee_shipper'] ?: $fc['owner_company']) ?></div>
                         </td>
                         <td class="py-2 px-2.5">
-                            <span class="px-2 py-0.5 rounded text-[10px] font-bold <?= $isRed ? 'bg-rose-100 text-rose-800' : 'bg-emerald-50 text-emerald-800' ?>">
-                                Jalur <?= $isRed ? 'MERAH' : 'HIJAU' ?>
-                            </span>
-                            <div class="font-mono text-[10.5px] mt-0.5 font-bold <?= $isCleared ? 'text-emerald-700' : 'text-amber-700' ?>">
-                                <?= $isCleared ? htmlspecialchars($fc['sppb_npe_no'] ?: ($clrLabel . ' TERBIT')) : ('Menunggu ' . $clrLabel) ?>
+                            <div class="flex items-center gap-1.5">
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold <?= ($isRed || $fc['customs_lane'] === 'RED') ? 'bg-rose-100 text-rose-800' : 'bg-emerald-50 text-emerald-800' ?>">
+                                    Jalur <?= ($isRed || $fc['customs_lane'] === 'RED') ? 'MERAH' : 'HIJAU' ?>
+                                </span>
+                                <span class="px-1.5 py-0.5 rounded font-mono text-[9.5px] font-extrabold <?= $fcScore >= 50 ? 'bg-rose-50 text-rose-700 border border-rose-200' : 'bg-slate-100 text-slate-700' ?>">
+                                    Skor <?= $fcScore ?>/100
+                                </span>
+                            </div>
+                            <div class="text-[10px] mt-0.5 <?= $isCleared ? 'font-bold text-emerald-700 font-mono' : 'text-slate-500' ?>" title="<?= htmlspecialchars($fcReason) ?>">
+                                <?= $isCleared ? htmlspecialchars($fc['sppb_npe_no'] ?: ($clrLabel . ' TERBIT')) : htmlspecialchars(mb_strimwidth($fcReason, 0, 52, '...')) ?>
                             </div>
                         </td>
                         <td class="py-2 px-2.5">
@@ -750,21 +806,46 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                             <?php if (!empty($fc['hold_flags'])): ?>
                                 <div class="text-[9.5px] font-mono text-rose-600 mt-0.5"><?= htmlspecialchars($fc['hold_flags']) ?></div>
                             <?php endif; ?>
+                            <?php if (!empty($doErrs)): ?>
+                                <div class="text-[9.5px] font-semibold text-rose-700 mt-0.5 max-w-[230px] leading-snug"><?= htmlspecialchars(mb_strimwidth($doErrs[0], 0, 75, '...')) ?></div>
+                            <?php endif; ?>
                         </td>
                         <td class="py-2 px-2.5 text-right space-x-1 whitespace-nowrap">
                             <?php if (!$isCleared): ?>
-                                <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', 'APPROVE_CLEARANCE', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
-                                    Terbitkan <?= $clrLabel ?>
-                                </button>
-                                <?php if (!$isRed): ?>
-                                <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', 'SET_RED_LANE', this)" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px] cursor-pointer">
-                                    Jalur Merah
-                                </button>
+                                <?php if (!empty($sppbErrs)): ?>
+                                    <span title="<?= htmlspecialchars(implode(' | ', $sppbErrs)) ?>" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-200 font-bold text-[10px]">
+                                        <i class="fa-solid fa-lock"></i> <?= $clrLabel ?> Terkunci Error
+                                    </span>
+                                <?php elseif ($isRed): ?>
+                                    <?php if ($fcPendWo !== ''): ?>
+                                        <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="inline-flex items-center gap-1 px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[10px]" title="Kontainer wajib dipindahkan fisik ke Kanopi Behandle Blok E terlebih dahulu">
+                                            <i class="fa-solid fa-truck-ramp-box"></i> Relokasi Blok E (<?= htmlspecialchars($fcPendWo) ?>)
+                                        </a>
+                                    <?php else: ?>
+                                        <button type="button" onclick="openBehandleModal('<?= htmlspecialchars($fcCn, ENT_QUOTES) ?>', '<?= htmlspecialchars($fc['consignee_shipper'] ?: $fc['owner_company'], ENT_QUOTES) ?>', 'Blok E Behandle', 'Kargo PIB Jalur Merah')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[10.5px] cursor-pointer inline-flex items-center gap-1">
+                                            <i class="fa-solid fa-microscope"></i> Input LHP Behandle
+                                        </button>
+                                    <?php endif; ?>
+                                <?php else: ?>
+                                    <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($fcCn, ENT_QUOTES) ?>', 'EVALUATE_RISK', this)" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px] cursor-pointer inline-flex items-center gap-1" title="Jalankan Mesin Risiko CEISA 4.0 untuk menentukan Hijau (SPPB) vs Merah (SPJM)">
+                                        <i class="fa-solid fa-bolt"></i> Analisis Risiko CEISA
+                                    </button>
                                 <?php endif; ?>
                             <?php endif; ?>
                             <?php if (!$isExp && !$doOk): ?>
-                                <button type="button" onclick="actReleaseDo('<?= htmlspecialchars($fc['container_number'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px] cursor-pointer">
-                                    Rilis D/O
+                                <?php if (!empty($doErrs)): ?>
+                                    <span title="<?= htmlspecialchars(implode(' | ', $doErrs)) ?>" class="inline-flex items-center gap-1 px-2 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px]">
+                                        <i class="fa-solid fa-ban"></i> D/O Terkunci
+                                    </span>
+                                <?php else: ?>
+                                    <button type="button" onclick="actReleaseDo('<?= htmlspecialchars($fcCn, ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
+                                        Rilis D/O
+                                    </button>
+                                <?php endif; ?>
+                            <?php endif; ?>
+                            <?php if (!$isRed): ?>
+                                <button type="button" onclick="openNhiModal('<?= htmlspecialchars($fcCn, ENT_QUOTES) ?>')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-rose-50 text-slate-600 hover:text-rose-700 border border-slate-200 font-bold text-[10px] cursor-pointer" title="Nota Hasil Intelijen (NHI) P2 Bea Cukai — wajib sertakan bukti temuan intelijen">
+                                    NHI P2
                                 </button>
                             <?php endif; ?>
                         </td>
@@ -776,18 +857,27 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
     </div>
     <script>
     window.actCustomsDoc = function(ctr, act, btn) {
-        const isRed = (act === 'SET_RED_LANE');
         return window.cidpTriggerAction({
-            title: isRed ? 'Picu Penetapan Jalur Merah Bea Cukai' : 'Picu Sinyal CEISA (Terbitkan SPPB / NPE)',
+            title: 'Mesin Seleksi Risiko Otomatis CEISA 4.0',
             target: ctr,
-            message: isRed
-                ? 'Tetapkan kontainer ' + ctr + ' ke Jalur Merah (Hold) dan buat Work Order pemeriksaan fisik ke Blok E?'
-                : 'Picu sinyal persetujuan kepabeanan (SPPB / NPE) untuk kontainer ' + ctr + ' tanpa me-refresh halaman?',
-            tone: isRed ? 'danger' : 'primary',
-            confirmText: isRed ? 'Ya, Jalur Merah' : 'Ya, Terbitkan',
-            cancelText: 'Tidak',
+            message: 'Jalankan algoritma Risk Profiling CEISA 4.0 (Profil Mitra, VGM 80T, Komoditas Lartas/DG, & Sensor) untuk menentukan Jalur Hijau (Auto SPPB/NPE) atau Jalur Merah (SPJM Behandle)?',
+            tone: 'primary',
+            confirmText: 'Ya, Evaluasi Otomatis',
+            cancelText: 'Batal',
             btn: btn,
-            payload: { action: 'update_customs_clearance', container_number: ctr, clearance_action: act }
+            payload: { action: 'update_customs_clearance', container_number: ctr, clearance_action: act || 'EVALUATE_RISK' }
+        });
+    };
+    window.runBatchCeisaRisk = function(btn) {
+        return window.cidpTriggerAction({
+            title: 'Batch Seleksi Risiko Otomatis CEISA 4.0',
+            target: 'Seluruh Kontainer Pending',
+            message: 'Evaluasi otomatis seluruh kontainer belum SPPB menggunakan parameter objektif CEISA 4.0 tanpa me-refresh halaman?',
+            tone: 'primary',
+            confirmText: 'Ya, Jalankan Mesin CEISA',
+            cancelText: 'Batal',
+            btn: btn,
+            payload: { action: 'update_customs_clearance', container_number: 'ALL', clearance_action: 'BATCH_EVALUATE_RISK' }
         });
     };
     window.actReleaseDo = function(ctr, btn) {
@@ -1017,40 +1107,24 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                                         </a>
 
                                         <?php if ($doc['status'] === 'SPPB_TERBIT'): ?>
-                                            <!-- Tombol Cetak SPPB Kertas Resmi A4 -->
-                                            <a href="document.php?type=sppb&container=<?= urlencode($doc['no_kontainer']) ?>&autoprint=1" target="_blank" class="w-7 h-7 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white rounded flex items-center justify-center transition shadow-2xs" title="Cetak Dokumen Kertas Resmi SPPB A4 (Kop Bea Cukai & Garuda)">
-                                                <i class="fa-solid fa-print text-xs"></i>
+                                            <!-- Tombol Cetak SPPB Kertas Resmi A4 (Tanpa tombol hold asal pencet!) -->
+                                            <a href="document.php?type=sppb&container=<?= urlencode($doc['no_kontainer']) ?>&autoprint=1" target="_blank" class="px-2 py-1 bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white border border-emerald-200 rounded font-bold text-[10px] flex items-center gap-1 transition shadow-2xs" title="Cetak Dokumen Resmi SPPB A4">
+                                                <i class="fa-solid fa-print"></i><span>SPPB</span>
                                             </a>
-                                            <!-- Quick Action: Tahan Jalur Merah -->
-                                            <form method="POST" data-confirm="Apakah Anda yakin ingin MENAHAN kontainer <?= htmlspecialchars($doc['no_kontainer']) ?> ke Jalur Merah (Behandle / Hold)?" data-confirm-title="Konfirmasi Hold Jalur Merah" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="danger" class="inline">
-                                                <input type="hidden" name="customs_action" value="hold_red_lane">
-                                                <input type="hidden" name="container_number" value="<?= $doc['no_kontainer'] ?>">
-                                                <button type="submit" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition" title="Hold / Tahan ke Jalur Merah">
-                                                    <i class="fa-solid fa-ban text-xs"></i>
-                                                </button>
-                                            </form>
-                                        <?php else: ?>
-                                            <!-- Quick Action: Rilis SPPB Hijau (untuk Menunggu Verifikasi / Behandle / SPJM) -->
-                                            <form method="POST" data-confirm="Terbitkan SPPB Jalur Hijau untuk kontainer <?= htmlspecialchars($doc['no_kontainer']) ?>?" data-confirm-title="Konfirmasi Rilis SPPB Hijau" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="primary" class="inline">
-                                                <input type="hidden" name="customs_action" value="release_sppb">
-                                                <input type="hidden" name="container_number" value="<?= $doc['no_kontainer'] ?>">
-                                                <button type="submit" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded font-bold text-[10px] flex items-center gap-1 transition cursor-pointer" title="Terbitkan SPPB (Jalur Hijau)">
-                                                    <i class="fa-solid fa-circle-check"></i><span>SPPB</span>
-                                                </button>
-                                            </form>
-                                            <?php if ($doc['status'] === 'PROSES_VERIFIKASI'): ?>
-                                            <form method="POST" data-confirm="Tetapkan kontainer <?= htmlspecialchars($doc['no_kontainer']) ?> ke Jalur Merah (Behandle Blok E)?" data-confirm-title="Penetapan Jalur Merah" data-confirm-target="<?= htmlspecialchars($doc['no_kontainer']) ?>" data-confirm-tone="danger" class="inline">
-                                                <input type="hidden" name="customs_action" value="hold_red_lane">
-                                                <input type="hidden" name="container_number" value="<?= $doc['no_kontainer'] ?>">
-                                                <button type="submit" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition cursor-pointer" title="Tahan Jalur Merah (Behandle Blok E)">
-                                                    <i class="fa-solid fa-radiation text-xs"></i>
-                                                </button>
-                                            </form>
+                                        <?php elseif ($doc['jalur'] === 'MERAH' || $doc['status'] === 'DALAM_BEHANDLE'): ?>
+                                            <?php if (!empty($doc['pending_wo'])): ?>
+                                                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded font-bold text-[10px] flex items-center gap-1 transition" title="Wajib eksekusi relokasi fisik ke Blok E sebelum pemeriksaan LHP">
+                                                    <i class="fa-solid fa-truck-ramp-box"></i><span>WO Blok E</span>
+                                                </a>
                                             <?php else: ?>
-                                            <button onclick="inspectBehandleDoc(<?= $doc['id'] ?>)" class="w-7 h-7 bg-rose-50 text-rose-700 hover:bg-rose-100 rounded flex items-center justify-center transition cursor-pointer" title="Periksa Fisik Behandle & Scan X-Ray">
-                                                <i class="fa-solid fa-radiation text-xs"></i>
-                                            </button>
+                                                <button type="button" onclick="inspectBehandleDoc(<?= $doc['id'] ?>)" class="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white rounded font-bold text-[10px] flex items-center gap-1 transition cursor-pointer" title="Periksa Fisik Behandle & Input LHP PFPB untuk Rilis SPPB">
+                                                    <i class="fa-solid fa-microscope"></i><span>Input LHP</span>
+                                                </button>
                                             <?php endif; ?>
+                                        <?php else: ?>
+                                            <button type="button" onclick="actCustomsDoc('<?= htmlspecialchars($doc['no_kontainer'], ENT_QUOTES) ?>', 'EVALUATE_RISK', this)" class="px-2 py-1 bg-[#004b87] hover:bg-[#0170b9] text-white rounded font-bold text-[10px] flex items-center gap-1 transition cursor-pointer" title="Jalankan Mesin Risiko Otomatis CEISA 4.0">
+                                                <i class="fa-solid fa-bolt"></i><span>Seleksi CEISA</span>
+                                            </button>
                                         <?php endif; ?>
                                     </div>
                                 </td>
@@ -1295,11 +1369,17 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                         </h3>
                         <p class="text-xs text-gray-500 mt-0.5">Pemindaian non-intrusif multi-energi (Organik / Logam / Anorganik).</p>
                     </div>
-                    <div class="flex items-center space-x-2">
+                    <div class="flex flex-wrap items-center gap-2">
+                        <?php $defaultXrayCtr = !empty($customs_docs[0]['no_kontainer']) ? $customs_docs[0]['no_kontainer'] : 'MSKU9821450'; ?>
+                        <select id="xrayContainerSelect" onchange="changeXRaySample()" class="px-2.5 py-1 bg-slate-50 border border-gray-200 rounded text-xs font-mono font-bold text-slate-900">
+                            <?php foreach ($customs_docs as $xd): ?>
+                                <option value="<?= htmlspecialchars($xd['no_kontainer']) ?>"><?= htmlspecialchars($xd['no_kontainer']) ?> (<?= htmlspecialchars($xd['jalur']) ?>)</option>
+                            <?php endforeach; ?>
+                        </select>
                         <select id="xraySampleSelect" onchange="changeXRaySample()" class="px-2.5 py-1 bg-slate-50 border border-gray-200 rounded text-xs font-semibold text-gray-700">
-                            <option value="sample_clean">Sampel A: Kargo Bersih (Clean Cargo)</option>
-                            <option value="sample_suspicious">Sampel B: Terdeteksi Anomali (Contraband)</option>
-                            <option value="sample_chemicals">Sampel C: Bahan Kimia / Dangerous Goods</option>
+                            <option value="sample_clean">Citra A: Densitas Homogen Sesuai Manifest</option>
+                            <option value="sample_suspicious">Citra B: Terdeteksi Objek Densitas Anomali</option>
+                            <option value="sample_chemicals">Citra C: Indikasi Bahan Kimia B3 / Lartas</option>
                         </select>
                     </div>
                 </div>
@@ -1314,7 +1394,7 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                         <svg viewBox="0 0 700 240" class="w-full h-full" id="xraySvgVisual">
                             <!-- Container Outline -->
                             <rect x="50" y="30" width="600" height="170" rx="4" fill="#030712" stroke="#374151" stroke-width="2" stroke-dasharray="4 2" />
-                            <text x="60" y="50" fill="#9ca3af" font-family="monospace" font-size="11" font-weight="bold">PETI KEMAS: <tspan id="xraySvgContainerId">MSKU9821450</tspan> &bull; HIGH-ENERGY SCAN 6 MeV</text>
+                            <text x="60" y="50" fill="#9ca3af" font-family="monospace" font-size="11" font-weight="bold">PETI KEMAS: <tspan id="xraySvgContainerId"><?= htmlspecialchars($defaultXrayCtr) ?></tspan> &bull; HIGH-ENERGY SCAN 6 MeV</text>
 
                             <!-- Sinar Radiasi Grid & Density Layers -->
                             <!-- Material Pallet / Floor -->
@@ -1377,82 +1457,74 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
             </div>
 
             <!-- Kolom Kanan: 4 Bay Kanopi Behandle Fisik (5 Col) -->
+            <?php
+            $bayDefs = [
+                1 => ['code' => 'B1', 'title' => 'Bay 01: Kanopi Hazmat / DG', 'desc' => 'Penampungan spill-containment B3 & detektor uap kimia'],
+                2 => ['code' => 'B2', 'title' => 'Bay 02: Dry Box Inspection', 'desc' => 'Meja periksa fisik PFPB 30%–100% stripping'],
+                3 => ['code' => 'B3', 'title' => 'Bay 03: Reefer Cold Chain Plug', 'desc' => 'Smart Socket 380V & Pemeriksaan Balai Karantina'],
+                4 => ['code' => 'B4', 'title' => 'Bay 04: General Cargo Clearance', 'desc' => 'Forklift elektrik & timbangan portable terkalibrasi'],
+            ];
+            $activeBehCount = min(4, count($red_behandle_rows));
+            ?>
             <div class="xl:col-span-5 bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
                 <div class="flex items-center justify-between pb-3 border-b border-gray-100">
                     <div>
                         <h3 class="text-sm font-bold text-gray-900 flex items-center">
-                            <i class="fa-solid fa-boxes-packing mr-2 text-indigo-600"></i>Status 4 Bay Kanopi Behandle
+                            <i class="fa-solid fa-boxes-packing mr-2 text-indigo-600"></i>Status 4 Bay Kanopi Behandle (Blok E)
                         </h3>
-                        <p class="text-xs text-gray-500 mt-0.5">Area pemeriksaan fisik Jalur Merah.</p>
+                        <p class="text-xs text-gray-500 mt-0.5">Sinkron langsung dengan kontainer Jalur Merah (SPJM) aktif di lapangan.</p>
                     </div>
-                    <span class="px-2 py-0.5 bg-purple-50 text-purple-700 text-xs font-bold rounded">2 / 4 Bay Terisi</span>
+                    <span class="px-2 py-0.5 bg-purple-50 text-purple-700 text-xs font-bold rounded"><?= $activeBehCount ?> / 4 Bay Terisi</span>
                 </div>
 
-                <!-- Daftar 4 Bay Behandle -->
+                <!-- Daftar 4 Bay Behandle Dinamis -->
                 <div class="space-y-3">
-                    <!-- Bay 1 -->
-                    <div class="p-3.5 rounded-xl border border-gray-200 hover:border-blue-300 transition bg-slate-50 flex items-center justify-between">
-                        <div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded bg-[#0170b9] text-white flex items-center justify-center font-bold text-[11px]">B1</span>
-                                <strong class="text-xs text-gray-900">Bay 01: Kanopi Hazmat / DG</strong>
-                                <span class="px-1.5 py-0.2 bg-amber-100 text-amber-800 text-[9.5px] font-bold rounded">Terisi</span>
+                    <?php foreach ($bayDefs as $bIdx => $bMeta):
+                        $bRow = $red_behandle_rows[$bIdx - 1] ?? null;
+                    ?>
+                        <?php if ($bRow):
+                            $bPendWo = $bRow['pending_wo'] ?? '';
+                        ?>
+                        <div class="p-3.5 rounded-xl border border-rose-200 hover:border-rose-300 transition bg-rose-50/30 flex items-center justify-between gap-2">
+                            <div>
+                                <div class="flex flex-wrap items-center gap-1.5">
+                                    <span class="w-6 h-6 rounded bg-rose-700 text-white flex items-center justify-center font-bold text-[11px]"><?= $bMeta['code'] ?></span>
+                                    <strong class="text-xs text-gray-900"><?= htmlspecialchars($bMeta['title']) ?></strong>
+                                    <span class="px-1.5 py-0.2 <?= $bPendWo !== '' ? 'bg-amber-100 text-amber-800' : 'bg-rose-100 text-rose-800' ?> text-[9.5px] font-bold rounded">
+                                        <?= $bPendWo !== '' ? 'Menunggu Relokasi' : 'Siap Periksa PFPB' ?>
+                                    </span>
+                                </div>
+                                <div class="text-[11px] text-gray-600 mt-1 pl-8">
+                                    Kontainer: <strong class="font-mono text-gray-900"><?= htmlspecialchars($bRow['no_kontainer']) ?></strong> &bull; Skor <?= (int)($bRow['risk_score'] ?? 75) ?>/100
+                                </div>
+                                <div class="text-[10px] text-slate-500 pl-8 mt-0.5"><?= htmlspecialchars(mb_strimwidth($bRow['alasan_jalur'] ?? '', 0, 62, '...')) ?></div>
                             </div>
-                            <div class="text-[11px] text-gray-500 mt-1 pl-8">
-                                Kontainer: <strong class="font-mono text-gray-800">EITU9823102</strong> &bull; Methanol B3
-                            </div>
+                            <?php if ($bPendWo !== ''): ?>
+                                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1.5 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-[11px] font-bold shadow-2xs shrink-0">
+                                    WO <?= htmlspecialchars($bPendWo) ?>
+                                </a>
+                            <?php else: ?>
+                                <button type="button" onclick="openBehandleModal('<?= htmlspecialchars($bRow['no_kontainer'], ENT_QUOTES) ?>', '<?= htmlspecialchars($bRow['importir'], ENT_QUOTES) ?>', '<?= htmlspecialchars($bMeta['title'], ENT_QUOTES) ?>', '<?= htmlspecialchars($bRow['uraian_barang'], ENT_QUOTES) ?>')" class="px-2.5 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold shadow-2xs shrink-0 cursor-pointer">
+                                    Input LHP
+                                </button>
+                            <?php endif; ?>
                         </div>
-                        <button onclick="openBehandleModal('EITU9823102', 'PT Global Chemindo Pratama', 'Bay 01', 'Methanol B3')" class="px-2.5 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded text-xs font-semibold shadow-2xs">
-                            Inspeksi Fisik
-                        </button>
-                    </div>
-
-                    <!-- Bay 2 -->
-                    <div class="p-3.5 rounded-xl border border-gray-200 hover:border-blue-300 transition bg-slate-50 flex items-center justify-between">
-                        <div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded bg-[#0170b9] text-white flex items-center justify-center font-bold text-[11px]">B2</span>
-                                <strong class="text-xs text-gray-900">Bay 02: Dry Box Inspection</strong>
-                                <span class="px-1.5 py-0.2 bg-purple-100 text-purple-800 text-[9.5px] font-bold rounded">Stripping 30%</span>
+                        <?php else: ?>
+                        <div class="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between">
+                            <div>
+                                <div class="flex items-center space-x-2">
+                                    <span class="w-6 h-6 rounded bg-emerald-700 text-white flex items-center justify-center font-bold text-[11px]"><?= $bMeta['code'] ?></span>
+                                    <strong class="text-xs text-gray-900"><?= htmlspecialchars($bMeta['title']) ?></strong>
+                                    <span class="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 text-[9.5px] font-bold rounded">Kosong / Siap</span>
+                                </div>
+                                <div class="text-[11px] text-gray-500 mt-1 pl-8">
+                                    <?= htmlspecialchars($bMeta['desc']) ?>
+                                </div>
                             </div>
-                            <div class="text-[11px] text-gray-500 mt-1 pl-8">
-                                Kontainer: <strong class="font-mono text-gray-800">TEMU4561230</strong> &bull; Tekstil Sintetis
-                            </div>
+                            <span class="text-xs text-emerald-700 font-bold">Tersedia</span>
                         </div>
-                        <button onclick="openBehandleModal('TEMU4561230', 'PT Tekstil Nusantara Abadi', 'Bay 02', 'Tekstil Sintetis Lartas')" class="px-2.5 py-1.5 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded text-xs font-semibold shadow-2xs">
-                            Inspeksi Fisik
-                        </button>
-                    </div>
-
-                    <!-- Bay 3 -->
-                    <div class="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between">
-                        <div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded bg-emerald-700 text-white flex items-center justify-center font-bold text-[11px]">B3</span>
-                                <strong class="text-xs text-gray-900">Bay 03: Reefer Cold Chain Plug</strong>
-                                <span class="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 text-[9.5px] font-bold rounded">Kosong / Siap</span>
-                            </div>
-                            <div class="text-[11px] text-gray-500 mt-1 pl-8">
-                                Dilengkapi Smart Socket 380V &amp; Pemeriksaan Balai Karantina
-                            </div>
-                        </div>
-                        <span class="text-xs text-emerald-700 font-bold">Tersedia</span>
-                    </div>
-
-                    <!-- Bay 4 -->
-                    <div class="p-3.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex items-center justify-between">
-                        <div>
-                            <div class="flex items-center space-x-2">
-                                <span class="w-6 h-6 rounded bg-emerald-700 text-white flex items-center justify-center font-bold text-[11px]">B4</span>
-                                <strong class="text-xs text-gray-900">Bay 04: General Cargo Clearance</strong>
-                                <span class="px-1.5 py-0.2 bg-emerald-100 text-emerald-800 text-[9.5px] font-bold rounded">Kosong / Siap</span>
-                            </div>
-                            <div class="text-[11px] text-gray-500 mt-1 pl-8">
-                                Forklift elektrik &amp; timbangan portable terkalibrasi
-                            </div>
-                        </div>
-                        <span class="text-xs text-emerald-700 font-bold">Tersedia</span>
-                    </div>
+                        <?php endif; ?>
+                    <?php endforeach; ?>
                 </div>
             </div>
         </div>
@@ -1961,9 +2033,66 @@ UNZ+1+042819'</pre>
             <button onclick="closeModal('modalBehandleAction')" class="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded-lg text-xs font-bold transition">
                 Batal
             </button>
-            <button onclick="approveBehandleRelease()" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs transition flex items-center space-x-1.5">
+            <button onclick="approveBehandleRelease(this)" class="px-5 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
                 <i class="fa-solid fa-stamp"></i>
                 <span>Setujui LHP &amp; Rilis SPPB</span>
+            </button>
+        </div>
+    </div>
+</div>
+
+<!-- ===================================================================== -->
+<!-- MODAL NOTA HASIL INTELIJEN (NHI) P2 BEA CUKAI — PENAHANAN BERBUKTI    -->
+<!-- ===================================================================== -->
+<div id="modalNhiAction" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 hidden animate-fadeIn">
+    <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-rose-200 flex flex-col">
+        <div class="bg-gradient-to-r from-rose-700 to-rose-900 text-white px-6 py-4 flex items-center justify-between">
+            <div class="flex items-center space-x-2.5">
+                <div class="w-9 h-9 rounded-lg bg-white/15 flex items-center justify-center text-amber-300">
+                    <i class="fa-solid fa-file-circle-exclamation text-lg"></i>
+                </div>
+                <div>
+                    <h3 class="font-bold text-sm sm:text-base">Nota Hasil Intelijen (NHI) P2 Bea Cukai</h3>
+                    <p class="text-[10px] text-rose-200">Penahanan Khusus ke Jalur Merah (Wajib Dasar Bukti Objektif)</p>
+                </div>
+            </div>
+            <button onclick="closeModal('modalNhiAction')" class="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center text-rose-200 hover:text-white transition">
+                <i class="fa-solid fa-xmark text-base"></i>
+            </button>
+        </div>
+
+        <div class="p-5 space-y-3.5 text-xs">
+            <div class="p-3 rounded-xl bg-rose-50 border border-rose-200 flex items-center justify-between">
+                <div>
+                    <span class="text-[10px] uppercase font-bold text-rose-600 block">Target Peti Kemas</span>
+                    <strong id="nhiModalContainer" class="font-mono text-sm text-slate-900">MSKU9012345</strong>
+                </div>
+                <span class="px-2 py-0.5 rounded bg-rose-200 text-rose-900 font-bold text-[10px]">UNIT P2 DJBC</span>
+            </div>
+
+            <div>
+                <label class="block font-bold text-slate-700 uppercase text-[10.5px] mb-1">Dasar Bukti Intelijen / Indikator Risiko:</label>
+                <select id="nhiReasonSelect" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs font-semibold text-slate-800">
+                    <option value="Anomali Citra Gantry X-Ray 6 MeV (Indikasi Barang Tidak Diberitahukan)">Anomali Citra Gantry X-Ray 6 MeV (Barang Tidak Diberitahukan)</option>
+                    <option value="Selisih Berat Timbangan VGM 80T Melampaui Ambang Toleransi Manifest">Selisih Berat Timbangan VGM 80T Melampaui Toleransi Manifest</option>
+                    <option value="Indikasi Komoditas B3 / Lartas Belum Melampirkan Perizinan Teknis">Indikasi Komoditas B3 / Lartas Belum Melampirkan Perizinan</option>
+                    <option value="Informasi Intelijen P2 DJBC atas Profil Consignee / Negara Asal">Informasi Intelijen P2 DJBC atas Profil Consignee / Rute Transit</option>
+                </select>
+            </div>
+
+            <div>
+                <label class="block font-bold text-slate-700 uppercase text-[10.5px] mb-1">Nomor Referensi NHI &amp; Catatan Analis P2:</label>
+                <textarea id="nhiModalNotes" rows="2" class="w-full p-2.5 bg-slate-50 border border-slate-200 rounded-lg text-xs focus:ring-1 focus:ring-rose-600 focus:outline-none" placeholder="Contoh: NHI-0428/P2/2026 — Ditemukan deviasi densitas kompartemen belakang...">NHI-0428/P2/2026 — Pemeriksaan fisik mendalam 100% di Kanopi Behandle Blok E.</textarea>
+            </div>
+        </div>
+
+        <div class="p-4 bg-slate-50 border-t border-slate-200 flex justify-end space-x-2">
+            <button type="button" onclick="closeModal('modalNhiAction')" class="px-4 py-2 bg-gray-200 hover:bg-gray-300 text-gray-800 rounded-lg text-xs font-bold transition">
+                Batal
+            </button>
+            <button type="button" onclick="submitNhiHold(this)" class="px-4 py-2 bg-rose-700 hover:bg-rose-800 text-white rounded-lg text-xs font-bold shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
+                <i class="fa-solid fa-gavel"></i>
+                <span>Terbitkan NHI &amp; Instruksi Blok E</span>
             </button>
         </div>
     </div>
@@ -2333,23 +2462,23 @@ function handlePIBSubmission(e) {
 
 // Simulator Gantry X-Ray
 function changeXRaySample() {
-    const val = document.getElementById('xraySampleSelect').value;
+    const val = document.getElementById('xraySampleSelect')?.value || 'sample_clean';
+    const selCtr = document.getElementById('xrayContainerSelect')?.value || 'MSKU9821450';
     const suspGroup = document.getElementById('xraySuspiciousGroup');
     const aiVerdict = document.getElementById('xrayAiVerdict');
     const containerId = document.getElementById('xraySvgContainerId');
 
+    if (containerId) containerId.textContent = selCtr;
+
     if (val === 'sample_suspicious') {
         if (suspGroup) suspGroup.classList.remove('hidden');
-        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Suspicious High-Density Object Detected!';
-        if (containerId) containerId.textContent = 'ONEU6612988';
+        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Suspicious High-Density Object Detected! (SPJM Merah)';
     } else if (val === 'sample_chemicals') {
-        if (suspGroup) suspGroup.classList.add('hidden');
-        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Liquid Dangerous Goods (B3) Confirmed';
-        if (containerId) containerId.textContent = 'COSU6019283';
+        if (suspGroup) suspGroup.classList.remove('hidden');
+        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Undeclared Liquid Hazmat / B3 Detected! (SPJM Merah)';
     } else {
         if (suspGroup) suspGroup.classList.add('hidden');
-        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Cargo Homogenous & Cleared';
-        if (containerId) containerId.textContent = 'MSKU9821450';
+        if (aiVerdict) aiVerdict.textContent = 'AI Verdict: Cargo Homogenous & Manifest Match';
     }
 }
 
@@ -2358,7 +2487,7 @@ function triggerXRayScan() {
     const statusOverlay = document.getElementById('xrayStatusOverlay');
     const btn = document.getElementById('btnStartXRay');
     const sampleMode = document.getElementById('xraySampleSelect')?.value || 'sample_clean';
-    const ctrNo = (document.getElementById('xraySvgContainerId')?.textContent || 'MSKU9821450').trim();
+    const ctrNo = (document.getElementById('xrayContainerSelect')?.value || document.getElementById('xraySvgContainerId')?.textContent || 'MSKU9821450').trim();
 
     if (!laser) return;
     btn.disabled = true;
@@ -2382,7 +2511,8 @@ function triggerXRayScan() {
                 laser.classList.add('hidden');
                 btn.disabled = false;
                 btn.innerHTML = '<i class="fa-solid fa-check mr-1 text-emerald-400"></i>Scan Selesai &bull; Ulangi';
-                const isAnomaly = sampleMode === 'sample_suspicious';
+                const isAnomaly = (sampleMode === 'sample_suspicious' || sampleMode === 'sample_chemicals');
+                const scanResultCode = sampleMode === 'sample_chemicals' ? 'HAZMAT_UNDECLARED' : (isAnomaly ? 'ANOMALY' : 'CLEAR');
                 try {
                     const res = await fetch('api/ingest_event.php', {
                         method: 'POST',
@@ -2392,7 +2522,7 @@ function triggerXRayScan() {
                             source_device: 'GANTRY-XRAY-6MEV',
                             payload: {
                                 container_number: ctrNo,
-                                scan_result: isAnomaly ? 'ANOMALY' : 'CLEAR'
+                                scan_result: scanResultCode
                             }
                         })
                     });
@@ -2409,10 +2539,16 @@ function triggerXRayScan() {
                         return;
                     }
                     if (statusOverlay) {
-                        statusOverlay.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${isAnomaly ? 'bg-rose-500' : 'bg-emerald-500'} inline-block mr-1"></span>${dec.verdict || (isAnomaly ? 'HOLD BEHANDLE' : 'SPPB CLEAR')}`;
+                        statusOverlay.innerHTML = `<span class="w-1.5 h-1.5 rounded-full ${isAnomaly ? 'bg-rose-500' : 'bg-emerald-500'} inline-block mr-1"></span>${dec.verdict || (isAnomaly ? 'SPJM JALUR MERAH' : 'SPPB CLEAR')}`;
                         statusOverlay.className = `absolute top-2 right-2 bg-white/95 backdrop-blur px-2.5 py-1 rounded border ${isAnomaly ? 'border-rose-500 text-rose-700' : 'border-emerald-500 text-emerald-700'} text-[10px] font-mono font-bold`;
                     }
-                    if (window.cidpToast) {
+                    if (window.cidpSoftRefreshContent) {
+                        await window.cidpSoftRefreshContent({
+                            title: 'Hasil X-Ray 6 MeV (' + ctrNo + ')',
+                            message: dec.reason || data.tri_flow?.information || 'Keputusan jalur pabean diperbarui dari pemindaian X-Ray.',
+                            type: isAnomaly ? 'warning' : 'success'
+                        });
+                    } else if (window.cidpToast) {
                         window.cidpToast('Hasil X-Ray 6 MeV (' + ctrNo + ')', dec.reason || data.tri_flow?.information || 'Hasil pemindaian dikirim ke CEISA.', isAnomaly ? 'warning' : 'success');
                     }
                 } catch (err) {
@@ -2423,7 +2559,37 @@ function triggerXRayScan() {
     }, 30);
 }
 
-// Modal Behandle
+// Modal NHI P2 DJBC
+function openNhiModal(containerNo) {
+    const el = document.getElementById('nhiModalContainer');
+    if (el) el.textContent = containerNo;
+    document.getElementById('modalNhiAction')?.classList.remove('hidden');
+}
+
+async function submitNhiHold(btn) {
+    const ctrNo = (document.getElementById('nhiModalContainer')?.textContent || '').trim();
+    const basis = document.getElementById('nhiReasonSelect')?.value || 'Nota Hasil Intelijen P2';
+    const extra = (document.getElementById('nhiModalNotes')?.value || '').trim();
+    const fullReason = extra ? (basis + ' — ' + extra) : basis;
+    closeModal('modalNhiAction');
+    return window.cidpTriggerAction({
+        title: 'Konfirmasi Penerbitan NHI P2 DJBC',
+        target: ctrNo,
+        message: 'Tetapkan kontainer ' + ctrNo + ' ke Jalur Merah berdasarkan bukti: "' + fullReason + '" dan buat Work Order Relokasi ke Blok E?',
+        tone: 'danger',
+        confirmText: 'Ya, Terbitkan NHI',
+        cancelText: 'Batal',
+        btn: btn,
+        payload: {
+            action: 'update_customs_clearance',
+            container_number: ctrNo,
+            clearance_action: 'ISSUE_NHI_HOLD',
+            nhi_reason: fullReason
+        }
+    });
+}
+
+// Modal Behandle & Persetujuan LHP PFPB
 function openBehandleModal(containerNo, importir, bay, goods) {
     document.getElementById('behModalContainer').textContent = containerNo;
     document.getElementById('behModalImportir').textContent = importir;
@@ -2431,31 +2597,25 @@ function openBehandleModal(containerNo, importir, bay, goods) {
     document.getElementById('modalBehandleAction').classList.remove('hidden');
 }
 
-async function approveBehandleRelease() {
+async function approveBehandleRelease(btn) {
     const ctrNo = (document.getElementById('behModalContainer')?.textContent || '').trim();
+    const lhpNotes = (document.getElementById('behModalNotes')?.value || '').trim();
     closeModal('modalBehandleAction');
-    try {
-        const res = await fetch('api/ingest_event.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                event_type: 'CUSTOMS_CEISA',
-                source_device: 'KPPBC-PFPB-LHP',
-                payload: {
-                    container_number: ctrNo,
-                    customs_status: 'SPPB_CLEARED',
-                    force_sppb_override: true
-                }
-            })
-        });
-        const data = await res.json();
-        if (window.cidpToast) {
-            window.cidpToast('LHP Behandle Disetujui (' + ctrNo + ')', data.tri_flow?.information || 'Status kontainer dialihkan menjadi SPPB_CLEARED.', 'success');
+    return window.cidpTriggerAction({
+        title: 'Pengesahan LHP PFPB & Penerbitan SPPB',
+        target: ctrNo,
+        message: 'Sahkan Laporan Hasil Pemeriksaan (LHP) fisik atas kontainer ' + ctrNo + ' di Blok E dan terbitkan SPPB resmi?',
+        tone: 'primary',
+        confirmText: 'Sahkan LHP & Terbitkan SPPB',
+        cancelText: 'Batal',
+        btn: btn,
+        payload: {
+            action: 'update_customs_clearance',
+            container_number: ctrNo,
+            clearance_action: 'APPROVE_BEHANDLE_LHP',
+            lhp_notes: lhpNotes
         }
-    } catch (err) {
-        if (window.cidpToast) window.cidpToast('LHP Behandle', 'Status diperbarui ke SPPB Rilis.', 'success');
-    }
-    switchCustomsTab('tab-monitoring');
+    });
 }
 
 // Modal SPPB Resmi

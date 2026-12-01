@@ -44,6 +44,7 @@
 
     function isPlaceholderRow(tr) {
         if (!tr) return true;
+        if (tr.hasAttribute && tr.hasAttribute('data-empty-row')) return true;
         if (tr.dataset && tr.dataset.emptyRow === '1') return true;
         var cells = tr.children;
         if (!cells || cells.length === 0) return true;
@@ -197,35 +198,25 @@
         });
     }
 
-    function mountTable(table) {
-        if (!table || typeof window.gridjs === 'undefined') return null;
-
-        var headers = extractHeaders(table);
-        if (headers.length === 0) return null;
-
-        var metaRows = extractRows(table, headers.length);
-        // Jangan ganti tabel kosong awal (biarkan banner empty state bawaan tampil)
-        if (metaRows.length === 0) {
-            if (registry && registry.has(table)) {
-                refreshForTable(table);
-            }
-            return null;
+    function unmountTable(table, state) {
+        if (!table) return;
+        if (state && state.grid) {
+            try { state.grid.destroy(); } catch (e) {}
         }
-
-        if (registry && registry.has(table)) {
-            refreshForTable(table);
-            return registry.get(table);
+        if (state && state.host && state.host.parentNode) {
+            state.host.parentNode.removeChild(state.host);
         }
+        table.classList.remove('hidden');
+        delete table.dataset.cidpGridMounted;
+        toggleLegacyLimitControl(table, false);
+        if (registry) {
+            registry.delete(table);
+        } else {
+            delete table._cidpGridState;
+        }
+    }
 
-        var metaRowsRef = { current: metaRows };
-        var host = document.createElement('div');
-        host.className = 'cidp-grid-host';
-
-        table.classList.add('hidden');
-        table.dataset.cidpGridMounted = '1';
-        table.parentNode.insertBefore(host, table.nextSibling);
-        toggleLegacyLimitControl(table, true);
-
+    function createFreshGrid(table, host, headers, metaRowsRef) {
         var limitAttr = parseInt(table.dataset.gridLimit || '10', 10);
         var pageLimit = isNaN(limitAttr) || limitAttr <= 0 ? 10 : limitAttr;
         var enableSearch = table.dataset.gridSearch !== 'false';
@@ -253,8 +244,59 @@
             }
         });
 
-        attachDelegatedRowClick(host, metaRowsRef);
+        // Self-healing fallback: jika Grid.js gagal memproses pipeline, tampilkan tabel asli agar tidak muncul error UI
+        if (grid && grid.config && grid.config.pipeline && typeof grid.config.pipeline.on === 'function') {
+            grid.config.pipeline.on('error', function () {
+                var curState = registry ? registry.get(table) : table._cidpGridState;
+                if (curState) unmountTable(table, curState);
+            });
+        }
+
+        host.innerHTML = '';
         grid.render(host);
+        return grid;
+    }
+
+    function mountTable(table) {
+        if (!table || typeof window.gridjs === 'undefined') return null;
+
+        var headers = extractHeaders(table);
+        if (headers.length === 0) return null;
+
+        var metaRows = extractRows(table, headers.length);
+        var visibleData = buildVisibleDataset(metaRows);
+        // Jangan ganti tabel kosong awal (biarkan banner empty state bawaan tampil)
+        if (metaRows.length === 0 || visibleData.length === 0) {
+            if (registry && registry.has(table)) {
+                unmountTable(table, registry.get(table));
+            } else if (table._cidpGridState) {
+                unmountTable(table, table._cidpGridState);
+            }
+            return null;
+        }
+
+        if ((registry && registry.has(table)) || table._cidpGridState) {
+            refreshForTable(table);
+            return registry ? registry.get(table) : table._cidpGridState;
+        }
+
+        var metaRowsRef = { current: metaRows };
+        var host = document.createElement('div');
+        host.className = 'cidp-grid-host';
+
+        table.classList.add('hidden');
+        table.dataset.cidpGridMounted = '1';
+        table.parentNode.insertBefore(host, table.nextSibling);
+        toggleLegacyLimitControl(table, true);
+
+        attachDelegatedRowClick(host, metaRowsRef);
+        var grid;
+        try {
+            grid = createFreshGrid(table, host, headers, metaRowsRef);
+        } catch (err) {
+            unmountTable(table, { host: host });
+            return null;
+        }
 
         var state = {
             table: table,
@@ -285,10 +327,31 @@
         }
 
         var updatedRows = extractRows(table, state.headers.length);
+        var visibleData = buildVisibleDataset(updatedRows);
+        if (updatedRows.length === 0 || visibleData.length === 0) {
+            unmountTable(table, state);
+            return;
+        }
+
+        var prevSearchEl = state.host ? state.host.querySelector('.gridjs-search-input') : null;
+        var prevSearchVal = prevSearchEl ? prevSearchEl.value : '';
+
         state.metaRowsRef.current = updatedRows;
-        state.grid.updateConfig({
-            data: buildVisibleDataset(updatedRows)
-        }).forceRender();
+        if (state.grid) {
+            try { state.grid.destroy(); } catch (e) {}
+        }
+        try {
+            state.grid = createFreshGrid(table, state.host, state.headers, state.metaRowsRef);
+            if (prevSearchVal) {
+                var nextSearchEl = state.host.querySelector('.gridjs-search-input');
+                if (nextSearchEl) {
+                    nextSearchEl.value = prevSearchVal;
+                    nextSearchEl.dispatchEvent(new Event('input', { bubbles: true }));
+                }
+            }
+        } catch (err) {
+            unmountTable(table, state);
+        }
     }
 
     function initAll() {

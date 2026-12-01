@@ -16,7 +16,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
     if (isset($pdo)) {
         try {
             if ($_POST['alat_action'] === 'dispatch_job') {
-                $eq_id = trim($_POST['equipment_id'] ?? '');
+                $eq_id_raw = trim($_POST['equipment_id'] ?? '');
                 $ctr_num = strtoupper(trim($_POST['container_number'] ?? ''));
                 $job_type = trim($_POST['job_type'] ?? 'RELOCATION');
                 $t_block = strtoupper(trim($_POST['target_block'] ?? 'A'));
@@ -25,6 +25,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $t_tier = intval($_POST['target_tier'] ?? 1);
                 $notes = trim($_POST['operator_notes'] ?? '');
 
+                $resolvedRule = cidp_resolve_block_operator($pdo, $t_block, ($eq_id_raw !== '' && $eq_id_raw !== 'AUTO') ? $eq_id_raw : null);
+                $eq_id = $resolvedRule['equipment_id'];
+                $op_name = $resolvedRule['operator_name'];
+
                 // Ambil info koordinat kontainer saat ini
                 $stmtC = $pdo->prepare("SELECT block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
                 $stmtC->execute([$ctr_num]);
@@ -32,34 +36,56 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $from_b = $cData['block'] ?? 'A';
                 $from_by = $cData['bay'] ?? 1;
 
-                // Ambil nama operator alat
-                $stmtEq = $pdo->prepare("SELECT operator_name FROM equipment WHERE equipment_id = ? LIMIT 1");
-                $stmtEq->execute([$eq_id]);
-                $eqData = $stmtEq->fetch(PDO::FETCH_ASSOC);
-                $op_name = $eqData['operator_name'] ?? 'Dispatcher Yard';
-
                 if (empty($notes)) {
                     $notes = "Instruksi VMT $job_type kontainer $ctr_num dari Blok $from_b-Bay $from_by ke Blok $t_block-Bay $t_bay.";
                 }
 
                 $fee = ($job_type === 'RAIL_LOAD') ? 250000 : 150000;
+                $isRailJob = ($job_type === 'RAIL_LOAD' || $t_block === 'RAIL');
+                if ($isRailJob) {
+                    if (function_exists('cidp_assert_no_unresolved_errors')) {
+                        cidp_assert_no_unresolved_errors($pdo, $ctr_num, 'MUAT GERBONG KA (VMT)', ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]);
+                    }
+                    $t_block = 'RAIL';
+                } elseif ($t_block !== 'CFS') {
+                    $vRes = yard_validate_slot($pdo, $t_block, max(1, $t_bay), max(1, $t_row), max(1, $t_tier), $ctr_num);
+                    if (!$vRes['ok']) {
+                        throw new Exception($vRes['message']);
+                    }
+                    $t_block = $vRes['block'];
+                    $t_bay   = (int)$vRes['bay'];
+                    $t_row   = (int)$vRes['row'];
+                    $t_tier  = (int)$vRes['tier'];
+                }
 
-                // 1. Update status armada alat + koordinat GPS/RTK blok tujuan (WCS -> MHE Spatial Sync)
+                // 1. Update status armada alat + koordinat GPS/RTK blok tujuan presisi 3D Digital Twin
                 $blockCoords = [
-                    'A' => [270.0, 175.0], 'B' => [490.0, 175.0], 'C' => [270.0, 385.0],
-                    'D' => [490.0, 385.0], 'E' => [770.0, 385.0], 'REEFER' => [770.0, 175.0],
-                    'RAIL' => [600.0, 625.0], 'CFS' => [210.0, 520.0]
+                    'A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0],
+                    'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0],
+                    'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0],
+                    'RAIL' => [600.0, 615.0], 'CFS' => [145.0, 308.0]
                 ];
-                $bc = $blockCoords[$t_block] ?? [360.0, 240.0];
-                $gx = round($bc[0] + (($t_bay % 4) * 12.0), 2);
-                $gy = round($bc[1] + (($t_row % 4) * 10.0), 2);
-                $stmtUpEq = $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?");
-                $stmtUpEq->execute([$ctr_num, $t_block, $gx, $gy, $eq_id]);
+                $bc = $blockCoords[$t_block] ?? [490.0, 250.0];
+                $isYardZone = !in_array($t_block, ['RAIL', 'CFS'], true);
+                $gx = $isYardZone ? round($bc[0] + (($t_bay - 1) % 3 - 1) * 51.18, 1) : $bc[0];
+                $gy = ($isYardZone && !in_array($eq_id, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true))
+                    ? round($bc[1] + (($t_row - 1) % 4 - 1.5) * 33.58, 1)
+                    : $bc[1];
+                $stmtUpEq = $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?");
+                $stmtUpEq->execute([$op_name, $t_block, $gx, $gy, $eq_id]);
 
-                // 2. Update koordinat fisik kontainer di database (status ENUM valid: in_yard / on_rail)
-                $newStatus = ($job_type === 'RAIL_LOAD' || $t_block === 'RAIL') ? 'on_rail' : 'in_yard';
+                // 2. Update koordinat fisik kontainer & tutup Work Order terkait agar SSoT selaras
+                $newStatus = $isRailJob ? 'on_rail' : 'in_yard';
                 $stmtUpCtr = $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE container_number = ?");
-                $stmtUpCtr->execute([$t_block, $t_bay, $t_row, $t_tier, $newStatus, $ctr_num]);
+                $stmtUpCtr->execute([$t_block, yard_format_coord($t_bay), yard_format_coord($t_row), yard_format_coord($t_tier), $newStatus, $ctr_num]);
+                $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND status IN ('QUEUED', 'IN_PROGRESS')")
+                    ->execute([$eq_id, $op_name, $ctr_num]);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $ctr_num);
+                }
+                if ($isRailJob && function_exists('cidp_sync_train_loads')) {
+                    cidp_sync_train_loads($pdo);
+                }
 
                 // 3. Catat audit pemindahan ke yard_events & akrual biaya LoLo ke Billing
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, operator_name, container_number, from_block, from_bay, to_block, to_bay, notes, billable_amount, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())");
@@ -115,11 +141,12 @@ try {
     $equipment_list = [];
 }
 
-// Map armada untuk akses cepat
+// Map armada & Aturan Penugasan Blok -> Alat & Operator (SSoT)
 $eq_map = [];
 foreach ($equipment_list as $eq_item) {
     $eq_map[$eq_item['equipment_id']] = $eq_item;
 }
+$block_op_rules = isset($pdo) ? cidp_get_block_operator_map($pdo) : cidp_default_block_operator_catalog();
 
 // Ambil riwayat kejadian pemindahan yard (yard_events)
 $recent_events = [];
@@ -288,11 +315,13 @@ foreach ($equipment_list as $eq) {
                                 : ($wo['priority'] === 'RED_LANE' ? 'bg-amber-100 text-amber-900 border-amber-200'
                                 : ($wo['priority'] === 'HIGH' ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-slate-100 text-slate-700 border-slate-200'));
                             $destTxt = $wo['to_block'] . ($wo['to_bay'] ? sprintf('-B%02d-R%02d-T%02d', (int)$wo['to_bay'], (int)$wo['to_row'], (int)$wo['to_tier']) : '');
-                            $selEq = $wo['equipment_id'] ?: 'RS-01';
-                            $selOp = 'Budi Santoso';
-                            foreach ($equipment_list as $eo) {
-                                if ($eo['equipment_id'] === $selEq) { $selOp = $eo['operator_name'] ?? 'Budi Santoso'; break; }
+                            $woRuleBlk = strtoupper(trim((string)($wo['to_block'] ?: '')));
+                            if ($woRuleBlk === '' || $woRuleBlk === 'GATE_OUT') {
+                                $woRuleBlk = strtoupper(explode('-', (string)($wo['from_location'] ?: 'A'))[0]);
                             }
+                            $woRule = $block_op_rules[$woRuleBlk] ?? $block_op_rules['A'];
+                            $selEq = !empty($wo['equipment_id']) ? $wo['equipment_id'] : $woRule['equipment_id'];
+                            $selOp = !empty($wo['operator_name']) ? $wo['operator_name'] : ($eq_map[$selEq]['operator_name'] ?? $woRule['operator_name']);
                         ?>
                         <tr class="hover:bg-blue-50/40">
                             <td class="py-2 px-2.5">
@@ -414,12 +443,11 @@ foreach ($equipment_list as $eq) {
                     <tbody class="divide-y divide-slate-100">
                         <?php foreach ($wo_liftoff_rows as $lIdx => $lo):
                             $loKey  = 'lo_' . (int)$lIdx;
-                            $tSlot  = htmlspecialchars($lo['block']) . '-B' . str_pad((string)$lo['bay'], 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)$lo['row'], 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)$lo['tier'], 2, '0', STR_PAD_LEFT);
-                            $defEq  = ($lo['block'] === 'REEFER') ? 'RS-03' : (($lo['block'] === 'C' || $lo['block'] === 'EMPTY') ? 'RS-04' : 'RS-01');
-                            $defOp  = 'Budi Santoso';
-                            foreach ($equipment_list as $eo) {
-                                if (($eo['equipment_id'] ?? '') === $defEq) { $defOp = $eo['operator_name'] ?? 'Budi Santoso'; break; }
-                            }
+                            $loBlk  = strtoupper(trim((string)($lo['block'] ?: 'A')));
+                            $tSlot  = htmlspecialchars($loBlk) . '-B' . str_pad((string)$lo['bay'], 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)$lo['row'], 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)$lo['tier'], 2, '0', STR_PAD_LEFT);
+                            $loRule = $block_op_rules[$loBlk] ?? $block_op_rules['A'];
+                            $defEq  = $loRule['equipment_id'];
+                            $defOp  = $loRule['operator_name'];
                         ?>
                         <tr class="hover:bg-blue-50/40 transition">
                             <td class="py-2.5 px-2.5">
@@ -430,6 +458,7 @@ foreach ($equipment_list as $eq) {
                                 <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 font-mono font-extrabold text-[11px]">
                                     <i class="fa-solid fa-location-crosshairs mr-1"></i><?= $tSlot ?>
                                 </span>
+                                <span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold">Auto Blok <?= htmlspecialchars($loBlk) ?></span>
                             </td>
                             <td class="py-2.5 px-2.5">
                                 <select id="<?= $loKey ?>_eq" onchange="syncAlatOperator(this, '<?= $loKey ?>_op')" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800">
@@ -476,17 +505,24 @@ foreach ($equipment_list as $eq) {
                     <tbody class="divide-y divide-slate-100">
                         <?php foreach ($wo_lifton_rows as $nIdx => $ln):
                             $lnKey  = 'ln_' . (int)$nIdx;
+                            $lnBlk  = strtoupper(trim((string)($ln['block'] ?: 'A')));
+                            $lnRule = $block_op_rules[$lnBlk] ?? $block_op_rules['A'];
+                            $lnDefEq = $lnRule['equipment_id'];
+                            $lnDefOp = $lnRule['operator_name'];
                             $lnSppb = (($ln['customs_status'] ?? '') === 'SPPB_CLEARED');
                             $lnPaid = ((int)($ln['unpaid_cnt'] ?? 0) === 0);
                             $lnDone = ((int)($ln['lifton_done'] ?? 0) > 0);
-                            $lnSlot = 'Blok ' . htmlspecialchars($ln['block'] ?: 'A') . ' • B' . str_pad((string)($ln['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($ln['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($ln['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
+                            $lnSlot = 'Blok ' . htmlspecialchars($lnBlk) . ' • B' . str_pad((string)($ln['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($ln['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($ln['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
                         ?>
                         <tr class="hover:bg-slate-50/80 transition">
                             <td class="py-2 px-2.5">
                                 <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($ln['container_number']) ?></div>
                                 <div class="text-[10.5px] text-slate-500"><?= htmlspecialchars($ln['owner_company'] ?? '-') ?></div>
                             </td>
-                            <td class="py-2 px-2.5 font-mono font-bold text-slate-800"><?= $lnSlot ?></td>
+                            <td class="py-2 px-2.5 font-mono font-bold text-slate-800">
+                                <?= $lnSlot ?>
+                                <span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-sans font-bold">Auto Blok <?= htmlspecialchars($lnBlk) ?></span>
+                            </td>
                             <td class="py-2 px-2.5">
                                 <?php if ($lnSppb && $lnPaid): ?>
                                     <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]"><i class="fa-solid fa-check mr-0.5"></i>SPPB &amp; Lunas (Siap Angkat)</span>
@@ -499,12 +535,12 @@ foreach ($equipment_list as $eq) {
                             <td class="py-2 px-2.5">
                                 <select id="<?= $lnKey ?>_eq" onchange="syncAlatOperator(this, '<?= $lnKey ?>_op')" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800">
                                     <?php foreach ($equipment_list as $eo): ?>
-                                    <option value="<?= htmlspecialchars($eo['equipment_id']) ?>" data-op="<?= htmlspecialchars($eo['operator_name'] ?? 'Operator MHE') ?>">
+                                    <option value="<?= htmlspecialchars($eo['equipment_id']) ?>" data-op="<?= htmlspecialchars($eo['operator_name'] ?? 'Operator MHE') ?>" <?= ($eo['equipment_id'] === $lnDefEq) ? 'selected' : '' ?>>
                                         <?= htmlspecialchars($eo['equipment_id']) ?> — <?= htmlspecialchars($eo['operator_name'] ?? '-') ?>
                                     </option>
                                     <?php endforeach; ?>
                                 </select>
-                                <input type="hidden" id="<?= $lnKey ?>_op" value="<?= htmlspecialchars($equipment_list[0]['operator_name'] ?? 'Budi Santoso') ?>">
+                                <input type="hidden" id="<?= $lnKey ?>_op" value="<?= htmlspecialchars($lnDefOp) ?>">
                             </td>
                             <td class="py-2 px-2.5 text-right whitespace-nowrap">
                                 <?php if ($lnDone): ?>
@@ -631,6 +667,50 @@ foreach ($equipment_list as $eq) {
                         </button>
                     <?php endforeach; ?>
                 </div>
+            <?php endforeach; ?>
+        </div>
+    </div>
+
+    <!-- ATURAN PENUGASAN OTOMATIS: BLOK YARD -> ALAT BERAT & OPERATOR (SSoT EDITABLE) -->
+    <div class="bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200/90 space-y-2.5">
+        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2">
+            <div class="flex items-center gap-2">
+                <span class="w-7 h-7 rounded-lg bg-emerald-50 border border-emerald-200 text-emerald-700 flex items-center justify-center text-xs shrink-0">
+                    <i class="fa-solid fa-user-gear"></i>
+                </span>
+                <div>
+                    <h3 class="font-extrabold text-slate-900 text-xs">Aturan Otomatis Operator &amp; Alat Berat per Blok Yard (Auto-Assign SSoT)</h3>
+                    <p class="text-[10.5px] text-slate-500">Setiap pekerjaan pada suatu Blok otomatis menunjuk Unit Alat Berat &amp; Operator yang ditetapkan di sini. Ubah &amp; klik <strong>Simpan</strong> kapan saja.</p>
+                </div>
+            </div>
+            <span class="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                <?= count($block_op_rules) ?> Zona Terpetakan
+            </span>
+        </div>
+
+        <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-2 text-xs">
+            <?php foreach ($block_op_rules as $bCode => $bRule):
+                $safeKey = preg_replace('/[^A-Z0-9_]/i', '', (string)$bCode);
+            ?>
+            <div class="p-2.5 rounded-xl bg-slate-50/80 border border-slate-200/90 space-y-1.5">
+                <div class="flex items-center justify-between gap-1">
+                    <span class="px-2 py-0.5 rounded bg-[#004b87] text-white font-mono font-extrabold text-[10px]">BLOK <?= htmlspecialchars($bCode) ?></span>
+                    <span class="text-[9.5px] text-slate-500 truncate font-semibold" title="<?= htmlspecialchars($bRule['zone_label'] ?? '') ?>"><?= htmlspecialchars($bRule['zone_label'] ?? '') ?></span>
+                </div>
+                <select id="blkRuleEq_<?= $safeKey ?>" onchange="onAlatRuleUnitChange(this, 'blkRuleOp_<?= $safeKey ?>')" class="w-full px-2 py-1 bg-white border border-slate-200 rounded-lg text-[10.5px] font-bold text-slate-800">
+                    <?php foreach ($equipment_list as $eo): ?>
+                        <option value="<?= htmlspecialchars($eo['equipment_id']) ?>" data-op="<?= htmlspecialchars($eo['operator_name'] ?? '') ?>" <?= ($eo['equipment_id'] === $bRule['equipment_id']) ? 'selected' : '' ?>>
+                            <?= htmlspecialchars($eo['equipment_id']) ?> (<?= htmlspecialchars($eo['equipment_type'] ?? 'MHE') ?>)
+                        </option>
+                    <?php endforeach; ?>
+                </select>
+                <div class="flex items-center gap-1">
+                    <input type="text" id="blkRuleOp_<?= $safeKey ?>" value="<?= htmlspecialchars($bRule['operator_name']) ?>" class="w-full min-w-0 px-2 py-1 bg-white border border-slate-200 rounded-lg text-[10.5px] font-semibold text-slate-900" placeholder="Nama Operator">
+                    <button type="button" onclick="saveAlatBlockRule('<?= htmlspecialchars($bCode, ENT_QUOTES) ?>', 'blkRuleEq_<?= $safeKey ?>', 'blkRuleOp_<?= $safeKey ?>', this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold shrink-0 cursor-pointer" title="Simpan Aturan Blok <?= htmlspecialchars($bCode) ?>">
+                        <i class="fa-solid fa-check"></i>
+                    </button>
+                </div>
+            </div>
             <?php endforeach; ?>
         </div>
     </div>
@@ -970,10 +1050,13 @@ foreach ($equipment_list as $eq) {
 
             <!-- Pilih Unit Alat Berat -->
             <div>
-                <label class="block text-gray-700 font-bold mb-1 uppercase text-[10px] tracking-wider">Unit Alat Berat & Operator Bertugas</label>
+                <div class="flex items-center justify-between mb-1">
+                    <label class="block text-gray-700 font-bold uppercase text-[10px] tracking-wider">Unit Alat Berat &amp; Operator Bertugas</label>
+                    <span id="disp_auto_rule_hint" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">Auto-Assign Blok A</span>
+                </div>
                 <select name="equipment_id" id="disp_equipment_id" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-[#0170b9]">
                     <?php foreach ($equipment_list as $eq_opt): ?>
-                        <option value="<?= htmlspecialchars($eq_opt['equipment_id']) ?>">
+                        <option value="<?= htmlspecialchars($eq_opt['equipment_id']) ?>" data-op="<?= htmlspecialchars($eq_opt['operator_name']) ?>">
                             <?= htmlspecialchars($eq_opt['equipment_id']) ?> [<?= htmlspecialchars($eq_opt['equipment_type'] ?? 'MHE') ?>] — <?= htmlspecialchars($eq_opt['operator_name']) ?> (<?= ucfirst($eq_opt['status']) ?>)
                         </option>
                     <?php endforeach; ?>
@@ -1014,7 +1097,7 @@ foreach ($equipment_list as $eq) {
                 <div class="grid grid-cols-4 gap-2">
                     <div>
                         <span class="text-[10px] text-gray-400 block mb-0.5">Blok</span>
-                        <select name="target_block" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
+                        <select name="target_block" id="disp_target_block" onchange="syncAlatDispatchByBlock(this.value)" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
                             <option value="A">A (Ekspor)</option>
                             <option value="B">B (Impor)</option>
                             <option value="C">C (Domestik)</option>
@@ -1113,10 +1196,55 @@ function closeJobModal() {
     document.getElementById('jobModal').classList.add('hidden');
 }
 
+window.ALAT_BLOCK_OP_RULES = <?= json_encode($block_op_rules, JSON_UNESCAPED_UNICODE) ?>;
+
+window.onAlatRuleUnitChange = function(selEl, opInputId) {
+    const inp = document.getElementById(opInputId);
+    const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
+    if (inp && opt && opt.dataset.op) inp.value = opt.dataset.op;
+};
+
+window.saveAlatBlockRule = async function(blkCode, eqSelId, opInpId, btn) {
+    const eq = document.getElementById(eqSelId)?.value || '';
+    const op = document.getElementById(opInpId)?.value?.trim() || '';
+    if (!eq || !op) return;
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('api/dryport_action.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'save_block_operator_rule', block_code: blkCode, equipment_id: eq, operator_name: op })
+        });
+        const data = await res.json();
+        if (!res.ok || !data.success) throw new Error(data.message || 'Gagal menyimpan aturan.');
+        if (window.ALAT_BLOCK_OP_RULES) {
+            window.ALAT_BLOCK_OP_RULES[blkCode] = Object.assign({}, window.ALAT_BLOCK_OP_RULES[blkCode] || {}, { equipment_id: eq, operator_name: op });
+        }
+        if (window.cidpToast) window.cidpToast('Aturan Blok Tersimpan', data.message, 'success');
+    } catch (e) {
+        if (window.cidpToast) window.cidpToast('Gagal Simpan', e.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+};
+
+window.syncAlatDispatchByBlock = function(blk) {
+    const rule = window.ALAT_BLOCK_OP_RULES?.[String(blk || 'A').toUpperCase()];
+    const eqSel = document.getElementById('disp_equipment_id');
+    const hint = document.getElementById('disp_auto_rule_hint');
+    if (rule) {
+        if (eqSel) eqSel.value = rule.equipment_id;
+        if (hint) hint.textContent = `Auto Blok ${blk}: ${rule.equipment_id} • ${rule.operator_name}`;
+    }
+};
+
 function openDispatchModal(eqId = '') {
     if (eqId) {
         const select = document.getElementById('disp_equipment_id');
         if (select) select.value = eqId;
+    } else {
+        const blk = document.getElementById('disp_target_block')?.value || 'A';
+        syncAlatDispatchByBlock(blk);
     }
     document.getElementById('dispatchModal').classList.remove('hidden');
 }

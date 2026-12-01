@@ -50,7 +50,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
             $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, billable_amount, operator_name, actor_role, notes, created_at) VALUES ('BILLING_PAID', ?, ?, ?, 'Staf Billing / Kasir', ?, NOW())");
             $stmtEv->execute([$ctrRef, $totVal, $actorLabel, "Pelunasan faktur $inv_num sebesar " . formatRupiah($totVal) . " via $method. Syarat komersial pengeluaran gerbang telah terpenuhi."]);
 
-            // Auto-push status pelunasan ke Odoo ERP
+            // Auto-push status pelunasan ke Odoo ERP & lepas blokir HOLD kontainer
+            if ($ctrRef !== '' && $ctrRef !== '-' && function_exists('cidp_recompute_container_holds')) {
+                cidp_recompute_container_holds($pdo, $ctrRef);
+            }
             $odooRes = cidp_odoo_push_invoice($pdo, $inv_num);
             $odooNote = !empty($odooRes['ok'])
                 ? (" Tersinkron otomatis ke Odoo (" . htmlspecialchars($odooRes['odoo_move_name'] ?? $inv_num) . ").")
@@ -214,7 +217,7 @@ $billing_info = [
                     <?php if (empty($smart_invoices)): ?>
                         <tr><td colspan="8" class="py-4 text-center text-slate-400">Belum ada faktur terbit.</td></tr>
                     <?php else: foreach ($smart_invoices as $si):
-                        $hnd = (float)($si['lolo_amount'] ?? 0) + (float)($si['storage_amount'] ?? 0) + (float)($si['cfs_amount'] ?? 0) + (float)($si['reefer_amount'] ?? 0);
+                        $hnd = (float)($si['lolo_amount'] ?? 0) + (float)($si['storage_amount'] ?? 0) + (float)($si['cfs_amount'] ?? 0) + (float)($si['reefer_amount'] ?? 0) + (float)($si['reefer_power_amount'] ?? 0);
                         $dd  = (float)($si['demurrage_amount'] ?? 0) + (float)($si['detention_amount'] ?? 0);
                         $rep = (float)($si['cleaning_repair_amount'] ?? 0);
                         $paid = ($si['payment_status'] === 'PAID');
@@ -268,15 +271,15 @@ $billing_info = [
         </div>
     </div>
     <script>
-    window.paySmartInvoice = function(invId, ctr, btn) {
+    window.paySmartInvoice = function(invId, ctr, btn, invNo) {
         return window.cidpTriggerAction({
             title: 'Picu Callback Pembayaran Lunas (Payment Gateway)',
-            target: ctr + ' • Invoice #' + invId,
-            message: 'Konfirmasi pelunasan tagihan kontainer ' + ctr + ' dan lepas blokir BILLING_UNPAID tanpa me-refresh halaman?',
+            target: (invNo ? invNo + ' • ' : '') + (ctr || 'Invoice #' + invId),
+            message: 'Konfirmasi pelunasan tagihan ' + (invNo || ('#' + invId)) + ' (' + ctr + ') dan lepas blokir BILLING_UNPAID tanpa me-refresh halaman?',
             confirmText: 'Ya, Lunasi',
             cancelText: 'Tidak',
             btn: btn,
-            payload: { action: 'pay_invoice_smart', invoice_id: invId, container_number: ctr }
+            payload: { action: 'pay_invoice_smart', invoice_id: invId, invoice_number: invNo || '', container_number: ctr || '' }
         });
     };
     </script>
@@ -439,13 +442,9 @@ $billing_info = [
                                     </a>
                                     <?php endif; ?>
                                     <?php if ($inv['status'] !== 'Lunas'): ?>
-                                    <form method="POST" data-confirm="Konfirmasi pelunasan faktur <?= htmlspecialchars($inv['no']) ?>? Status komersial untuk Gate-Out akan otomatis disetujui." data-confirm-title="Konfirmasi Pelunasan Billing" data-confirm-target="<?= htmlspecialchars($inv['no']) ?>" data-confirm-tone="primary" class="inline">
-                                        <input type="hidden" name="billing_action" value="pay_invoice">
-                                        <input type="hidden" name="invoice_number" value="<?= $inv['no'] ?>">
-                                        <button type="submit" class="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-colors flex items-center justify-center shadow-2xs cursor-pointer" title="Konfirmasi Bayar (Set LUNAS)">
-                                            <i class="fa-solid fa-check text-[10px]"></i>
-                                        </button>
-                                    </form>
+                                    <button type="button" onclick="paySmartInvoice(<?= (int)($inv['id'] ?? 0) ?>, '<?= htmlspecialchars($inv['ctr'] ?? '', ENT_QUOTES) ?>', this, '<?= htmlspecialchars($inv['no'], ENT_QUOTES) ?>')" class="w-6 h-6 rounded-md bg-emerald-50 text-emerald-700 hover:bg-emerald-600 hover:text-white transition-colors flex items-center justify-center shadow-2xs cursor-pointer" title="Konfirmasi Bayar (Set LUNAS tanpa reload)">
+                                        <i class="fa-solid fa-check text-[10px]"></i>
+                                    </button>
                                     <?php else: ?>
                                     <span class="w-6 h-6 rounded-md bg-emerald-100 text-emerald-800 flex items-center justify-center text-[10px]" title="Faktur Telah Lunas">
                                         <i class="fa-solid fa-badge-check"></i>

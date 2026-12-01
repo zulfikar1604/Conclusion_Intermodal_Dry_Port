@@ -38,18 +38,22 @@ $blkCenterMap = [
     'B'      => [490.0, 250.0, 'RTG-03'],
     'C'      => [270.0, 470.0, 'RTG-04'],
     'D'      => [490.0, 470.0, 'RTG-05'],
-    'E'      => [770.0, 470.0, null],
-    'DG'     => [770.0, 470.0, null],
-    'REEFER' => [770.0, 250.0, null],
-    'EMPTY'  => [270.0, 545.0, 'RS-04'],
+    'E'      => [770.0, 470.0, 'RS-02'],
+    'DG'     => [770.0, 470.0, 'RS-02'],
+    'REEFER' => [770.0, 250.0, 'RS-03'],
+    'EMPTY'  => [1005.0, 250.0, 'RS-04'],
 ];
 
 $updateEquipGps = static function (PDO $pdo, string $eqId, string $blk, int $bay, int $row) use ($blkCenterMap): void {
     $bcInfo = $blkCenterMap[$blk] ?? [350.0, 300.0, null];
-    $relX = $bcInfo[0] + ((($bay - 1) % 5) - 2) * 20.0;
-    $relY = $bcInfo[1] + ((($row - 1) % 4) - 1.5) * 16.0;
+    $colIdx = ($bay - 1) % 3;
+    $rowIdx = ($row - 1) % 4;
+    // Skala eksak 3D Digital Twin: offsetX = (colIdx-1)*14.5m -> SVG (1200/340), offsetZ = (rowIdx-1.5)*9.5m -> SVG (760/215)
+    $relX = round($bcInfo[0] + ($colIdx - 1) * 51.18, 1);
+    $relY = round($bcInfo[1] + ($rowIdx - 1.5) * 33.58, 1);
+    $isYardRtg = in_array($eqId, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true);
     $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
-        ->execute([$blk, $relX, $relY, $eqId]);
+        ->execute([$blk, $relX, $isYardRtg ? $bcInfo[1] : $relY, $eqId]);
     if (!empty($bcInfo[2]) && $bcInfo[2] !== $eqId) {
         $pdo->prepare("UPDATE equipment SET status = 'operating', last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
             ->execute([$blk, $relX, $bcInfo[1], $bcInfo[2]]);
@@ -62,8 +66,9 @@ try {
     $toBay   = max(1, (int)($in['to_bay'] ?? 1));
     $toRow   = max(1, (int)($in['to_row'] ?? 1));
     $toTier  = max(1, (int)($in['to_tier'] ?? 1));
-    $eqId    = strtoupper(trim((string)($in['equipment_id'] ?? 'RS-01')));
-    $opName  = trim((string)($in['operator_name'] ?? 'Juan Gamaliel'));
+    $eqIdRaw = strtoupper(trim((string)($in['equipment_id'] ?? '')));
+    $opRaw   = trim((string)($in['operator_name'] ?? ''));
+    $resolveBlk = ($action === 'pick_for_outbound') ? '' : $toBlock;
 
     if ($ctr === '') {
         yard_json_out(['success' => false, 'message' => 'Nomor kontainer (ISO 6346) wajib dipilih.'], 400);
@@ -75,6 +80,12 @@ try {
     if (!$cur) {
         yard_json_out(['success' => false, 'message' => "Kontainer {$ctr} tidak ditemukan di basis data."], 404);
     }
+    if ($resolveBlk === '') {
+        $resolveBlk = strtoupper(trim((string)($cur['block'] ?: 'A')));
+    }
+    $blkRule = cidp_resolve_block_operator($pdo, $resolveBlk, $eqIdRaw !== '' ? $eqIdRaw : null, $opRaw !== '' ? $opRaw : null);
+    $eqId    = $blkRule['equipment_id'];
+    $opName  = $blkRule['operator_name'];
 
     if ($action === 'recommend_slot') {
         $prefBlk = trim((string)($in['preferred_block'] ?? ''));
@@ -145,21 +156,24 @@ try {
         $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE id = ?")
             ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $nextStat, $cur['id']]);
 
-        // Pastikan Work Order tercatat di tabel work_orders
+        // Pastikan Work Order tercatat di tabel work_orders memakai Alat & Operator otomatis sesuai Blok tujuan
+        $woRule = cidp_resolve_block_operator($pdo, $val['block']);
         $woNo = 'WO-YRD-' . date('His') . '-' . rand(10, 99);
         $woType = ($nextStat === 'on_rail') ? 'UNLOAD_RAIL_TO_YARD' : 'UNLOAD_TRUCK_TO_YARD';
-        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, status, notes)
-            VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, 'RS-01', 'QUEUED', ?)")
-            ->execute([$woNo, $ctr, $woType, $nextStat === 'on_rail' ? 'SIDING_KA' : 'GATE_IN', $val['block'], $val['bay'], $val['row'], $val['tier'], "Alokasi slot Yard Planner ({$val['code']})"]);
+        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
+            VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
+            ->execute([$woNo, $ctr, $woType, $nextStat === 'on_rail' ? 'SIDING_KA' : 'GATE_IN', $val['block'], $val['bay'], $val['row'], $val['tier'], $woRule['equipment_id'], $woRule['operator_name'], "Alokasi slot Yard Planner ({$val['code']} • Auto: {$woRule['equipment_id']} / {$woRule['operator_name']})"]);
 
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('SLOT_ASSIGNED', ?, 'GATE', ?, ?, ?, ?, ?, 0, ?, NOW())")
-            ->execute([$ctr, $val['block'], $val['bay'], $val['row'], $val['tier'], $planner, "Yard Planner ({$planner}) mengalokasikan slot {$val['code']} -> Work Order {$woNo} dikirim ke halaman Alat Berat."]);
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('SLOT_ASSIGNED', ?, ?, 'GATE', ?, ?, ?, ?, ?, 0, ?, NOW())")
+            ->execute([$ctr, $woRule['equipment_id'], $val['block'], $val['bay'], $val['row'], $val['tier'], $planner, "Yard Planner ({$planner}) mengalokasikan slot {$val['code']} -> Work Order {$woNo} ditugaskan otomatis ke {$woRule['equipment_id']} ({$woRule['operator_name']})."]);
 
         $state = get_live_twin_state($pdo, true);
         yard_json_out([
             'success' => true,
-            'message' => "Slot {$val['code']} berhasil ditetapkan untuk {$ctr}. Work Order Lift-Off telah dikirim ke halaman Alat Berat!",
+            'message' => "Slot {$val['code']} ditetapkan untuk {$ctr}. Tugas otomatis diarahkan ke {$woRule['equipment_id']} (Operator: {$woRule['operator_name']})!",
             'slot' => $val['code'],
+            'assigned_equipment' => $woRule['equipment_id'],
+            'assigned_operator' => $woRule['operator_name'],
             'gravity_warning' => $val['gravity_warning'],
             'state' => $state
         ]);

@@ -10,6 +10,7 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
 
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
+require_once __DIR__ . '/dryport_flow_engine.php';
 require_once __DIR__ . '/oauth_helper.php';
 require_once __DIR__ . '/odoo_sync_helper.php';
 global $pdo;
@@ -583,14 +584,22 @@ try {
                 );
             }
 
-            $stmt = $pdo->prepare("UPDATE containers SET customs_status = ? WHERE container_number = ?");
-            $stmt->execute([$status, $container_no]);
+            $stmt = $pdo->prepare("UPDATE containers SET customs_status = ?, sppb_npe_no = CASE WHEN ? = 'SPPB_CLEARED' THEN COALESCE(NULLIF(sppb_npe_no,''), ?) ELSE sppb_npe_no END WHERE container_number = ?");
+            $stmt->execute([$status, $status, $sppb_no, $container_no]);
 
-            // Propagasi ke CFS: SPPB cleared membuka palet & job; status lain menahan
+            // Propagasi ke CFS & customs_docs + recompute hold SSoT
             if ($status === 'SPPB_CLEARED') {
                 $pdo->prepare("UPDATE cfs_pallets SET customs_status = 'CLEARED', status = 'IN_RACK' WHERE container_origin = ? AND status IN ('IN_RACK','HOLD')")->execute([$container_no]);
                 $pdo->prepare("UPDATE cfs_jobs SET customs_status = 'SPPB_CLEARED', status = IF(status = 'HOLD', 'IN_PROGRESS', status) WHERE container_number = ?")->execute([$container_no]);
+                $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = NOW() WHERE container_number = ? AND wo_type = 'MOVE_TO_INSPECTION' AND status IN ('QUEUED','IN_PROGRESS')")->execute([$container_no]);
+                $pdo->prepare("INSERT INTO customs_docs (container_number, doc_type, doc_number, lane, tax_paid, clearance_type, clearance_number, status, cleared_at)
+                    VALUES (?, 'PIB', ?, 'GREEN', 1, 'SPPB', ?, 'CLEARED', NOW())
+                    ON DUPLICATE KEY UPDATE tax_paid = 1, clearance_type = 'SPPB', clearance_number = VALUES(clearance_number), status = 'CLEARED', cleared_at = NOW()")
+                    ->execute([$container_no, 'PIB-' . rand(1000, 9999), $sppb_no]);
                 cfs_sync_master_lokasi($pdo);
+            }
+            if (function_exists('cidp_recompute_container_holds')) {
+                cidp_recompute_container_holds($pdo, $container_no);
             }
 
             // Log event
@@ -1050,33 +1059,48 @@ try {
         // 19. XRAY_SCAN_RESULT (Hi-Co Gantry X-Ray 6 MeV Zona 5 Bea Cukai)
         // =====================================================================
         case 'XRAY_SCAN_RESULT':
-            $container_no = $p['container_number'];
+            $container_no = strtoupper(trim((string)($p['container_number'] ?? '')));
             $scanMode = strtoupper(trim((string)($p['scan_result'] ?? ($p['result'] ?? 'CLEAR'))));
-            $isAnomaly = in_array($scanMode, ['ANOMALY', 'SUSPICIOUS', 'CONTRABAND'], true);
+            $isAnomaly = in_array($scanMode, ['ANOMALY', 'SUSPICIOUS', 'CONTRABAND', 'HAZMAT_UNDECLARED'], true);
 
             if ($isAnomaly) {
-                $pdo->prepare("UPDATE containers SET customs_status = 'RED_LANE_CHECK', block = 'E' WHERE container_number = ?")->execute([$container_no]);
-                $note = "Gantry X-Ray 6 MeV mendeteksi anomali densitas kargo -> Dialihkan ke Jalur Merah / Behandle Blok E.";
-                $tri_flow_log['physical'] = "Kontainer {$container_no} ditahan di kanopi Behandle Zona 5 / Blok E";
-                $tri_flow_log['information'] = "Status kepabeanan berubah otomatis menjadi RED_LANE_CHECK";
-                $tri_flow_log['financial'] = "Interlock gate-out aktif selama pemeriksaan fisik SPJM";
+                $xrDec = cidp_apply_ceisa_risk_decision($pdo, $container_no, [
+                    'xray_anomaly'  => true,
+                    'hazmat_lartas' => ($scanMode === 'HAZMAT_UNDECLARED'),
+                    'source'        => 'GANTRY-XRAY-6MEV',
+                ]);
+                $woTxt = !empty($xrDec['wo_number']) ? " Work Order {$xrDec['wo_number']} menuju {$xrDec['target_slot']} diterbitkan." : '';
+                $note = "Gantry X-Ray 6 MeV mendeteksi anomali densitas kargo ({$scanMode}) -> SPJM {$xrDec['spjm_no']} (Skor {$xrDec['score']}/100).{$woTxt}";
+                $tri_flow_log['physical'] = "Work Order relokasi {$container_no} ke Kanopi Behandle Zona 5 / Blok E aktif";
+                $tri_flow_log['information'] = "CEISA 4.0 menetapkan RED_LANE_CHECK ({$xrDec['spjm_no']} • Skor {$xrDec['score']}/100)";
+                $tri_flow_log['financial'] = "Biaya pemeriksaan fisik Behandle dibukukan & Gate-Out terkunci";
                 $decision_summary = [
-                    'verdict' => 'HOLD_PHYSICAL_BEHANDLE',
-                    'rule'    => 'Hi-Co X-Ray 6 MeV Density Anomaly Interlock',
-                    'reason'  => "Citra radiografi menunjukkan muatan tidak sesuai manifest ({$scanMode}).",
-                    'next_action' => "Laksanakan stripping pemeriksaan fisik & input LHP PFPB."
+                    'verdict'     => 'HOLD_PHYSICAL_BEHANDLE',
+                    'rule'        => 'Hi-Co X-Ray 6 MeV Density Anomaly Interlock',
+                    'reason'      => "Citra radiografi tidak sesuai manifest ({$scanMode}) • Skor Risiko {$xrDec['score']}/100.",
+                    'next_action' => "Eksekusi relokasi RS-02 ke Blok E, lakukan stripping fisik & setujui LHP PFPB."
                 ];
             } else {
-                $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED' WHERE container_number = ?")->execute([$container_no]);
-                $note = "Gantry X-Ray 6 MeV bersih (Homogenous & Match) -> Rilis SPPB_CLEARED.";
+                // Bila sedang tidak memiliki Work Order pindah Behandle yang menggantung, terbitkan SPPB X-Ray Clear
+                $sppbXr = 'SPPB-XR-' . date('ymd') . '-' . rand(100, 999);
+                $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED', sppb_npe_no = COALESCE(NULLIF(sppb_npe_no,''), ?), customs_lane = CASE WHEN COALESCE(customs_lane,'NONE') = 'NONE' THEN 'GREEN' ELSE customs_lane END WHERE container_number = ?")
+                    ->execute([$sppbXr, $container_no]);
+                $pdo->prepare("UPDATE cfs_jobs SET customs_status = 'SPPB_CLEARED' WHERE container_number = ?")->execute([$container_no]);
+                $pdo->prepare("UPDATE cfs_pallets SET customs_status = 'CLEARED' WHERE container_origin = ?")->execute([$container_no]);
+                $pdo->prepare("INSERT INTO customs_docs (container_number, doc_type, doc_number, lane, tax_paid, inspection_notes, clearance_type, clearance_number, status, cleared_at)
+                    VALUES (?, 'PIB', ?, 'GREEN', 1, 'Lolos Pemindaian Non-Intrusif Gantry X-Ray 6 MeV (Homogen & Sesuai Manifest)', 'SPPB', ?, 'CLEARED', NOW())
+                    ON DUPLICATE KEY UPDATE tax_paid = 1, inspection_notes = VALUES(inspection_notes), clearance_type = 'SPPB', clearance_number = VALUES(clearance_number), status = 'CLEARED', cleared_at = NOW()")
+                    ->execute([$container_no, 'PIB-' . rand(1000, 9999), $sppbXr]);
+                cidp_recompute_container_holds($pdo, $container_no);
+                $note = "Gantry X-Ray 6 MeV bersih (Homogenous & Match) -> Rilis {$sppbXr} (SPPB_CLEARED).";
                 $tri_flow_log['physical'] = "Kontainer {$container_no} lolos pemindaian X-Ray Zona 5";
-                $tri_flow_log['information'] = "Verifikasi citra bersih; status menjadi SPPB_CLEARED";
+                $tri_flow_log['information'] = "Verifikasi citra bersih; SPPB {$sppbXr} diterbitkan";
                 $tri_flow_log['financial'] = "Siap pelunasan & pelepasan Gate-Out";
                 $decision_summary = [
-                    'verdict' => 'XRAY_CLEAR_SPPB_RELEASE',
-                    'rule'    => 'Hi-Co X-Ray Non-Intrusive Inspection Clear',
-                    'reason'  => "Densitas citra radiografi sesuai manifest pemberitahuan.",
-                    'next_action' => "Kontainer dapat dirilis keluar atau dimuat ke KA Outbound."
+                    'verdict'     => 'XRAY_CLEAR_SPPB_RELEASE',
+                    'rule'        => 'Hi-Co X-Ray Non-Intrusive Inspection Clear',
+                    'reason'      => "Densitas citra radiografi sesuai manifest pemberitahuan ({$sppbXr}).",
+                    'next_action' => "Kontainer bebas tahanan pabean & siap rilis keluar."
                 ];
             }
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('XRAY_SCAN_6MEV', ?, 'XRAY-6MEV-Z5', ?, 0)")

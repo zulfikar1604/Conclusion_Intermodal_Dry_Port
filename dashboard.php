@@ -431,7 +431,7 @@ $tanggal_sekarang = get_localized_date($current_lang);
 
     <!-- Dashboard UI, Grid.js & Live Clock Scripts -->
     <script src="assets/vendor/gridjs/gridjs.umd.js?v=6.2.0"></script>
-    <script src="assets/js/cidp-grid.js?v=20261201a"></script>
+    <script src="assets/js/cidp-grid.js?v=20261201b"></script>
     <script src="assets/js/table-tools.js?v=20261201a"></script>
     <script src="assets/js/dashboard.js?v=20261118b"></script>
     <script src="assets/js/action-guard.js?v=20261201a"></script>

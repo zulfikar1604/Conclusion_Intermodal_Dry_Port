@@ -277,7 +277,7 @@ require_once __DIR__ . '/layout_master.php';
     </div>
 
     <!-- 3D Canvas Viewport & Floating HUD System (Dinamis & Bebas Tabrakan) -->
-    <div class="relative bg-gray-950 rounded-2xl overflow-hidden shadow-md border border-gray-800 h-[560px] sm:h-[620px] lg:h-[680px] xl:h-[740px] transition-all duration-300" id="simulatorViewportContainer">
+    <div class="relative bg-gray-950 rounded-2xl overflow-hidden shadow-md border border-gray-800 h-[65dvh] sm:h-[70dvh] lg:h-[calc(100dvh-185px)] min-h-[540px] transition-all duration-300" id="simulatorViewportContainer">
         
         <!-- WebGL Canvas Container -->
         <div id="webglCanvas" class="w-full h-full cursor-grab active:cursor-grabbing"></div>
@@ -4031,11 +4031,13 @@ function createRTGCraneModel(name, x, y, z) {
     const rtgMat = new THREE.MeshStandardMaterial({ color: 0x0170b9, roughness: 0.4 });
     const tyreMat = new THREE.MeshStandardMaterial({ color: 0x0f172a, roughness: 0.9 });
 
-    // 4 Tall Gantry Legs
+    // 4 Tall Gantry Legs (widened to ±9.5m for RTG-01 to span dual rail tracks + truck transfer lane)
+    const legSpanZ = (name === 'RTG-01') ? 9.5 : 7;
+    const beamSpanZ = (name === 'RTG-01') ? 21 : 16;
     const legGeo = new THREE.BoxGeometry(1.2, 18, 1.2);
     const legPositions = [
-        { x: -10, z: -7 }, { x: 10, z: -7 },
-        { x: -10, z: 7 },  { x: 10, z: 7 }
+        { x: -10, z: -legSpanZ }, { x: 10, z: -legSpanZ },
+        { x: -10, z:  legSpanZ }, { x: 10, z:  legSpanZ }
     ];
     legPositions.forEach(lp => {
         const leg = new THREE.Mesh(legGeo, rtgMat);
@@ -4051,18 +4053,18 @@ function createRTGCraneModel(name, x, y, z) {
         rtg.add(tyre);
     });
 
-    // Top Crossbeams (Span over track & yard)
+    // Top Crossbeams (Span over track & truck apron)
     const beamGeo = new THREE.BoxGeometry(22, 1.6, 1.6);
     const b1 = new THREE.Mesh(beamGeo, rtgMat);
-    b1.position.set(0, 18, -7);
+    b1.position.set(0, 18, -legSpanZ);
     rtg.add(b1);
 
     const b2 = new THREE.Mesh(beamGeo, rtgMat);
-    b2.position.set(0, 18, 7);
+    b2.position.set(0, 18, legSpanZ);
     rtg.add(b2);
 
     // Overhead Traversing Trolley & Hoist Cables
-    const trolleyGeo = new THREE.BoxGeometry(4, 1.2, 15);
+    const trolleyGeo = new THREE.BoxGeometry(4, 1.2, beamSpanZ);
     const trolleyMat = new THREE.MeshStandardMaterial({ color: 0xf59e0b });
     const trolley = new THREE.Mesh(trolleyGeo, trolleyMat);
     trolley.name = "rtgTrolley";
@@ -5781,142 +5783,228 @@ function triggerGateOut() {
 }
 
 // =============================================================================
-// AKSI 3: SIMULASI BONGKAR MUAT KA LOGISTIK OLEH RTG CRANE (MULTI-STAGE)
+// AKSI 3: SIMULASI BONGKAR MUAT KA LOGISTIK OLEH RTG CRANE + TRUK SHUTTLE
 // =============================================================================
 function triggerRailDischarge() {
     const rtg = equipmentMeshes['RTG-01'];
     if (!rtg || isAnimating) return;
 
     isAnimating = true;
-    focusLocation('rail', 'Alih Muat Kereta Api Logistik (RTG-01 Crane)', { x: 18, y: 0, z: LW('rail_siding').z }, 'RTG-01 & RAIL');
-    logTicker(`[RTG-01] Memulai alih muat kontainer dari Rangkaian Kereta Api...`);
+    const railZ = LW('rail_siding').z;
+    const apronZ = railZ + 9.2; // Lajur truk internal tepat di bawah span selatan RTG-01
+    let targetWagonIdx = 0;
+    let targetWagonX = 18;
+    if (Array.isArray(window.trainContainerBoxes) && window.trainContainerBoxes.length) {
+        const occIdx = window.trainContainerBoxes.findIndex(b => b && b.visible);
+        targetWagonIdx = occIdx >= 0 ? occIdx : 0;
+        const wPos = new THREE.Vector3();
+        if (window.trainContainerBoxes[targetWagonIdx]) {
+            window.trainContainerBoxes[targetWagonIdx].getWorldPosition(wPos);
+            targetWagonX = wPos.x;
+        }
+    }
+    focusLocation('rail', `Alih Muat Gerbong #0${targetWagonIdx + 1} (RTG-01 & Truk Internal)`, { x: targetWagonX, y: 0, z: railZ }, 'RTG-01 & RAIL');
+    logTicker(`[RAIL SIDING] Truk internal kosong menuju & mengantre di Gerbong #0${targetWagonIdx + 1} (X:${Math.round(targetWagonX)}) untuk bongkar KA oleh RTG-01...`);
 
+    // Pastikan RTG-01 berada pada pusat rel & truk
+    rtg.position.z = railZ + 2.5;
     const trolley = rtg.getObjectByName('rtgTrolley');
     const spreader = rtg.getObjectByName('rtgSpreader');
 
-    // 1. RTG Gantry bergeser ke gerbong 1 (X = 18)
+    // Buat truk shuttle sementara untuk demonstrasi bongkar gerbong KA -> sasis truk -> Blok D
+    const shuttleGrp = new THREE.Group();
+    const shChassis = new THREE.Mesh(new THREE.BoxGeometry(12.6, 0.45, 2.45), new THREE.MeshStandardMaterial({ color: 0x334155, roughness: 0.6 }));
+    shChassis.position.set(-0.6, 1.25, 0);
+    const shCab = new THREE.Mesh(new THREE.BoxGeometry(2.8, 2.6, 2.35), new THREE.MeshStandardMaterial({ color: 0x0d9488, roughness: 0.35 }));
+    shCab.position.set(5.4, 2.15, 0);
+    shuttleGrp.add(shChassis, shCab);
+    shuttleGrp.position.set(targetWagonX - 42, 0, apronZ);
+    scene.add(shuttleGrp);
+
+    // Truk shuttle meluncur & antri tepat sejajar gerbong target di bawah gawang RTG-01
+    new TWEEN.Tween(shuttleGrp.position)
+        .to({ x: targetWagonX }, dur(1350))
+        .easing(TWEEN.Easing.Quadratic.Out)
+        .start();
+
+    // 1. RTG Gantry bergeser ke gerbong target (X = targetWagonX) & trolley ke atas gerbong KA (Z = +1.0)
     new TWEEN.Tween(rtg.position)
-        .to({ x: 18 }, dur(1400))
+        .to({ x: targetWagonX }, dur(1400))
         .easing(TWEEN.Easing.Quadratic.InOut)
         .onComplete(() => {
-            logTicker(`[RTG-01] Menurunkan spreader teleskopik ke arah gerbong datar KA di X: 18...`);
-            
-            // 2. Turunkan spreader ke kontainer gerbong KA (Y: 12 -> 3.2)
+            logTicker(`[RTG-01] Truk internal siap di Gerbong #0${targetWagonIdx + 1}. Spreader turun ke kontainer KA...`);
+            if (trolley) trolley.position.z = 1.0;
+            if (spreader) spreader.position.z = 1.0;
+
             if (spreader) {
                 new TWEEN.Tween(spreader.position)
-                    .to({ y: 3.2 }, dur(1000))
+                    .to({ y: 3.4 }, dur(950))
                     .easing(TWEEN.Easing.Quadratic.InOut)
                     .onComplete(() => {
                         playSimSound('twistlock');
-                        logTicker(`[RTG-01 TWISTLOCK] Spreader mengunci 4 sudut peti kemas KA.`);
-                        
+                        logTicker(`[RTG-01 TWISTLOCK] Spreader mengunci kontainer di atas Gerbong #0${targetWagonIdx + 1}.`);
+
                         setTimeout(() => {
-                            // --- SECARA FISIK DIANGKAT DARI GERBONG KA (GERBONG MENJADI KOSONG) ---
-                            if (window.trainContainerBoxes && window.trainContainerBoxes[1]) {
-                                window.trainContainerBoxes[1].visible = false;
-                                logTicker(`[FISIK KA] Gerbong datar #2 kini KOSONG (kontainer diangkat oleh RTG-01).`);
+                            if (window.trainContainerBoxes && window.trainContainerBoxes[targetWagonIdx]) {
+                                window.trainContainerBoxes[targetWagonIdx].visible = false;
+                                logTicker(`[FISIK KA] Kontainer diangkat RTG-01 dari Gerbong datar #0${targetWagonIdx + 1}.`);
                             }
 
-                            // Buat mesh kontainer yang tergantung langsung di bawah Spreader RTG!
                             const carriedRailBox = createContainerMesh(12.0, 2.60, 2.44, SHIPPING_COLORS['Evergreen'], 'KAIU8821940');
                             carriedRailBox.position.set(0, -1.6, 0);
                             spreader.add(carriedRailBox);
 
-                            // 3. Angkat kontainer ke atas (Y: 3.2 -> 13)
+                            // 3. Angkat kontainer & geser trolley ke atas sasis truk shuttle (Z = +6.7)
                             new TWEEN.Tween(spreader.position)
-                                .to({ y: 13 }, dur(1000))
+                                .to({ y: 13.0 }, dur(950))
                                 .easing(TWEEN.Easing.Quadratic.InOut)
                                 .onComplete(() => {
-                                    logTicker(`[RTG-01 TROLLEY] Trolley melintasi gantry membawa peti kemas menuju buffer yard...`);
-                                    
-                                    // 4. Trolley & Spreader bergeser melintang ke arah buffer yard (Z: 0 -> 8)
+                                    logTicker(`[RTG-01 TROLLEY] Trolley menggeser kontainer ke atas sasis truk internal yang antri...`);
                                     if (trolley) {
-                                        new TWEEN.Tween(trolley.position)
-                                            .to({ z: 8 }, dur(1200))
-                                            .easing(TWEEN.Easing.Quadratic.InOut)
-                                            .start();
+                                        new TWEEN.Tween(trolley.position).to({ z: 6.7 }, dur(1100)).easing(TWEEN.Easing.Quadratic.InOut).start();
                                     }
                                     new TWEEN.Tween(spreader.position)
-                                        .to({ z: 8 }, dur(1200))
+                                        .to({ z: 6.7 }, dur(1100))
                                         .easing(TWEEN.Easing.Quadratic.InOut)
                                         .onComplete(() => {
-                                            // 5. Turunkan kontainer ke slot buffer yard (Y: 13 -> 1.5)
+                                            // 4. Turunkan kontainer tepat ke sasis truk shuttle
                                             new TWEEN.Tween(spreader.position)
-                                                .to({ y: 1.5 }, dur(1000))
+                                                .to({ y: 4.5 }, dur(950))
                                                 .easing(TWEEN.Easing.Quadratic.InOut)
                                                 .onComplete(() => {
                                                     playSimSound('thud');
                                                     playSimSound('twistlock');
 
-                                                    // Sandbox 3D Rail Discharge (Read-Only, tanpa mutasi MySQL)
-                                                    setTimeout(() => {
-                                                        const cNum = 'KAIU' + Math.floor(1000000 + Math.random() * 8999999);
-                                                        const slotD = findOpenSandboxSlot('D');
-                                                        const toBlk = slotD.block;
-                                                        const toBay = slotD.bay;
-                                                        const toRow = slotD.row;
-                                                        const toTier = slotD.tier;
+                                                    // Pindahkan kontainer ke sasis truk internal
+                                                    spreader.remove(carriedRailBox);
+                                                    carriedRailBox.position.set(-0.6, 2.65, 0);
+                                                    shuttleGrp.add(carriedRailBox);
+                                                    logTicker(`[TRUK INTERNAL] Kontainer mendarat di sasis truk internal & diangkut menuju Blok D!`);
 
-                                                        showToast('Alih Muat KA Sandbox 3D', `Kontainer ${cNum} diturunkan RTG-01 ke ${toBlk}-${toBay}-${toRow}-${toTier} (Sandbox Read-Only).`, 'success');
+                                                    // Angkat spreader kosong & kembalikan trolley
+                                                    new TWEEN.Tween(spreader.position).to({ y: 12.5 }, dur(750)).start();
+                                                    if (trolley) new TWEEN.Tween(trolley.position).to({ z: 0 }, dur(850)).start();
+                                                    new TWEEN.Tween(spreader.position).to({ z: 0 }, dur(850)).start();
 
-                                                        // --- SECARA FISIK DITAMBAHKAN KE LAPANGAN BUFFER YARD ---
-                                                        const bPos = getSlotWorldPosition(toBlk, toBay, toRow, toTier, false);
+                                                    const slotD = findOpenSandboxSlot('D');
+                                                    const toBlk = slotD.block, toBay = slotD.bay, toRow = slotD.row, toTier = slotD.tier;
+                                                    const bPos = getSlotWorldPosition(toBlk, toBay, toRow, toTier, false);
+                                                    const rtg5 = equipmentMeshes['RTG-05'];
+                                                    const t5 = rtg5 ? rtg5.getObjectByName('rtgTrolley') : null;
+                                                    const sp5 = rtg5 ? rtg5.getObjectByName('rtgSpreader') : null;
+                                                    const laneZ5 = -4.5;
+                                                    const bayX5 = rtg5 ? Math.max(-108, Math.min(-20, bPos.x)) : bPos.x;
 
-                                                        // Lepas dari spreader RTG dan tempatkan di koordinat slot dunia!
-                                                        spreader.remove(carriedRailBox);
-                                                        carriedRailBox.position.set(bPos.x, bPos.y, bPos.z);
-                                                        carriedRailBox.rotation.set(0, 0, 0);
-                                                        scene.add(carriedRailBox);
+                                                    // RTG-05 bergerak lebih dulu ke Bay target & arahkan trolley ke lajur truk (-4.5)
+                                                    if (rtg5) {
+                                                        new TWEEN.Tween(rtg5.position).to({ x: bayX5 }, dur(1800)).easing(TWEEN.Easing.Quadratic.InOut).start();
+                                                        const trLocalZ = laneZ5 - rtg5.position.z;
+                                                        if (t5) new TWEEN.Tween(t5.position).to({ z: trLocalZ }, dur(1400)).easing(TWEEN.Easing.Quadratic.InOut).start();
+                                                        if (sp5) new TWEEN.Tween(sp5.position).to({ z: trLocalZ, y: 12.8 }, dur(1400)).easing(TWEEN.Easing.Quadratic.InOut).start();
+                                                    }
 
-                                                        carriedRailBox.userData = {
-                                                            container_number: cNum,
-                                                            size_type: '40FT HIGH CUBE',
-                                                            cargo_type: 'dry',
-                                                            block: toBlk,
-                                                            bay: toBay,
-                                                            row: toRow,
-                                                            tier: toTier,
-                                                            owner_company: 'PT Kereta Api Logistik',
-                                                            gross_weight_kg: 26400,
-                                                            rfid_tag: 'RFID-CTR-' + cNum.slice(-3),
-                                                            customs_status: 'SPPB_CLEARED',
-                                                            status: 'in_yard'
-                                                        };
-                                                        containerMeshes[cNum] = carriedRailBox;
+                                                    // Truk internal melaju via koridor tengah -> lajur RTG Blok D tepat di Bay target
+                                                    new TWEEN.Tween(shuttleGrp.position)
+                                                        .to({ x: -4.0 }, dur(1100))
+                                                        .easing(TWEEN.Easing.Quadratic.InOut)
+                                                        .onComplete(() => {
+                                                            shuttleGrp.rotation.y = -Math.PI / 2;
+                                                            new TWEEN.Tween(shuttleGrp.position)
+                                                                .to({ z: laneZ5 }, dur(1100))
+                                                                .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                .onComplete(() => {
+                                                                    shuttleGrp.rotation.y = Math.PI;
+                                                                    new TWEEN.Tween(shuttleGrp.position)
+                                                                        .to({ x: bayX5 }, dur(1100))
+                                                                        .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                        .onComplete(() => {
+                                                                            const finishPlacement = () => {
+                                                                                const cNum = 'KAIU' + Math.floor(1000000 + Math.random() * 8999999);
+                                                                                carriedRailBox.position.set(bPos.x, bPos.y, bPos.z);
+                                                                                carriedRailBox.rotation.set(0, 0, 0);
+                                                                                scene.add(carriedRailBox);
+                                                                                carriedRailBox.userData = {
+                                                                                    container_number: cNum, size_type: '40FT HIGH CUBE', cargo_type: 'dry',
+                                                                                    block: toBlk, bay: toBay, row: toRow, tier: toTier,
+                                                                                    owner_company: 'PT Kereta Api Logistik', gross_weight_kg: 26400,
+                                                                                    rfid_tag: 'RFID-CTR-' + cNum.slice(-3), customs_status: 'SPPB_CLEARED', status: 'in_yard'
+                                                                                };
+                                                                                containerMeshes[cNum] = carriedRailBox;
+                                                                                scene.remove(shuttleGrp);
 
-                                                        logTicker(`[SANDBOX BUFFER] Peti kemas ${cNum} ditempatkan di ${toBlk}-${toBay}-${toRow}-${toTier} (Read-Only).`);
+                                                                                showToast('Alih Muat KA → RTG-05 Blok D', `Kontainer ${cNum} ditumpuk oleh RTG-05 ke ${toBlk}-B0${toBay}-R0${toRow}-T${toTier}.`, 'success');
+                                                                                logTicker(`[RTG-05 BLOK D] Peti kemas ${cNum} diangkat dari truk internal & ditumpuk di ${toBlk}-B0${toBay}-R0${toRow}-T${toTier}.`);
 
-                                                        // 6. Angkat spreader kembali & pulihkan posisi RTG
-                                                        new TWEEN.Tween(spreader.position)
-                                                            .to({ y: 12 }, dur(800))
-                                                            .easing(TWEEN.Easing.Quadratic.InOut)
-                                                            .onComplete(() => {
-                                                                if (trolley) {
-                                                                    new TWEEN.Tween(trolley.position).to({ z: 0 }, dur(900)).start();
-                                                                }
-                                                                new TWEEN.Tween(spreader.position).to({ z: 0 }, dur(900)).start();
+                                                                                new TWEEN.Tween(rtg.position)
+                                                                                    .to({ x: 0 }, dur(900))
+                                                                                    .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                                    .onComplete(() => {
+                                                                                        isAnimating = false;
+                                                                                        refreshSandboxUI();
+                                                                                    })
+                                                                                    .start();
+                                                                            };
 
-                                                                new TWEEN.Tween(rtg.position)
-                                                                    .to({ x: 0 }, dur(1000))
-                                                                    .easing(TWEEN.Easing.Quadratic.InOut)
-                                                                    .onComplete(() => {
-                                                                        isAnimating = false;
-                                                                        refreshSandboxUI();
-                                                                    })
-                                                                    .start();
-                                                            })
-                                                            .start();
-                                                    }, dur(250));
+                                                                            if (!rtg5 || !sp5) {
+                                                                                shuttleGrp.remove(carriedRailBox);
+                                                                                finishPlacement();
+                                                                                return;
+                                                                            }
+                                                                            // RTG-05 menurunkan spreader -> ambil box dari truk shuttle -> geser trolley ke Row -> tumpuk!
+                                                                            new TWEEN.Tween(sp5.position)
+                                                                                .to({ y: 4.6 }, dur(700))
+                                                                                .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                                .onComplete(() => {
+                                                                                    playSimSound('twistlock');
+                                                                                    shuttleGrp.remove(carriedRailBox);
+                                                                                    carriedRailBox.position.set(0, -1.6, 0);
+                                                                                    carriedRailBox.rotation.set(0, 0, 0);
+                                                                                    sp5.add(carriedRailBox);
+
+                                                                                    new TWEEN.Tween(sp5.position)
+                                                                                        .to({ y: 13.0 }, dur(700))
+                                                                                        .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                                        .onComplete(() => {
+                                                                                            const slotLocalZ = bPos.z - rtg5.position.z;
+                                                                                            if (t5) new TWEEN.Tween(t5.position).to({ z: slotLocalZ }, dur(850)).easing(TWEEN.Easing.Quadratic.InOut).start();
+                                                                                            new TWEEN.Tween(sp5.position)
+                                                                                                .to({ z: slotLocalZ }, dur(850))
+                                                                                                .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                                                .onComplete(() => {
+                                                                                                    const dropY = Math.min(11.4, Math.max(4.6, bPos.y + 1.55));
+                                                                                                    new TWEEN.Tween(sp5.position)
+                                                                                                        .to({ y: dropY }, dur(700))
+                                                                                                        .easing(TWEEN.Easing.Quadratic.InOut)
+                                                                                                        .onComplete(() => {
+                                                                                                            playSimSound('thud');
+                                                                                                            sp5.remove(carriedRailBox);
+                                                                                                            new TWEEN.Tween(sp5.position).to({ y: 12.5 }, dur(650)).start();
+                                                                                                            finishPlacement();
+                                                                                                        })
+                                                                                                        .start();
+                                                                                                })
+                                                                                                .start();
+                                                                                        })
+                                                                                        .start();
+                                                                                })
+                                                                                .start();
+                                                                        })
+                                                                        .start();
+                                                                })
+                                                                .start();
+                                                        })
+                                                        .start();
                                                 })
                                                 .start();
                                         })
                                         .start();
                                 })
                                 .start();
-                        }, dur(800));
+                        }, dur(650));
                     })
                     .start();
             } else {
+                scene.remove(shuttleGrp);
                 isAnimating = false;
             }
         })
@@ -6130,8 +6218,8 @@ function toggleDynamicViewportHeight() {
     if (!container) return;
 
     if (isViewportExpanded) {
-        container.classList.remove('h-[560px]', 'sm:h-[620px]', 'lg:h-[680px]', 'xl:h-[740px]');
-        container.classList.add('h-[calc(100vh-140px)]', 'min-h-[680px]');
+        container.classList.remove('h-[65dvh]', 'sm:h-[70dvh]', 'lg:h-[calc(100dvh-185px)]', 'min-h-[540px]');
+        container.classList.add('h-[calc(100dvh-95px)]', 'min-h-[680px]');
         if (textEl) textEl.innerText = 'Layar Normal';
         if (btnEl) {
             btnEl.classList.add('bg-[#0170b9]', 'text-white', 'border-[#0170b9]');
@@ -6139,8 +6227,8 @@ function toggleDynamicViewportHeight() {
         }
         showToast('Mode Layar Dinamis', 'Layar 3D diperluas ke tinggi maksimal viewport kerja.', 'info');
     } else {
-        container.classList.remove('h-[calc(100vh-140px)]', 'min-h-[680px]');
-        container.classList.add('h-[560px]', 'sm:h-[620px]', 'lg:h-[680px]', 'xl:h-[740px]');
+        container.classList.remove('h-[calc(100dvh-95px)]', 'min-h-[680px]');
+        container.classList.add('h-[65dvh]', 'sm:h-[70dvh]', 'lg:h-[calc(100dvh-185px)]', 'min-h-[540px]');
         if (textEl) textEl.innerText = 'Layar Tinggi';
         if (btnEl) {
             btnEl.classList.remove('bg-[#0170b9]', 'text-white', 'border-[#0170b9]');

@@ -180,7 +180,7 @@ function ensure_integration_schema(PDO $pdo): void {
         container_number VARCHAR(20) NOT NULL,
         iso_code VARCHAR(10) NULL,
         size_type VARCHAR(30) NULL,
-        cargo_type ENUM('dry','reefer','dg','empty') NOT NULL DEFAULT 'dry',
+        cargo_type ENUM('dry','reefer','dg','lcl','empty') NOT NULL DEFAULT 'dry',
         owner_company VARCHAR(100) NULL,
         target_block VARCHAR(15) NULL,
         eta DATETIME NULL,
@@ -356,6 +356,7 @@ function ensure_integration_schema(PDO $pdo): void {
                 $stEq->execute([$fm['gps_x'], $fm['gps_y'], $fm['last_block'], $fm['equipment_id']]);
             }
         }
+        cidp_ensure_block_operator_rules($pdo);
 
         // Hidrasi idempoten reefer_telemetry jika kosong tetapi sudah ada reefer aktif di dalam yard
         $rtCnt = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry")->fetchColumn();
@@ -752,24 +753,52 @@ function sscc18_valid(string $s): bool {
 
 /** Akrual tagihan: tambahkan ke invoice PENDING yang sama (container + layanan), atau buat baru */
 function accrue_billing(PDO $pdo, string $container_no, string $service, string $field, float $amount): string {
-    $allowed = ['lolo_amount', 'storage_amount', 'reefer_power_amount', 'cfs_amount'];
+    $allowed = ['lolo_amount', 'storage_amount', 'reefer_power_amount', 'reefer_amount', 'cfs_amount', 'cleaning_repair_amount', 'demurrage_amount', 'detention_amount'];
     if (!in_array($field, $allowed, true)) throw new Exception("Kolom billing tidak valid: {$field}");
+    if (!function_exists('cidp_accrue_smart_invoice')) {
+        $flowPath = __DIR__ . '/dryport_flow_engine.php';
+        if (is_file($flowPath)) {
+            require_once $flowPath;
+        }
+    }
+    $cat = (stripos($service, 'rail') !== false || stripos($service, 'kereta') !== false || stripos($service, 'ka ') !== false)
+        ? 'RAIL_LOADING'
+        : (($field === 'storage_amount' || $field === 'demurrage_amount') ? 'DEMURRAGE_STORAGE'
+            : (($field === 'cfs_amount') ? 'CFS_HANDLING'
+                : (($field === 'reefer_power_amount' || $field === 'reefer_amount') ? 'REEFER_MONITORING'
+                    : (($field === 'cleaning_repair_amount' || $field === 'detention_amount') ? 'DETENTION_AND_EOR' : 'TERMINAL_HANDLING'))));
+
+    if (function_exists('cidp_accrue_smart_invoice')) {
+        $invNo = cidp_accrue_smart_invoice($pdo, $container_no, [
+            'category'     => $cat,
+            'service_type' => $service,
+            'column'       => ($field === 'reefer_power_amount') ? 'reefer_amount' : $field,
+            'amount'       => $amount,
+        ]);
+        if (function_exists('cidp_recompute_container_holds') && $container_no !== '' && $container_no !== '-') {
+            cidp_recompute_container_holds($pdo, $container_no);
+        }
+        return $invNo;
+    }
+
     $q = $pdo->prepare("SELECT id, invoice_number FROM billing_invoices WHERE container_number = ? AND service_type = ? AND payment_status = 'PENDING' LIMIT 1");
     $q->execute([$container_no, $service]);
     $inv = $q->fetch(PDO::FETCH_ASSOC);
+    $ppnAdd = round($amount * 0.11, 2);
+    $totAdd = round($amount + $ppnAdd, 2);
     if ($inv) {
-        $pdo->prepare("UPDATE billing_invoices SET $field = COALESCE($field,0) + ?, total_amount = COALESCE(total_amount,0) + ? WHERE id = ?")
-            ->execute([$amount, $amount, $inv['id']]);
+        $pdo->prepare("UPDATE billing_invoices SET $field = COALESCE($field,0) + ?, subtotal = COALESCE(subtotal,0) + ?, tax_ppn = COALESCE(tax_ppn,0) + ?, total_amount = COALESCE(total_amount,0) + ? WHERE id = ?")
+            ->execute([$amount, $amount, $ppnAdd, $totAdd, $inv['id']]);
         cidp_odoo_push_invoice($pdo, (string)$inv['invoice_number']);
         return $inv['invoice_number'];
     }
-    $own = $pdo->prepare("SELECT owner_company FROM containers WHERE container_number = ?");
+    $own = $pdo->prepare("SELECT COALESCE(NULLIF(consignee_shipper,''), NULLIF(owner_company,''), 'Customer') FROM containers WHERE container_number = ? LIMIT 1");
     $own->execute([$container_no]);
     $customer = $own->fetchColumn() ?: 'Customer';
-    $pfx = ['lolo_amount' => 'L', 'storage_amount' => 'S', 'reefer_power_amount' => 'R', 'cfs_amount' => 'C'][$field];
+    $pfx = ['lolo_amount' => 'L', 'storage_amount' => 'S', 'reefer_power_amount' => 'R', 'reefer_amount' => 'R', 'cfs_amount' => 'C', 'cleaning_repair_amount' => 'E', 'demurrage_amount' => 'D', 'detention_amount' => 'T'][$field] ?? 'L';
     $no = 'INV-' . $pfx . '-' . date('Ymd') . '-' . substr(uniqid(), -4);
-    $pdo->prepare("INSERT INTO billing_invoices (invoice_number, container_number, customer_name, service_type, $field, total_amount, payment_status, payment_method, created_at) VALUES (?,?,?,?,?,?, 'PENDING', 'Bank Transfer (Mandiri H2H)', NOW())")
-        ->execute([$no, $container_no, $customer, $service, $amount, $amount]);
+    $pdo->prepare("INSERT INTO billing_invoices (invoice_number, container_number, customer_name, billable_party, service_type, invoice_category, $field, subtotal, tax_ppn, total_amount, payment_status, payment_method, issued_at, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,'PENDING','Bank Transfer (Mandiri H2H)',NOW(),NOW())")
+        ->execute([$no, $container_no, $customer, $customer, $service, $cat, $amount, $amount, $ppnAdd, $totAdd]);
     cidp_odoo_push_invoice($pdo, $no);
     return $no;
 }
@@ -1296,5 +1325,95 @@ function cidp_reset_all_to_pregate(PDO $pdo): array {
         'preadvice_seeded' => count($seed),
         'inside_terminal'  => 0,
         'message'          => 'Seluruh isi di dalam Dry Port telah dikosongkan (0 kontainer di Yard/CFS/Reefer, 0 tagihan, 0 riwayat). 30 kontainer & truk kini siap dari awal di Pre-Gate.'
+    ];
+}
+
+// =============================================================================
+// PENUGASAN OTOMATIS ALAT BERAT & OPERATOR BERDASARKAN BLOK (SSoT)
+// =============================================================================
+function cidp_default_block_operator_catalog(): array {
+    return [
+        'A'      => ['block_code' => 'A',      'zone_label' => 'Blok A — Laden Ekspor',           'equipment_id' => 'RS-01',  'operator_name' => 'Budi Santoso'],
+        'B'      => ['block_code' => 'B',      'zone_label' => 'Blok B — Laden Impor',            'equipment_id' => 'RS-02',  'operator_name' => 'Agus Setiawan'],
+        'C'      => ['block_code' => 'C',      'zone_label' => 'Blok C — Domestik Fast-Turn',     'equipment_id' => 'RTG-04', 'operator_name' => 'Wahyu Pratama'],
+        'D'      => ['block_code' => 'D',      'zone_label' => 'Blok D — Buffer Siding KA',       'equipment_id' => 'RTG-05', 'operator_name' => 'Fajar Nugroho'],
+        'E'      => ['block_code' => 'E',      'zone_label' => 'Blok E — Behandle / Karantina',   'equipment_id' => 'FL-02',  'operator_name' => 'Taufik Hidayat'],
+        'DG'     => ['block_code' => 'DG',     'zone_label' => 'Blok DG — Hazard IMDG B3',        'equipment_id' => 'RS-02',  'operator_name' => 'Agus Setiawan'],
+        'REEFER' => ['block_code' => 'REEFER', 'zone_label' => 'Blok Reefer — Cold Chain 380V',   'equipment_id' => 'RS-03',  'operator_name' => 'Rudi Hermawan'],
+        'EMPTY'  => ['block_code' => 'EMPTY',  'zone_label' => 'Blok Empty — Depo Kosong',        'equipment_id' => 'RS-04',  'operator_name' => 'Slamet Riyadi'],
+        'CFS'    => ['block_code' => 'CFS',    'zone_label' => 'Gudang CFS — Rampa D1–D5 LCL',    'equipment_id' => 'FL-01',  'operator_name' => 'Ahmad Fauzi'],
+        'RAIL'   => ['block_code' => 'RAIL',   'zone_label' => 'Rel Siding KA Pasoso (RMGC)',     'equipment_id' => 'RTG-01', 'operator_name' => 'Joko Susilo'],
+    ];
+}
+
+function cidp_ensure_block_operator_rules(PDO $pdo): void {
+    static $done = false;
+    if ($done) return;
+    $done = true;
+    try {
+        $pdo->exec("CREATE TABLE IF NOT EXISTS block_operator_assignments (
+            block_code VARCHAR(20) PRIMARY KEY,
+            zone_label VARCHAR(100) NOT NULL,
+            equipment_id VARCHAR(30) NOT NULL,
+            operator_name VARCHAR(100) NOT NULL,
+            updated_at DATETIME DEFAULT CURRENT_TIMESTAMP ON UPDATE CURRENT_TIMESTAMP
+        ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+        $ins = $pdo->prepare("INSERT IGNORE INTO block_operator_assignments (block_code, zone_label, equipment_id, operator_name) VALUES (?, ?, ?, ?)");
+        foreach (cidp_default_block_operator_catalog() as $r) {
+            $ins->execute([$r['block_code'], $r['zone_label'], $r['equipment_id'], $r['operator_name']]);
+        }
+    } catch (Throwable $e) {}
+}
+
+function cidp_get_block_operator_map(PDO $pdo): array {
+    cidp_ensure_block_operator_rules($pdo);
+    $map = cidp_default_block_operator_catalog();
+    try {
+        $rows = $pdo->query("SELECT block_code, zone_label, equipment_id, operator_name FROM block_operator_assignments")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $row) {
+            $k = strtoupper(trim((string)$row['block_code']));
+            if ($k !== '') {
+                $map[$k] = $row;
+            }
+        }
+    } catch (Throwable $e) {}
+    return $map;
+}
+
+function cidp_resolve_block_operator(PDO $pdo, string $blockCode, ?string $explicitEq = null, ?string $explicitOp = null): array {
+    $blk = strtoupper(trim($blockCode));
+    if ($blk === 'YARD' || $blk === '') $blk = 'A';
+    if ($blk === 'GATE_OUT' || $blk === 'GATE') $blk = 'A';
+
+    $map  = cidp_get_block_operator_map($pdo);
+    $rule = $map[$blk] ?? $map['A'];
+
+    $eqId = trim((string)($explicitEq ?? ''));
+    $opNm = trim((string)($explicitOp ?? ''));
+
+    if ($eqId === '') {
+        $eqId = $rule['equipment_id'];
+        if ($opNm === '') {
+            $opNm = $rule['operator_name'];
+        }
+    } elseif ($opNm === '') {
+        try {
+            $st = $pdo->prepare("SELECT operator_name FROM equipment WHERE equipment_id = ? LIMIT 1");
+            $st->execute([$eqId]);
+            $opNm = (string)($st->fetchColumn() ?: '');
+        } catch (Throwable $e) {}
+        if ($opNm === '') {
+            $opNm = $rule['operator_name'];
+        }
+    }
+
+    return [
+        'block'         => $blk,
+        'zone_label'    => $rule['zone_label'] ?? ("Blok {$blk}"),
+        'equipment_id'  => $eqId,
+        'operator_name' => $opNm,
+        'rule_eq'       => $rule['equipment_id'],
+        'rule_op'       => $rule['operator_name'],
     ];
 }
