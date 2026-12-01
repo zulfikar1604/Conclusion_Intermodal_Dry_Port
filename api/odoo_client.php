@@ -12,11 +12,11 @@ require_once __DIR__ . '/../config/connection.php';
 
 api_init_headers();
 
-// Konfigurasi Odoo Cloud dari config/app.php (dapat di-override via request jika diperlukan)
-$odoo_host = defined('ODOO_DEFAULT_HOST') ? ODOO_DEFAULT_HOST : 'https://conclusion-intermodal-dry-port.odoo.com';
-$odoo_db   = defined('ODOO_DEFAULT_DB')   ? ODOO_DEFAULT_DB   : 'conclusion-intermodal-dry-port';
-$odoo_user = defined('ODOO_DEFAULT_USER') ? ODOO_DEFAULT_USER : 'zulfikarjafarudinfatah@gmail.com';
-$odoo_pass = defined('ODOO_DEFAULT_PASS') ? ODOO_DEFAULT_PASS : '@Zulfikar123';
+// Konfigurasi Odoo dari config/app.php atau environment (tanpa kredensial hardcoded)
+$odoo_host = defined('ODOO_DEFAULT_HOST') ? ODOO_DEFAULT_HOST : '';
+$odoo_db   = defined('ODOO_DEFAULT_DB')   ? ODOO_DEFAULT_DB   : '';
+$odoo_user = defined('ODOO_DEFAULT_USER') ? ODOO_DEFAULT_USER : '';
+$odoo_pass = defined('ODOO_DEFAULT_PASS') ? ODOO_DEFAULT_PASS : '';
 
 $json_input = get_json_input();
 $action = $json_input['action'] ?? ($_GET['action'] ?? ($_POST['action'] ?? 'ping'));

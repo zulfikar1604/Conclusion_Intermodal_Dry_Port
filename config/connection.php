@@ -12,18 +12,21 @@ $isLocalhost = (PHP_SAPI === 'cli')
     || str_starts_with($httpHost, '192.168.')
     || str_starts_with($httpHost, '10.');
 
+$__localEnvFile = __DIR__ . '/local.env.php';
+$__localEnv = file_exists($__localEnvFile) ? (array)(include $__localEnvFile) : [];
+
 if ($isLocalhost) {
     // 1. MODE LOKAL / LAN HOTSPOT (XAMPP)
-    $host = 'localhost';
-    $user = 'root';
-    $pass = '';
-    $db   = 'cidp_yms';
+    $host = $__localEnv['DB_HOST'] ?? (getenv('CIDP_DB_HOST') ?: 'localhost');
+    $user = $__localEnv['DB_USER'] ?? (getenv('CIDP_DB_USER') ?: 'root');
+    $pass = $__localEnv['DB_PASS'] ?? (getenv('CIDP_DB_PASS') ?: '');
+    $db   = $__localEnv['DB_NAME'] ?? (getenv('CIDP_DB_NAME') ?: 'cidp_yms');
 } else {
-    // 2. MODE HOSTING ONLINE (INFINITYFREE) — Akun if0_43561793
-    $host = getenv('CIDP_DB_HOST') ?: 'sql107.infinityfree.com';
-    $user = getenv('CIDP_DB_USER') ?: 'if0_43561793';
-    $pass = getenv('CIDP_DB_PASS') ?: 'zulfikar160403';
-    $db   = getenv('CIDP_DB_NAME') ?: 'if0_43561793_cidp_yms';
+    // 2. MODE HOSTING / PRODUKSI (Baca dari config/local.env.php atau Environment Variable)
+    $host = $__localEnv['DB_HOST'] ?? (getenv('CIDP_DB_HOST') ?: 'localhost');
+    $user = $__localEnv['DB_USER'] ?? (getenv('CIDP_DB_USER') ?: '');
+    $pass = $__localEnv['DB_PASS'] ?? (getenv('CIDP_DB_PASS') ?: '');
+    $db   = $__localEnv['DB_NAME'] ?? (getenv('CIDP_DB_NAME') ?: 'cidp_yms');
 }
 
 try {
@@ -100,7 +103,7 @@ if (!function_exists('getCurrentUser')) {
             'name'     => $_SESSION['nama'] ?? 'Operator YMS',
             'username' => $_SESSION['nama'] ?? 'admin',
             'role'     => $_SESSION['role'] ?? 'Dispatcher',
-            'email'    => $_SESSION['email'] ?? 'admin@cidp.co.id'
+            'email'    => $_SESSION['email'] ?? 'admin@cidp.ac.id'
         ];
     }
 }

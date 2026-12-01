@@ -23,11 +23,13 @@ if (!defined('APP_NAME')) {
     define('ASSETS_URL', 'assets/');
     define('VENDOR_URL', 'assets/vendor/');
 
-    // Odoo ERP Live Integration Config (Enterprise saas~19.4+e)
-    define('ODOO_DEFAULT_HOST', 'https://conclusion-intermodal-dry-port.odoo.com');
-    define('ODOO_DEFAULT_DB',   'conclusion-intermodal-dry-port');
-    define('ODOO_DEFAULT_USER', 'zulfikarjafarudinfatah@gmail.com');
-    define('ODOO_DEFAULT_PASS', '@Zulfikar123');
+    // Odoo ERP Integration Config (Opsional: isi di config/local.env.php atau env var)
+    $__appEnvFile = __DIR__ . '/local.env.php';
+    $__appEnv = file_exists($__appEnvFile) ? (array)(include $__appEnvFile) : [];
+    define('ODOO_DEFAULT_HOST', $__appEnv['ODOO_HOST'] ?? (getenv('CIDP_ODOO_HOST') ?: ''));
+    define('ODOO_DEFAULT_DB',   $__appEnv['ODOO_DB']   ?? (getenv('CIDP_ODOO_DB')   ?: ''));
+    define('ODOO_DEFAULT_USER', $__appEnv['ODOO_USER'] ?? (getenv('CIDP_ODOO_USER') ?: ''));
+    define('ODOO_DEFAULT_PASS', $__appEnv['ODOO_PASS'] ?? (getenv('CIDP_ODOO_PASS') ?: ''));
 }
 
 // Auto-load API helpers

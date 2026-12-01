@@ -26,3 +26,7 @@ hardware/images
 
 # Composer Vendor Directory
 vendor/
+
+# Local Environment & Secrets (Never commit credentials)
+config/local.env.php
+.env

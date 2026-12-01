@@ -148,7 +148,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <i class="fa-solid fa-chevron-down text-[10px] text-slate-400"></i>
                         </summary>
                         <div class="cidp-menu__panel">
-                            <a href="docs/KATALOG_50_KEGIATAN_OPERASIONAL_CIDP.md" target="_blank">
+                            <a href="docs/lampiran_teknis/KATALOG_50_KEGIATAN_OPERASIONAL_CIDP.md" target="_blank">
                                 <i class="fa-solid fa-list-check text-cyan-600"></i>
                                 <div>
                                     <div>Katalog 50 Kegiatan (ACT-01..50)</div>
