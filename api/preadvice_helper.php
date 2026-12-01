@@ -784,6 +784,7 @@ function yard_block_catalog(): array {
         'DG'     => ['code' => 'DG',     'name' => 'Blok DG — Hazard IMDG B3',     'zone' => 'DG_HAZARD',   'bays' => 4,  'rows' => 4, 'tiers' => 3, 'color' => 'red',     'equipment' => 'RS-02'],
         'EMPTY'  => ['code' => 'EMPTY',  'name' => 'Blok Empty — Depo Kosong',     'zone' => 'EMPTY_DEPO',  'bays' => 6,  'rows' => 4, 'tiers' => 4, 'color' => 'slate',   'equipment' => 'RS-04'],
         'REEFER' => ['code' => 'REEFER', 'name' => 'Blok Reefer — Cold Chain',     'zone' => 'REEFER_380V', 'bays' => 4,  'rows' => 4, 'tiers' => 3, 'color' => 'cyan',    'equipment' => 'RS-03'],
+        'CFS'    => ['code' => 'CFS',    'name' => 'Gudang CFS — Rampa LCL (D1–D5)','zone' => 'CFS_WAREHOUSE','bays' => 5, 'rows' => 2, 'tiers' => 1, 'color' => 'amber',  'equipment' => 'FL-01 / FL-04'],
     ];
 }
 
@@ -831,8 +832,8 @@ function yard_validate_slot(PDO $pdo, string $block, int $bay, int $row, int $ti
     $tierStr = yard_format_coord($tier);
     $code    = "{$blkKey}-B{$bayStr}-R{$rowStr}-T{$tierStr}";
 
-    $sql = "SELECT container_number FROM containers
-            WHERE status = 'in_yard'
+    $sql = "SELECT container_number, status FROM containers
+            WHERE status IN ('in_yard','in_transit','on_rail')
               AND UPPER(TRIM(COALESCE(block,''))) = ?
               AND CAST(COALESCE(NULLIF(bay,''), '0') AS UNSIGNED) = ?
               AND CAST(COALESCE(NULLIF(`row`,''), '0') AS UNSIGNED) = ?
@@ -846,14 +847,16 @@ function yard_validate_slot(PDO $pdo, string $block, int $bay, int $row, int $ti
 
     $st = $pdo->prepare($sql);
     $st->execute($params);
-    $conflict = $st->fetchColumn();
-    if ($conflict) {
+    $conflictRow = $st->fetch(PDO::FETCH_ASSOC);
+    if ($conflictRow) {
+        $conflict = (string)$conflictRow['container_number'];
+        $cStatTxt = ($conflictRow['status'] === 'in_yard') ? 'sudah terisi oleh' : 'sudah dipesan/dialokasikan untuk';
         return [
             'ok' => false,
             'code' => $code,
-            'conflict_container' => (string)$conflict,
+            'conflict_container' => $conflict,
             'gravity_warning' => null,
-            'message' => "ANTI-BENTROK: Slot {$code} sudah ditempati oleh peti kemas {$conflict}!"
+            'message' => "ANTI-BENTROK: Slot {$code} {$cStatTxt} peti kemas {$conflict} sehingga tidak dapat dipilih!"
         ];
     }
 
@@ -861,7 +864,7 @@ function yard_validate_slot(PDO $pdo, string $block, int $bay, int $row, int $ti
     if ($tier > 1) {
         $stBelow = $pdo->prepare("SELECT CAST(COALESCE(NULLIF(tier,''), '0') AS UNSIGNED) AS t
             FROM containers
-            WHERE status = 'in_yard'
+            WHERE status IN ('in_yard','in_transit','on_rail')
               AND UPPER(TRIM(COALESCE(block,''))) = ?
               AND CAST(COALESCE(NULLIF(bay,''), '0') AS UNSIGNED) = ?
               AND CAST(COALESCE(NULLIF(`row`,''), '0') AS UNSIGNED) = ?
@@ -952,6 +955,9 @@ function cidp_recommend_yard_slot(PDO $pdo, array $container, ?string $preferred
         } elseif ($cargo === 'empty') {
             $blk = 'EMPTY';
             $reasonParts[] = "Empty Reposition -> zona depot kosong (Blok EMPTY)";
+        } elseif ($cargo === 'lcl') {
+            $blk = 'CFS';
+            $reasonParts[] = "Kargo LCL konsolidasi -> Rampa Gudang CFS (stripping paralel ke rak palet)";
         } elseif (strpos($size, '20') !== false) {
             $blk = 'B';
             $reasonParts[] = "Kontainer 20ft dry/impor -> Blok B";
@@ -997,12 +1003,42 @@ function cidp_recommend_yard_slot(PDO $pdo, array $container, ?string $preferred
     return [
         'ok'     => false,
         'block'  => $blk,
-        'bay'    => '01',
-        'row'    => '01',
-        'tier'   => '01',
-        'code'   => "{$blk}-B01-R01-T01",
-        'reason' => "Fallback slot {$blk}-B01-R01-T01 (kapasitas blok hampir penuh)."
+        'bay'    => '',
+        'row'    => '',
+        'tier'   => '',
+        'code'   => '',
+        'reason' => "Seluruh slot pada Blok {$blk} sudah terisi/dipesan. Tidak ada slot tersedia untuk direkomendasikan di blok ini."
     ];
+}
+
+/**
+ * Mengembalikan peta koordinat slot yang terisi / sudah dipesan serta daftar slot kosong murni per blok
+ * sehingga dropdown slotting hanya menampilkan slot yang benar-benar tersedia.
+ */
+function cidp_get_occupied_yard_map(PDO $pdo, ?string $excludeContainer = null): array {
+    $occupied = [];
+    $sql = "SELECT container_number, UPPER(TRIM(COALESCE(block,''))) AS blk,
+                   CAST(COALESCE(NULLIF(bay,''),'0') AS UNSIGNED) AS b,
+                   CAST(COALESCE(NULLIF(`row`,''),'0') AS UNSIGNED) AS r,
+                   CAST(COALESCE(NULLIF(tier,''),'0') AS UNSIGNED) AS t
+            FROM containers
+            WHERE status IN ('in_yard','in_transit','on_rail')
+              AND bay IS NOT NULL AND `row` IS NOT NULL AND tier IS NOT NULL";
+    $params = [];
+    if ($excludeContainer !== null && trim($excludeContainer) !== '') {
+        $sql .= " AND container_number <> ?";
+        $params[] = strtoupper(trim($excludeContainer));
+    }
+    $st = $pdo->prepare($sql);
+    $st->execute($params);
+    while ($row = $st->fetch(PDO::FETCH_ASSOC)) {
+        if ($row['blk'] === '' || (int)$row['b'] <= 0 || (int)$row['r'] <= 0 || (int)$row['t'] <= 0) {
+            continue;
+        }
+        $key = (int)$row['b'] . '-' . (int)$row['r'] . '-' . (int)$row['t'];
+        $occupied[$row['blk']][$key] = $row['container_number'];
+    }
+    return $occupied;
 }
 
 /**

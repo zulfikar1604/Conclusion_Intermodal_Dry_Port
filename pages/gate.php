@@ -641,7 +641,16 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         $total_pregate_pool = 0;
         try {
             $total_pregate_pool = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected'")->fetchColumn();
-            $gate_in_candidates = $pdo->query("SELECT container_number, flow_direction, load_status, shipping_line, booking_bl_number, seal_number, gross_weight_kg FROM containers WHERE status = 'expected' ORDER BY (container_number = 'HLCU7045678') DESC, id ASC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
+            $gate_in_candidates = $pdo->query("SELECT container_number, flow_direction, load_status, cargo_type, size_type, customs_lane, customs_status, shipping_line, booking_bl_number, seal_number, gross_weight_kg FROM containers WHERE status = 'expected' ORDER BY (container_number = 'HLCU7045678') DESC, id ASC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
+            if (function_exists('cidp_recommend_smart_slot')) {
+                foreach ($gate_in_candidates as &$gcItem) {
+                    $recG = cidp_recommend_smart_slot($pdo, $gcItem);
+                    $gcItem['rec_block']  = $recG['block'] ?? 'A';
+                    $gcItem['rec_code']   = $recG['code'] ?? '';
+                    $gcItem['rec_reason'] = $recG['reason'] ?? '';
+                }
+                unset($gcItem);
+            }
             $gate_out_candidates = $pdo->query("SELECT c.*,
                 (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
                 (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate,
@@ -742,6 +751,14 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                             <input type="text" id="sgiNotes" placeholder="Misal: Pintu & segel aman" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
                         </div>
                     </div>
+                    <?php $firstRec = $gate_in_candidates[0] ?? []; ?>
+                    <div id="sgiRuleDetectBox" class="p-2.5 rounded-xl bg-blue-50/90 border border-blue-200 text-[11px] text-[#004b87] space-y-0.5">
+                        <div class="font-extrabold flex items-center justify-between gap-2">
+                            <span><i class="fa-solid fa-route mr-1 text-[#0170b9]"></i>Deteksi Aturan Gate-In Otomatis: <span id="sgiRuleZone"><?= htmlspecialchars(($firstRec['rec_block'] ?? 'A') === 'CFS' ? 'Gudang CFS (Stripping LCL)' : ('Yard Blok ' . ($firstRec['rec_block'] ?? 'A'))) ?></span></span>
+                            <span id="sgiRuleSlot" class="px-2 py-0.5 rounded bg-white border border-blue-200 font-mono text-[10px] text-emerald-700"><?= htmlspecialchars($firstRec['rec_code'] ?? '-') ?></span>
+                        </div>
+                        <div id="sgiRuleReason" class="text-[10.5px] text-slate-600"><?= htmlspecialchars($firstRec['rec_reason'] ?? 'Sistem mendeteksi tujuan penumpukan atau Rampa Gudang CFS berdasarkan muatan, suhu, pabean, & pelayaran.') ?></div>
+                    </div>
                     <button type="submit" class="w-full py-2 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5">
                         <i class="fa-solid fa-bolt text-amber-300"></i>
                         <span>Picu Gate-In Pengantar + Buat WO Unload (Lift-Off)</span>
@@ -782,7 +799,10 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                                     <tr class="hover:bg-slate-50">
                                         <td class="py-2 px-2 font-mono">
                                             <div class="font-bold text-slate-900"><?= htmlspecialchars($goc['container_number']) ?></div>
-                                            <span class="text-[9.5px] font-bold <?= $isFull ? 'text-blue-700' : 'text-emerald-700' ?>">Blok <?= htmlspecialchars($goc['block']) ?> &bull; <?= htmlspecialchars($goc['lifecycle_state']) ?></span>
+                                            <?php $gocSlotCode = sprintf('%s-B%02d-R%02d-T%02d', $goc['block'] ?: 'A', (int)($goc['bay'] ?: 1), (int)($goc['row'] ?: 1), (int)($goc['tier'] ?: 1)); ?>
+                                            <span class="text-[9.5px] font-bold <?= $isFull ? 'text-blue-700' : 'text-emerald-700' ?>">
+                                                Ambil di <?= htmlspecialchars($gocSlotCode) ?> &bull; <?= htmlspecialchars(($goc['shipping_line'] ?: 'Line') . ' (' . ($goc['size_type'] ?: '40HC') . ')') ?>
+                                            </span>
                                         </td>
                                         <td class="py-2 px-2 space-y-1">
                                             <?php if ($isFull): ?>
@@ -845,6 +865,12 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
             document.getElementById('sgiDoc').value = found.booking_bl_number || '';
             document.getElementById('sgiSeal').value = found.seal_number || '';
             document.getElementById('sgiVgm').value = Math.round(parseFloat(found.gross_weight_kg || 20000));
+            const zEl = document.getElementById('sgiRuleZone');
+            const sEl = document.getElementById('sgiRuleSlot');
+            const rEl = document.getElementById('sgiRuleReason');
+            if (zEl) zEl.textContent = (found.rec_block === 'CFS') ? 'Gudang CFS (Stripping LCL)' : ('Yard Blok ' + (found.rec_block || 'A'));
+            if (sEl) sEl.textContent = found.rec_code || 'Slot kosong tersedia';
+            if (rEl) rEl.textContent = found.rec_reason || 'Aturan sistem mendeteksi tujuan penempatan otomatis saat Gate-In.';
         };
         window.syncSmartGateInPreset = function() {
             const fl = document.getElementById('sgiFlow').value;

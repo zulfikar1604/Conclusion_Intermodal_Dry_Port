@@ -295,6 +295,8 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $yard_history_logs = $stmtHist->fetchAll(PDO::FETCH_ASSOC);
     } catch (Throwable $e) {}
 }
+$yard_occupied_map = (isset($pdo) && function_exists('cidp_get_occupied_yard_map')) ? cidp_get_occupied_yard_map($pdo) : [];
+$yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog() : [];
 ?>
 
 <!-- Alert Feedback Pasca Aksi Relokasi -->
@@ -452,22 +454,21 @@ if (isset($pdo) && $pdo instanceof PDO) {
                             <span class="font-mono font-bold text-slate-700 ml-1"><?= number_format((float)($pq['gross_weight_kg'] ?? 24000), 0, ',', '.') ?> kg</span>
                         </td>
                         <td class="py-2.5 px-2.5">
-                            <div class="inline-flex items-center gap-1.5">
-                                <select id="<?= $rowKey ?>_blk" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-extrabold text-slate-900">
-                                    <?php foreach (['A','B','C','D','E','REEFER','DG','EMPTY'] as $bOpt): ?>
+                            <div class="inline-flex flex-wrap items-center gap-1.5">
+                                <select id="<?= $rowKey ?>_blk" onchange="cidpPopulateEmptyYardSelect(this.value, '<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', document.getElementById('<?= $rowKey ?>_slot'), { bay: <?= (int)$pq['rec_bay'] ?>, row: <?= (int)$pq['rec_row'] ?>, tier: <?= (int)$pq['rec_tier'] ?> }, document.getElementById('<?= $rowKey ?>_btn'))" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-extrabold text-slate-900">
+                                    <?php foreach (['A','B','C','D','E','REEFER','DG','EMPTY','CFS'] as $bOpt): ?>
                                         <option value="<?= $bOpt ?>" <?= ($pq['rec_block'] === $bOpt) ? 'selected' : '' ?>>Blok <?= $bOpt ?></option>
                                     <?php endforeach; ?>
                                 </select>
-                                <span class="text-[10px] text-slate-400 font-bold">Bay</span>
-                                <input type="number" id="<?= $rowKey ?>_bay" min="1" max="12" value="<?= (int)$pq['rec_bay'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
-                                <span class="text-[10px] text-slate-400 font-bold">Row</span>
-                                <input type="number" id="<?= $rowKey ?>_row" min="1" max="6" value="<?= (int)$pq['rec_row'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
-                                <span class="text-[10px] text-slate-400 font-bold">Tier</span>
-                                <input type="number" id="<?= $rowKey ?>_tier" min="1" max="5" value="<?= (int)$pq['rec_tier'] ?>" class="w-12 px-1.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-center">
+                                <select id="<?= $rowKey ?>_slot" data-row-slot-init="1" data-ctr="<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>" data-blk="<?= htmlspecialchars($pq['rec_block'], ENT_QUOTES) ?>" data-bay="<?= (int)$pq['rec_bay'] ?>" data-row="<?= (int)$pq['rec_row'] ?>" data-tier="<?= (int)$pq['rec_tier'] ?>" data-btn="<?= $rowKey ?>_btn" class="px-2.5 py-1 bg-emerald-50 border border-emerald-200 rounded-lg text-[11px] font-mono font-bold text-emerald-900 min-w-[165px]">
+                                    <option value="<?= (int)$pq['rec_bay'] ?>-<?= (int)$pq['rec_row'] ?>-<?= (int)$pq['rec_tier'] ?>">
+                                        <?= sprintf('%s-B%02d-R%02d-T%02d', $pq['rec_block'], (int)$pq['rec_bay'], (int)$pq['rec_row'], (int)$pq['rec_tier']) ?> (Kosong)
+                                    </option>
+                                </select>
                             </div>
                         </td>
                         <td class="py-2.5 px-2.5 text-right">
-                            <button type="button" onclick="executeRowSlotAssign('<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', '<?= $rowKey ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1.5">
+                            <button id="<?= $rowKey ?>_btn" type="button" onclick="executeRowSlotAssign('<?= htmlspecialchars($pq['container_number'], ENT_QUOTES) ?>', '<?= $rowKey ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1.5">
                                 <i class="fa-solid fa-thumbtack"></i>
                                 <span>Tetapkan Slot (&rarr; Alat Berat)</span>
                             </button>
@@ -833,31 +834,27 @@ if (isset($pdo) && $pdo instanceof PDO) {
                             <span id="putawaySlotCodePreview" class="font-mono font-black text-slate-900 text-xs">A-B01-R01-T01</span>
                         </div>
                     </div>
-                    <div class="grid grid-cols-4 gap-2">
+                    <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                         <div>
                             <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Blok</label>
-                            <select id="putawayBlockSelect" onchange="updatePutawaySlotPreview()" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold">
-                                <option value="A">A</option>
-                                <option value="B">B</option>
-                                <option value="C">C</option>
-                                <option value="D">D</option>
-                                <option value="E">E</option>
-                                <option value="DG">DG</option>
-                                <option value="EMPTY">EMPTY</option>
-                                <option value="REEFER">REEFER</option>
+                            <select id="putawayBlockSelect" onchange="cidpRefreshPutawayEmptySlots()" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold">
+                                <option value="A">Blok A (Ekspor)</option>
+                                <option value="B">Blok B (Impor)</option>
+                                <option value="C">Blok C (Domestik)</option>
+                                <option value="D">Blok D (KA Buffer)</option>
+                                <option value="E">Blok E (Karantina)</option>
+                                <option value="DG">Blok DG (Hazard)</option>
+                                <option value="EMPTY">Blok Empty</option>
+                                <option value="REEFER">Blok Reefer</option>
+                                <option value="CFS">Gudang CFS (LCL)</option>
                             </select>
                         </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Bay</label>
-                            <input type="number" id="putawayBayInput" onchange="updatePutawaySlotPreview()" oninput="updatePutawaySlotPreview()" min="1" max="12" value="1" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
-                        </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Row</label>
-                            <input type="number" id="putawayRowInput" onchange="updatePutawaySlotPreview()" oninput="updatePutawaySlotPreview()" min="1" max="6" value="1" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
-                        </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Tier</label>
-                            <input type="number" id="putawayTierInput" onchange="updatePutawaySlotPreview()" oninput="updatePutawaySlotPreview()" min="1" max="5" value="1" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
+                        <div class="sm:col-span-2">
+                            <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Pilih Slot Kosong Tersedia (Terisi Tidak Ditampilkan)</label>
+                            <select id="putawayEmptySlotSelect" onchange="cidpSyncPutawayCoordsFromSelect()" class="w-full px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-mono font-bold text-emerald-950"></select>
+                            <input type="hidden" id="putawayBayInput" value="1">
+                            <input type="hidden" id="putawayRowInput" value="1">
+                            <input type="hidden" id="putawayTierInput" value="1">
                         </div>
                     </div>
                     <div id="putawaySlotStatusPill" class="px-2.5 py-1.5 rounded-xl text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">SLOT KOSONG — SIAP</div>
@@ -1052,17 +1049,120 @@ function openYardPutawayModal(blk = null, bay = 1, row = 1, tier = 1) {
     }
 
     const bSel = document.getElementById('putawayBlockSelect');
-    const bayIn = document.getElementById('putawayBayInput');
-    const rowIn = document.getElementById('putawayRowInput');
-    const tierIn = document.getElementById('putawayTierInput');
-    if (bSel) bSel.value = String(blk || selectedMatrixBlock || 'A').toUpperCase();
-    if (bayIn) bayIn.value = parseInt(bay || selectedMatrixBay || 1, 10) || 1;
-    if (rowIn) rowIn.value = parseInt(row || 1, 10) || 1;
-    if (tierIn) tierIn.value = parseInt(tier || 1, 10) || 1;
+    const targetBlk = String(blk || selectedMatrixBlock || 'A').toUpperCase();
+    if (bSel) bSel.value = targetBlk;
 
     document.getElementById('putawayErrorBox')?.classList.add('hidden');
-    updatePutawaySlotPreview();
+    cidpRefreshPutawayEmptySlots({
+        bay: parseInt(bay || selectedMatrixBay || 1, 10) || 1,
+        row: parseInt(row || 1, 10) || 1,
+        tier: parseInt(tier || 1, 10) || 1
+    });
     document.getElementById('modalYardSlotPutaway')?.classList.remove('hidden');
+}
+
+window.YARD_OCCUPIED_MAP = <?= json_encode($yard_occupied_map, JSON_UNESCAPED_UNICODE) ?>;
+window.YARD_BLOCK_CATALOG = <?= json_encode($yard_block_cat, JSON_UNESCAPED_UNICODE) ?>;
+
+function cidpIsYardSlotOccupied(blk, bay, row, tier, excludeCtr = '') {
+    const bKey = String(blk || 'A').toUpperCase();
+    const exc  = String(excludeCtr || '').toUpperCase();
+    const rawKey = `${parseInt(bay, 10)}-${parseInt(row, 10)}-${parseInt(tier, 10)}`;
+    const mapOcc = window.YARD_OCCUPIED_MAP?.[bKey]?.[rawKey];
+    if (mapOcc && String(mapOcc).toUpperCase() !== exc) return mapOcc;
+    const gridOcc = currentYardTwinState?.physical?.yard_matrix_grid?.[bKey]?.[pad2(bay)]?.[pad2(row)]?.[pad2(tier)];
+    if (gridOcc && String(gridOcc.container_number || '').toUpperCase() !== exc) {
+        return gridOcc.container_number || 'TERISI';
+    }
+    return null;
+}
+
+function cidpPopulateEmptyYardSelect(blk, excludeCtr, selectEl, prefer = {}, submitBtn = null) {
+    if (!selectEl) return 0;
+    const bKey = String(blk || 'A').toUpperCase();
+    const cat = (currentYardTwinState?.physical?.yard_matrix_catalog?.[bKey]) || (window.YARD_BLOCK_CATALOG?.[bKey]) || { bays: 10, rows: 4, tiers: 4 };
+    const maxBay  = Math.min(10, Math.max(1, parseInt(cat.bays || 6, 10)));
+    const maxRow  = Math.min(4, Math.max(1, parseInt(cat.rows || 4, 10)));
+    const maxTier = Math.min(4, Math.max(1, parseInt(cat.tiers || 4, 10)));
+
+    const preferKey = (prefer.bay && prefer.row && prefer.tier)
+        ? `${parseInt(prefer.bay, 10)}-${parseInt(prefer.row, 10)}-${parseInt(prefer.tier, 10)}`
+        : '';
+
+    selectEl.innerHTML = '';
+    let freeCount = 0;
+    let firstVal = '';
+    for (let t = 1; t <= maxTier; t++) {
+        for (let b = 1; b <= maxBay; b++) {
+            for (let r = 1; r <= maxRow; r++) {
+                if (cidpIsYardSlotOccupied(bKey, b, r, t, excludeCtr)) {
+                    continue; // Slot terisi/dipesan tidak ditampilkan sebagai pilihan
+                }
+                const val = `${b}-${r}-${t}`;
+                const code = `${bKey}-B${pad2(b)}-R${pad2(r)}-T${pad2(t)}`;
+                const opt = document.createElement('option');
+                opt.value = val;
+                opt.textContent = `${code} (Kosong)`;
+                selectEl.appendChild(opt);
+                if (!firstVal) firstVal = val;
+                freeCount++;
+            }
+        }
+    }
+    if (freeCount === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = `Blok ${bKey} penuh — tidak ada pilihan slot kosong`;
+        selectEl.appendChild(opt);
+        selectEl.disabled = true;
+        if (submitBtn) submitBtn.disabled = true;
+    } else {
+        selectEl.disabled = false;
+        if (submitBtn) submitBtn.disabled = false;
+        const hasPrefer = preferKey && Array.from(selectEl.options).some(o => o.value === preferKey);
+        selectEl.value = hasPrefer ? preferKey : firstVal;
+    }
+    return freeCount;
+}
+
+function cidpRefreshPutawayEmptySlots(prefer = {}) {
+    const blk = document.getElementById('putawayBlockSelect')?.value || 'A';
+    const ctr = document.getElementById('putawayContainerSelect')?.value || '';
+    const sel = document.getElementById('putawayEmptySlotSelect');
+    const btn = document.getElementById('btnSubmitYardPutaway');
+    cidpPopulateEmptyYardSelect(blk, ctr, sel, prefer, btn);
+    cidpSyncPutawayCoordsFromSelect();
+}
+
+function cidpSyncPutawayCoordsFromSelect() {
+    const val = document.getElementById('putawayEmptySlotSelect')?.value || '';
+    const parts = val.split('-');
+    if (parts.length === 3) {
+        if (document.getElementById('putawayBayInput')) document.getElementById('putawayBayInput').value = parts[0];
+        if (document.getElementById('putawayRowInput')) document.getElementById('putawayRowInput').value = parts[1];
+        if (document.getElementById('putawayTierInput')) document.getElementById('putawayTierInput').value = parts[2];
+    }
+    updatePutawaySlotPreview();
+}
+
+function cidpRefreshRelocateEmptySlots(prefer = {}) {
+    const ctr = document.getElementById('relocateContainerSelect')?.value || '';
+    const blk = document.getElementById('relocateToBlock')?.value || 'A';
+    const sel = document.getElementById('relocateEmptySlotSelect');
+    const btn = document.getElementById('btnSubmitYardReloc');
+    cidpPopulateEmptyYardSelect(blk, ctr, sel, prefer, btn);
+    cidpSyncRelocateCoordsFromSelect();
+}
+
+function cidpSyncRelocateCoordsFromSelect() {
+    const val = document.getElementById('relocateEmptySlotSelect')?.value || '';
+    const parts = val.split('-');
+    if (parts.length === 3) {
+        if (document.getElementById('relocateToBay')) document.getElementById('relocateToBay').value = parts[0];
+        if (document.getElementById('relocateToRow')) document.getElementById('relocateToRow').value = parts[1];
+        if (document.getElementById('relocateToTier')) document.getElementById('relocateToTier').value = parts[2];
+    }
+    updateYardRelocateSlotPreview();
 }
 
 function inspectSlotOccupancy(blk, bay, row, tier, excludeCtr = '') {
@@ -1132,21 +1232,21 @@ async function applyAutoSlotRecommendation() {
         });
         const data = await res.json();
         const rec = data && data.recommendation;
-        if (rec) {
+        if (rec && rec.ok !== false && rec.code) {
             const bSel = document.getElementById('putawayBlockSelect');
-            const bayI = document.getElementById('putawayBayInput');
-            const rowI = document.getElementById('putawayRowInput');
-            const tierI = document.getElementById('putawayTierInput');
             if (bSel) bSel.value = rec.block;
-            if (bayI) bayI.value = parseInt(rec.bay, 10) || 1;
-            if (rowI) rowI.value = parseInt(rec.row, 10) || 1;
-            if (tierI) tierI.value = parseInt(rec.tier, 10) || 1;
-            updatePutawaySlotPreview();
+            cidpRefreshPutawayEmptySlots({
+                bay: parseInt(rec.bay, 10) || 1,
+                row: parseInt(rec.row, 10) || 1,
+                tier: parseInt(rec.tier, 10) || 1
+            });
             const recEl = document.getElementById('putawayAutoSlotReason');
             if (recEl) {
                 recEl.textContent = 'Rekomendasi Keputusan Auto-Slotting: ' + rec.reason;
                 recEl.classList.remove('hidden');
             }
+        } else if (rec) {
+            if (window.cidpToast) cidpToast('Blok Penuh', rec.reason || 'Semua slot di blok ini terisi penuh.', 'warning');
         }
     } catch (err) {
         if (window.cidpToast) cidpToast('Auto-Slot Gagal', err.message, 'error');
@@ -1666,7 +1766,7 @@ function openModalYardRelocate(prefillId = '') {
             const sel = document.getElementById('relocateContainerSelect');
             if (sel) sel.value = prefillId;
         }
-        updateYardRelocateSlotPreview();
+        cidpRefreshRelocateEmptySlots();
     }
 }
 
@@ -1817,10 +1917,16 @@ function syncRowOperator(selEl, opInputId) {
 }
 
 window.executeRowSlotAssign = function(ctr, rowKey, btnEl) {
-    const blk  = document.getElementById(rowKey + '_blk')?.value || 'B';
-    const bay  = parseInt(document.getElementById(rowKey + '_bay')?.value || '1', 10);
-    const row  = parseInt(document.getElementById(rowKey + '_row')?.value || '1', 10);
-    const tier = parseInt(document.getElementById(rowKey + '_tier')?.value || '1', 10);
+    const blk = document.getElementById(rowKey + '_blk')?.value || 'B';
+    const slotVal = document.getElementById(rowKey + '_slot')?.value || '';
+    const parts = slotVal.split('-');
+    if (parts.length !== 3) {
+        if (window.cidpToast) window.cidpToast('Slot Tidak Tersedia', 'Tidak ada slot kosong di Blok ' + blk + '. Pilih blok lain yang masih kosong.', 'warning');
+        return;
+    }
+    const bay  = parseInt(parts[0], 10);
+    const row  = parseInt(parts[1], 10);
+    const tier = parseInt(parts[2], 10);
     const slotTxt = `${blk}-B${String(bay).padStart(2,'0')}-R${String(row).padStart(2,'0')}-T${String(tier).padStart(2,'0')}`;
 
     return window.cidpTriggerAction({
@@ -1862,11 +1968,29 @@ function exportYardHistoryCsv() {
     a.click();
 }
 
+function cidpInitRowSlotDropdowns() {
+    document.querySelectorAll('select[data-row-slot-init="1"]').forEach(sel => {
+        const blk = sel.dataset.blk || 'A';
+        const ctr = sel.dataset.ctr || '';
+        const btn = sel.dataset.btn ? document.getElementById(sel.dataset.btn) : null;
+        cidpPopulateEmptyYardSelect(blk, ctr, sel, {
+            bay: parseInt(sel.dataset.bay || '1', 10),
+            row: parseInt(sel.dataset.row || '1', 10),
+            tier: parseInt(sel.dataset.tier || '1', 10)
+        }, btn);
+    });
+}
+
 // Jalankan saat DOM siap
 document.addEventListener('DOMContentLoaded', () => {
     initYardLiveSync();
+    cidpInitRowSlotDropdowns();
     setTimeout(initYardDeepLinking, 150);
 });
+window.cidpOnSoftRefresh = function() {
+    initYardLiveSync();
+    cidpInitRowSlotDropdowns();
+};
 </script>
 
 <!-- MODAL RELOKASI KONTAINER LAPANGAN (VMT JOB ORDER) -->
@@ -1892,7 +2016,7 @@ document.addEventListener('DOMContentLoaded', () => {
 
             <div>
                 <label class="block text-[11px] font-bold text-gray-700 mb-1">Pilih Peti Kemas / Kontainer *</label>
-                <select name="container_number" id="relocateContainerSelect" onchange="updateYardRelocateSlotPreview()" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl font-mono text-xs font-bold text-gray-900 focus:ring-2 focus:ring-blue-500">
+                <select name="container_number" id="relocateContainerSelect" onchange="cidpRefreshRelocateEmptySlots()" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl font-mono text-xs font-bold text-gray-900 focus:ring-2 focus:ring-blue-500">
                     <?php foreach ($yard_containers as $yc): ?>
                         <option value="<?= $yc['id'] ?>">
                             <?= $yc['id'] ?> (<?= $yc['iso'] ?>) — Blok <?= $yc['blok'] ?> Bay <?= $yc['bay'] ?> Row <?= $yc['row'] ?> Tier <?= $yc['tier'] ?>
@@ -1925,10 +2049,10 @@ document.addEventListener('DOMContentLoaded', () => {
                     <i class="fa-solid fa-location-crosshairs text-blue-600"></i>
                     <span>Koordinat Posisi Baru di Lapangan</span>
                 </div>
-                <div class="grid grid-cols-4 gap-2">
+                <div class="grid grid-cols-1 sm:grid-cols-3 gap-2">
                     <div>
                         <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Blok Yard *</label>
-                        <select name="to_block" id="relocateToBlock" onchange="updateYardRelocateSlotPreview()" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800">
+                        <select name="to_block" id="relocateToBlock" onchange="cidpRefreshRelocateEmptySlots()" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold text-gray-800">
                             <option value="A">Blok A (Ekspor)</option>
                             <option value="B">Blok B (Impor)</option>
                             <option value="C">Blok C (Domestik)</option>
@@ -1937,19 +2061,15 @@ document.addEventListener('DOMContentLoaded', () => {
                             <option value="DG">Blok DG (Hazard)</option>
                             <option value="EMPTY">Blok Empty</option>
                             <option value="REEFER">Blok Reefer</option>
+                            <option value="CFS">Gudang CFS (LCL)</option>
                         </select>
                     </div>
-                    <div>
-                        <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Bay (1-12)</label>
-                        <input type="number" name="to_bay" id="relocateToBay" onchange="updateYardRelocateSlotPreview()" oninput="updateYardRelocateSlotPreview()" value="2" min="1" max="12" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
-                    </div>
-                    <div>
-                        <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Row (1-6)</label>
-                        <input type="number" name="to_row" id="relocateToRow" onchange="updateYardRelocateSlotPreview()" oninput="updateYardRelocateSlotPreview()" value="1" min="1" max="6" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
-                    </div>
-                    <div>
-                        <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Tier (1-5)</label>
-                        <input type="number" name="to_tier" id="relocateToTier" onchange="updateYardRelocateSlotPreview()" oninput="updateYardRelocateSlotPreview()" value="1" min="1" max="5" class="w-full px-2 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-mono font-bold text-center">
+                    <div class="sm:col-span-2">
+                        <label class="block text-[10px] font-bold text-gray-600 mb-0.5">Pilih Slot Kosong Tersedia (Terisi Tidak Ditampilkan)</label>
+                        <select id="relocateEmptySlotSelect" onchange="cidpSyncRelocateCoordsFromSelect()" class="w-full px-2.5 py-1.5 bg-emerald-50 border border-emerald-200 rounded-lg text-xs font-mono font-bold text-emerald-950"></select>
+                        <input type="hidden" name="to_bay" id="relocateToBay" value="1">
+                        <input type="hidden" name="to_row" id="relocateToRow" value="1">
+                        <input type="hidden" name="to_tier" id="relocateToTier" value="1">
                     </div>
                 </div>
                 <div id="relocYardSlotPreview" class="mt-2 px-2.5 py-1.5 rounded-xl text-[10.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">SLOT KOSONG — SIAP VMT</div>

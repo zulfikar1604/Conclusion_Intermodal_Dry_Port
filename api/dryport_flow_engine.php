@@ -657,6 +657,10 @@ function cidp_recommend_smart_slot(PDO $pdo, array $ctrInfo): array {
         $targetBlock = 'DG';
         $candidateBays = [1, 2];
         $reason = 'Kargo berbahaya (IMDG) ditempatkan di zona isolasi Blok DG.';
+    } elseif ($cargo === 'lcl') {
+        $targetBlock = 'CFS';
+        $candidateBays = [1, 2, 3, 4, 5];
+        $reason = 'Kargo konsolidasi LCL terdeteksi di Gate -> diarahkan langsung ke Rampa D1–D5 Gudang CFS untuk proses stripping paralel ke rak palet.';
     } elseif ($flow === 'EXPORT_FULL') {
         $targetBlock = 'C';
         $candidateBays = [1, 2, 3, 4, 5, 6];
@@ -666,20 +670,23 @@ function cidp_recommend_smart_slot(PDO $pdo, array $ctrInfo): array {
         $candidateBays = [1, 2, 3, 4, 5, 6];
     }
 
-    // Cari koordinat kosong terendah (Tier 1 dulu agar stabil & minim re-handling)
-    $occStmt = $pdo->prepare("SELECT bay, `row`, tier FROM containers WHERE UPPER(block) = ? AND status IN ('in_yard','in_transit') AND bay IS NOT NULL");
+    // Cari koordinat kosong murni (baik in_yard, in_transit, maupun on_rail yang sudah dipesan tidak boleh direkomendasikan)
+    $occStmt = $pdo->prepare("SELECT bay, `row`, tier FROM containers WHERE UPPER(block) = ? AND status IN ('in_yard','in_transit','on_rail') AND bay IS NOT NULL");
     $occStmt->execute([$targetBlock]);
     $occupied = [];
     while ($o = $occStmt->fetch(PDO::FETCH_ASSOC)) {
         $occupied[(int)$o['bay'] . '-' . (int)$o['row'] . '-' . (int)$o['tier']] = true;
     }
 
+    $maxTiers = ($targetBlock === 'CFS') ? 1 : 4;
+    $maxRows  = ($targetBlock === 'CFS') ? 2 : 4;
     $rowStart = ($load === 'EMPTY' && strpos($size, '20') !== false) ? 1 : (($load === 'EMPTY') ? 3 : 1);
-    for ($tier = 1; $tier <= 4; $tier++) {
+    for ($tier = 1; $tier <= $maxTiers; $tier++) {
         foreach ($candidateBays as $bay) {
-            for ($row = $rowStart; $row <= 4; $row++) {
+            for ($row = $rowStart; $row <= $maxRows; $row++) {
                 if (!isset($occupied["{$bay}-{$row}-{$tier}"])) {
                     return [
+                        'ok'     => true,
                         'block'  => $targetBlock,
                         'bay'    => $bay,
                         'row'    => $row,
@@ -692,7 +699,26 @@ function cidp_recommend_smart_slot(PDO $pdo, array $ctrInfo): array {
         }
     }
 
-    return ['block' => $targetBlock, 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => "{$targetBlock}-B01-R01-T01", 'reason' => $reason];
+    // Cari slot kosong cadangan di bay lain pada blok yang sama (tanpa pernah menyarankan slot terisi!)
+    for ($tier = 1; $tier <= $maxTiers; $tier++) {
+        for ($bay = 1; $bay <= 10; $bay++) {
+            for ($row = 1; $row <= $maxRows; $row++) {
+                if (!isset($occupied["{$bay}-{$row}-{$tier}"])) {
+                    return [
+                        'ok'     => true,
+                        'block'  => $targetBlock,
+                        'bay'    => $bay,
+                        'row'    => $row,
+                        'tier'   => $tier,
+                        'code'   => sprintf('%s-B%02d-R%02d-T%02d', $targetBlock, $bay, $row, $tier),
+                        'reason' => $reason . ' (slot cadangan kosong pada blok yang sama)',
+                    ];
+                }
+            }
+        }
+    }
+
+    return ['ok' => false, 'block' => $targetBlock, 'bay' => 0, 'row' => 0, 'tier' => 0, 'code' => '', 'reason' => "Seluruh slot di Blok {$targetBlock} terisi penuh."];
 }
 
 /**

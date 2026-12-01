@@ -2360,14 +2360,27 @@ $active_docks_count = 4;
             </div>
 
             <div>
-                <label class="block text-[11px] font-bold text-gray-700 mb-1">Alokasi Posisi Rak Gudang *</label>
-                <select name="rack_location" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl font-mono text-xs font-bold focus:ring-2 focus:ring-orange-500">
-                    <option value="AISLE-A-02-L1">AISLE-A-02-L1 (Mesin Berat)</option>
-                    <option value="AISLE-B-05-L2">AISLE-B-05-L2 (Elektronik)</option>
-                    <option value="AISLE-C-04-L1">AISLE-C-04-L1 (FMCG Food)</option>
-                    <option value="AISLE-D-06-L2">AISLE-D-06-L2 (Tekstil Garment)</option>
-                    <option value="AISLE-E-03-L1" selected>AISLE-E-03-L1 (Otomotif CKD)</option>
-                    <option value="AISLE-F-02-L1">AISLE-F-02-L1 (Staging Pabean)</option>
+                <label class="block text-[11px] font-bold text-gray-700 mb-1">Alokasi Posisi Rak Kosong Tersedia *</label>
+                <?php
+                $empty_rack_choices = [];
+                foreach ($blok_list as $bCode) {
+                    foreach (($sektor_list_per_blok[$bCode] ?? ['A','B','C','D','E','F']) as $sCode) {
+                        for ($rLvl = 1; $rLvl <= 4; $rLvl++) {
+                            if (empty($map_status[$bCode][$sCode][$rLvl])) {
+                                $empty_rack_choices[] = sprintf('AISLE-%s-%02d-L%d', strtoupper($sCode), (int)$bCode, $rLvl);
+                            }
+                        }
+                    }
+                }
+                ?>
+                <select name="rack_location" <?= empty($empty_rack_choices) ? 'disabled' : '' ?> class="w-full px-3 py-2 bg-emerald-50 border border-emerald-200 rounded-xl font-mono text-xs font-bold text-emerald-950 focus:ring-2 focus:ring-orange-500">
+                    <?php if (empty($empty_rack_choices)): ?>
+                        <option value="">Semua 144 slot rak terisi — tidak ada pilihan tersedia</option>
+                    <?php else: ?>
+                        <?php foreach ($empty_rack_choices as $erc): ?>
+                            <option value="<?= htmlspecialchars($erc) ?>"><?= htmlspecialchars($erc) ?> (Kosong)</option>
+                        <?php endforeach; ?>
+                    <?php endif; ?>
                 </select>
             </div>
 
@@ -3755,24 +3768,38 @@ function syncRelocateTargetOptions(autoPickEmpty = false) {
     const bSel = document.getElementById('relocBlokSelect');
     const sSel = document.getElementById('relocSektorSelect');
     const rSel = document.getElementById('relocRakSelect');
+    const btn  = document.getElementById('btnSubmitRelocate');
     if (!bSel || !sSel || !rSel) return;
 
     const b = bSel.value;
     const s = sSel.value;
     const levels = currentCfsTwinState?.physical?.cfs_rack_grid?.[b]?.[s] || {};
-    let firstEmpty = null;
+    rSel.innerHTML = '';
+    let freeCount = 0;
 
-    Array.from(rSel.options).forEach(opt => {
-        const r = opt.value;
+    ['1', '2', '3', '4'].forEach(r => {
         const slot = levels[r];
         const isFilled = Boolean(slot && slot.filled);
-        if (!isFilled && firstEmpty === null) firstEmpty = r;
-        const suffix = isFilled ? `[TERISI - ${String(slot.pallet_sscc || '').slice(-6)}]` : '[KOSONG]';
-        opt.textContent = `R${r} (L${r}) • ${suffix}`;
+        if (isFilled) {
+            return; // Rak yang sudah terisi tidak ditampilkan sebagai pilihan relokasi
+        }
+        const opt = document.createElement('option');
+        opt.value = r;
+        opt.textContent = `R${r} (L${r}) • [KOSONG]`;
+        rSel.appendChild(opt);
+        freeCount++;
     });
 
-    if (autoPickEmpty && firstEmpty !== null) {
-        rSel.value = firstEmpty;
+    if (freeCount === 0) {
+        const opt = document.createElement('option');
+        opt.value = '';
+        opt.textContent = 'Semua level pada Blok/Sektor ini terisi penuh';
+        rSel.appendChild(opt);
+        rSel.disabled = true;
+        if (btn) btn.disabled = true;
+    } else {
+        rSel.disabled = false;
+        if (btn) btn.disabled = false;
     }
     updateRelocateSlotPreview();
 }

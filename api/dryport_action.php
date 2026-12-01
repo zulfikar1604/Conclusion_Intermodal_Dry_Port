@@ -400,7 +400,7 @@ try {
                 VALUES (?, ?, ?, 'IN', ?, ?, ?, ?, ?, ?, ?, 1, ?, ?, ?, ?, ?, 'Petugas Gate & Surveyor EIR')")
                 ->execute([$eirNo, $cn, $plate, $loadStat, $flow, $line, $seal ?: null, $vgmKg ?: 3800, $struct, $clean, $eirClass, $dmgTxt ?: 'Inspeksi fisik EIR tercatat.', 'PHOTO-' . $eirNo . '.JPG', $estRepair, $liable]);
 
-            // Saran slot otomatis dari Yard Planning Engine
+            // Saran slot otomatis dari Yard Planning Engine (jika LCL otomatis diarahkan ke Gudang CFS)
             $recSlot = cidp_recommend_smart_slot($pdo, [
                 'load_status'    => $loadStat,
                 'cargo_type'     => $cargo,
@@ -408,6 +408,9 @@ try {
                 'shipping_line'  => $line,
                 'size_type'      => $size,
             ]);
+            if (empty($recSlot['ok']) || empty($recSlot['code'])) {
+                throw new Exception($recSlot['reason'] ?: "Seluruh slot pada zona {$recSlot['block']} terisi penuh. Pilih blok/rampa cadangan sebelum Gate-In.");
+            }
 
             $lifeState = ($loadStat === 'EMPTY') ? 'EMPTY_GATE_IN' : 'GATE_IN';
             $cDocType  = ($flow === 'IMPORT_FULL') ? 'PIB' : (($flow === 'EXPORT_FULL') ? 'PEB' : 'NONE');
@@ -452,6 +455,18 @@ try {
                 $pdo->prepare("INSERT IGNORE INTO customs_docs (container_number, doc_type, doc_number, booking_bl_number, consignee_shipper, lane, tax_paid, clearance_type, status)
                     VALUES (?, 'PEB', ?, ?, ?, 'GREEN', 1, 'NONE', 'SUBMITTED')")
                     ->execute([$cn, 'PEB-' . date('Y') . '-' . rand(1000, 9999), $docNo, $party]);
+            }
+
+            // Jika kargo bertipe LCL -> otomatis buat antrean Stripping paralel di Rampa Gudang CFS!
+            if (strtolower((string)$cargo) === 'lcl' && $loadStat === 'FULL') {
+                $chkCfs = $pdo->prepare("SELECT COUNT(*) FROM cfs_jobs WHERE container_number = ? AND status IN ('PENDING','IN_PROGRESS')");
+                $chkCfs->execute([$cn]);
+                if ((int)$chkCfs->fetchColumn() === 0) {
+                    $rampNo = 'D' . max(1, min(5, (int)($recSlot['bay'] ?: 1)));
+                    $pdo->prepare("INSERT INTO cfs_jobs (job_code, container_number, job_type, dock_ramp, status, total_packages, total_weight_kg, total_cbm, created_at)
+                        VALUES (?, ?, 'STRIPPING', ?, 'PENDING', 0, ?, 0, NOW())")
+                        ->execute(['CFS-' . date('ymd') . '-' . rand(100, 999), $cn, $rampNo, $vgmKg ?: 18500]);
+                }
             }
 
             // Bila Empty Return butuh Cleaning/Repair -> buat Repair Order & tagih penanggung biaya sesuai EIR!
@@ -551,13 +566,18 @@ try {
                 throw new Exception("DITOLAK MASUK GATE PENJEMPUT: Kontainer kosong {$cn} masih dalam tahap {$ctr['lifecycle_state']}!");
             }
 
+            $exactSlot = sprintf('%s-B%02d-R%02d-T%02d', $ctr['block'] ?: 'A', (int)($ctr['bay'] ?: 1), (int)($ctr['row'] ?: 1), (int)($ctr['tier'] ?: 1));
+            $boxTypeDesc = ($ctr['load_status'] === 'EMPTY')
+                ? "Empty {$ctr['shipping_line']} ({$ctr['size_type']})"
+                : "Impor Isi ({$ctr['size_type']})";
+
             $pdo->prepare("INSERT INTO trucks (license_plate, driver_name, company, job_type, mission_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time)
                 VALUES (?, ?, 'PT Armada Penjemput Resmi', 'pick_up', ?, ?, ?, ?, 12000, 12000, 'IN-04', 'in_yard', NOW())")
                 ->execute([
                     $plate, $drv,
                     $ctr['load_status'] === 'EMPTY' ? 'empty_release' : 'pick_import',
                     $cn, $ctr['block'] ?: 'A',
-                    "Chassis Kosong Menjemput {$cn} di Blok " . ($ctr['block'] ?: 'A'),
+                    "Chassis Kosong -> {$exactSlot} | Ambil {$cn} ({$boxTypeDesc})",
                 ]);
 
             $pdo->prepare("UPDATE truck_appointments SET status = 'CHECKED_IN', truck_plate = ?, checked_in_at = NOW() WHERE container_number = ? AND status = 'BOOKED'")
@@ -569,23 +589,24 @@ try {
             $woNo = $chkWo->fetchColumn();
             if (!$woNo) {
                 $woNo = 'WO-PU-' . date('His') . '-' . rand(10, 99);
-                $fromSlot = sprintf('%s-B%02d-R%02d-T%02d', $ctr['block'] ?: 'A', (int)($ctr['bay'] ?: 1), (int)($ctr['row'] ?: 1), (int)($ctr['tier'] ?: 1));
+                $fromSlot = $exactSlot;
                 $eqDef = ($ctr['block'] === 'EMPTY') ? 'RS-04' : 'RS-01';
                 $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, equipment_id, status, notes)
                     VALUES (?, ?, 'LOAD_YARD_TO_TRUCK', 'HIGH', ?, 'GATE_OUT', ?, 'QUEUED', ?)")
-                    ->execute([$woNo, $cn, $fromSlot, $eqDef, "Lift-On kontainer {$cn} ke atas Chassis Kosong Truk Penjemput {$plate}"]);
+                    ->execute([$woNo, $cn, $fromSlot, $eqDef, "Lift-On {$boxTypeDesc} {$cn} dari {$exactSlot} ke Chassis Kosong {$plate}"]);
             }
 
             cidp_record_event($pdo, 'PICKUP_CHASSIS_GATE_IN', $cn, [
                 'to_block' => $ctr['block'], 'flow_type' => $ctr['flow_direction'], 'actor_role' => 'Petugas Gate',
-                'notes' => "Truk Penjemput {$plate} masuk Gate-In membawa CHASSIS KOSONG (12.000 kg) untuk menjemput {$cn}. Work Order Lift-On ({$woNo}) dikirim ke Alat Berat.",
+                'notes' => "Truk Penjemput {$plate} (Chassis Kosong) dipetakan di Gate menuju {$exactSlot} untuk mengambil {$boxTypeDesc} {$cn}. WO Lift-On: {$woNo}.",
             ]);
 
             get_live_twin_state($pdo, true);
             echo json_encode([
-                'success'   => true,
-                'wo_number' => $woNo,
-                'message'   => "Truk Penjemput {$plate} (Chassis Kosong) berhasil masuk Gate-In menuju Blok {$ctr['block']}! Silakan jalankan Work Order Lift-On ({$woNo}) di Alat Berat sebelum Gate-Out.{$lagSuffix}",
+                'success'     => true,
+                'wo_number'   => $woNo,
+                'pickup_slot' => $exactSlot,
+                'message'     => "Truk Penjemput {$plate} (Chassis Kosong) dipetakan di Gate menuju {$exactSlot} untuk mengambil {$boxTypeDesc} {$cn}! Jalankan Work Order Lift-On ({$woNo}) di Alat Berat sebelum Gate-Out.{$lagSuffix}",
             ]);
             break;
         }
