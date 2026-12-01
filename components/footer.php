@@ -14,74 +14,103 @@
 (function () {
     'use strict';
 
-    function setText(selector, replacement) {
-        document.querySelectorAll(selector).forEach((element) => {
-            element.textContent = replacement;
+    const page = new URLSearchParams(window.location.search).get('page') || 'beranda';
+    const main = document.querySelector('main');
+    if (!main) return;
+
+    function leavesWithText(fragment) {
+        return Array.from(main.querySelectorAll('p, span, h1, h2, h3, h4, div'))
+            .filter((element) => element.children.length === 0 && element.textContent.trim().includes(fragment));
+    }
+
+    function hideCopy(fragment) {
+        leavesWithText(fragment).forEach((leaf) => {
+            const target = leaf.closest('p') || leaf;
+            target.classList.add('hidden');
         });
     }
 
-    function hideElements(selectors) {
-        selectors.forEach((selector) => {
-            document.querySelectorAll(selector).forEach((element) => element.classList.add('hidden'));
-        });
+    function rename(fragment, replacement, selector) {
+        const candidates = Array.from(main.querySelectorAll(selector || 'h1, h2, h3, h4, span'));
+        const element = candidates.find((candidate) => candidate.textContent.trim().includes(fragment));
+        if (element) element.textContent = replacement;
     }
 
-    function declutterNextStep() {
-        const main = document.querySelector('main');
-        if (!main) return;
-
-        // Gate: keep lane, status, anomaly and action buttons; remove long explanatory helpers.
-        hideElements([
-            '#gateHeaderDescription',
-            '#gateTechnicalExplanation',
-            '.segment-legend',
-            '[data-gate-copy="explanation"]'
-        ]);
-
-        setText('#gatePageHeading', 'Gerbang & EIR');
-
-        main.querySelectorAll('p, div, span').forEach((element) => {
-            if (element.children.length !== 0) return;
-            const copy = element.textContent.trim();
-            if (copy.startsWith('Halaman ini khusus') || copy.startsWith('Data Real-Time') || copy.startsWith('Segment Legend')) {
-                element.classList.add('hidden');
+    function hideStateFlowDiagrams() {
+        const start = leavesWithText('State Machine Kontainer Isi')[0];
+        if (!start) return;
+        let parent = start.parentElement;
+        while (parent && parent !== main) {
+            if (parent.textContent.includes('State Machine Kontainer Kosong')) {
+                parent.classList.add('hidden');
+                return;
             }
-        });
-
-        // CFS: shorten process descriptions and hide technical implementation footers.
-        setText('#cfsPageHeading', 'Gudang CFS');
-        setText('#cfsWorkPanelHeading', 'Work Order CFS');
-        setText('#cfsHistoryHeading', 'Riwayat CFS');
-        hideElements([
-            '[data-cfs-copy="process-explanation"]',
-            '[data-cfs-copy="database-sync"]'
-        ]);
-
-        // Customs: preserve lane status and clearance data, shorten headings.
-        setText('#customsPageHeading', 'Bea Cukai');
-        setText('#customsReleaseHeading', 'Status Pabean');
-        setText('#customsBehandleHeading', 'Pemeriksaan Fisik');
-        hideElements([
-            '[data-customs-copy="workflow"]',
-            '[data-customs-copy="technical-explanation"]'
-        ]);
-
-        // Digital Twin remains focused on views and live telemetry.
-        setText('#twinPageHeading', 'Digital Twin');
-        hideElements(['[data-twin-copy="description"]']);
-
-        // Billing: retain invoice value, status and actions; remove explanatory tariff copy.
-        setText('#billingPageHeading', 'Billing');
-        hideElements([
-            '[data-billing-copy="erp-description"]',
-            '[data-billing-copy="calculation-explanation"]'
-        ]);
+            parent = parent.parentElement;
+        }
     }
 
-    if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', declutterNextStep, { once: true });
-    } else {
-        declutterNextStep();
+    switch (page) {
+        case 'kontainer':
+            rename('Pelacakan Kontainer & Audit Perjalanan', 'Pelacakan Kontainer', 'h1, h2');
+            hideStateFlowDiagrams();
+            hideCopy('Koordinat Yard diisi otomatis oleh DGPS');
+            hideCopy('Seluruh subsistem');
+            hideCopy('Konsep Zero-Entry:');
+            hideCopy('Audit jejak tersertifikasi oleh CIDP YMS Audit Engine.');
+            rename('Kronologi 5 Milestone Perjalanan Kontainer', 'Riwayat Perjalanan', 'h4');
+            break;
+
+        case 'trucking':
+            rename('Appointment Slot Kedatangan & Penjemputan Truk', 'Jadwal Truk', 'h2, h3');
+            hideCopy('Perusahaan trucking wajib memesan jendela waktu');
+            hideCopy('Truk Eksternal (Highway) • Head Truck Langsir Internal');
+            hideCopy('Klik baris untuk detail milestone');
+            hideCopy('Status awal scheduled');
+            hideCopy('Status awal');
+            rename('Manajemen Trucking & Armada Langsir', 'Armada Truk', 'h1, h2');
+            rename('Kronologi Milestone Pergerakan Truk', 'Riwayat Perjalanan', 'h4');
+            hideCopy('Aksi Pintas Lintas Modul:');
+            break;
+
+        case 'alat':
+            rename('Lokasi & Status Alat Berat (Reach Stacker & RTG)', 'Alat Berat', 'h1, h2');
+            rename('Antrean Perintah Kerja Alat Berat (Work Order Berprioritas)', 'Antrean Work Order', 'h3');
+            hideCopy('Diurutkan otomatis berdasarkan prioritas:');
+            hideCopy('Satu baris ringkas per tiket pemindahan');
+            hideCopy('Sinkron dengan aset 3D Simulator:');
+            rename('Tiket Pekerjaan Lapangan YMS', 'Detail Pekerjaan', 'span');
+            rename('Terminal Dispatcher Command', 'Penugasan Alat', 'span');
+            break;
+
+        case 'intermodal':
+            rename('Konsolidasi Ekspor Berdasar Closing Time Kapal, Manifest & Konfirmasi Pelabuhan', 'Konsolidasi Ekspor', 'h2');
+            hideCopy('Kontainer ekspor berstatus NPE diprioritaskan muat ke Kereta/Truk');
+            hideCopy('Muat / bongkar kontainer ke gerbong datar KA secara langsung');
+            rename('Intermodal Rail Siding & KA Logistik 2-Arah', 'Rail Siding & Kereta', 'h1, h2');
+            hideCopy('Shuttle Rel 2-Arah • Sensor Axle Frauscher • RMGC Rail Crane');
+            hideCopy('6 siklus PP Pasoso');
+            hideCopy('Pelacakan real-time KA 2518');
+            hideCopy('Sensor gandar induktif dual track');
+            hideCopy('Uji Frauscher RSR180 Dual Track');
+            hideCopy('Manifest slot gerbong KA standar SMDG.');
+            break;
+
+        case 'reefer':
+            rename('Monitor Reefer Cold Chain (300 Plugs)', 'Monitoring Reefer', 'h1, h2');
+            hideCopy('Pemantauan daya 380V/32A pada 300 steker reefer');
+            hideCopy('Uji telemetri cold chain, audit termal HW-16 & ATS Genset');
+            hideCopy('Uplink sensor nirkabel & log kepatuhan HACCP.');
+            hideCopy('Deteksi hotspot jarak jauh');
+            hideCopy('Simulasi alih daya');
+            hideCopy('Sampling 15 menit: Supply vs Return Air.');
+            hideCopy('Dengan menekan tombol konfirmasi, steker Marechal');
+            hideCopy('Pendaftaran koneksi steker Marechal');
+            hideCopy('Transmisi Telemetri Riil');
+            hideCopy('Terverifikasi oleh Sensor LoRaWAN Gateway');
+            break;
+
+        default:
+            break;
     }
 })();
 </script>
