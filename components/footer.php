@@ -14,72 +14,74 @@
 (function () {
     'use strict';
 
-    function declutterOperationalCopy() {
+    function setText(selector, replacement) {
+        document.querySelectorAll(selector).forEach((element) => {
+            element.textContent = replacement;
+        });
+    }
+
+    function hideElements(selectors) {
+        selectors.forEach((selector) => {
+            document.querySelectorAll(selector).forEach((element) => element.classList.add('hidden'));
+        });
+    }
+
+    function declutterNextStep() {
         const main = document.querySelector('main');
         if (!main) return;
 
-        const hide = (element) => {
-            if (element) element.classList.add('hidden');
-        };
-        const headingByText = (selector, text) => Array.from(main.querySelectorAll(selector))
-            .find((element) => element.textContent.trim().includes(text));
+        // Gate: keep lane, status, anomaly and action buttons; remove long explanatory helpers.
+        hideElements([
+            '#gateHeaderDescription',
+            '#gateTechnicalExplanation',
+            '.segment-legend',
+            '[data-gate-copy="explanation"]'
+        ]);
 
-        // Beranda: keep flow names, live counts and actions; remove explanatory prose.
-        const flowTitle = headingByText('h2', '5 Alur Operasional Dry Port Intermodal');
-        const flowCard = flowTitle?.closest('div.bg-white');
-        if (flowCard) {
-            const flowHeader = flowTitle.closest('.border-b');
-            hide(flowHeader?.querySelector('p'));
-            flowCard.querySelectorAll('.grid a p').forEach(hide);
-            flowTitle.textContent = 'Alur Operasional';
-        }
+        setText('#gatePageHeading', 'Gerbang & EIR');
 
-        const workFlowTitle = headingByText('span', 'Alur Kerja Dry Port');
-        if (workFlowTitle) {
-            workFlowTitle.textContent = 'Alur Operasional';
-        }
-        hide(headingByText('div', 'Klik tab untuk berpindah cepat tanpa scroll panjang'));
+        main.querySelectorAll('p, div, span').forEach((element) => {
+            if (element.children.length !== 0) return;
+            const copy = element.textContent.trim();
+            if (copy.startsWith('Halaman ini khusus') || copy.startsWith('Data Real-Time') || copy.startsWith('Segment Legend')) {
+                element.classList.add('hidden');
+            }
+        });
 
-        const tocTitle = headingByText('h2', 'Pusat Kendali TOC: Pelacak Kargo');
-        if (tocTitle) tocTitle.textContent = 'Pelacakan Kargo & Armada';
-        hide(main.querySelector('#tocResLocationDetail'));
-        hide(main.querySelector('#berandaConsignmentTable')?.parentElement?.nextElementSibling?.querySelector('span.text-\\[\\#0170b9\\]'));
+        // CFS: shorten process descriptions and hide technical implementation footers.
+        setText('#cfsPageHeading', 'Gudang CFS');
+        setText('#cfsWorkPanelHeading', 'Work Order CFS');
+        setText('#cfsHistoryHeading', 'Riwayat CFS');
+        hideElements([
+            '[data-cfs-copy="process-explanation"]',
+            '[data-cfs-copy="database-sync"]'
+        ]);
 
-        const decisionTitle = headingByText('h3', 'Keputusan & Rekomendasi Operasional');
-        if (decisionTitle) {
-            decisionTitle.textContent = 'Rekomendasi Operasional';
-            hide(decisionTitle.parentElement?.querySelector('p'));
-        }
+        // Customs: preserve lane status and clearance data, shorten headings.
+        setText('#customsPageHeading', 'Bea Cukai');
+        setText('#customsReleaseHeading', 'Status Pabean');
+        setText('#customsBehandleHeading', 'Pemeriksaan Fisik');
+        hideElements([
+            '[data-customs-copy="workflow"]',
+            '[data-customs-copy="technical-explanation"]'
+        ]);
 
-        // Yard: retain live metrics, validations, alerts and controls; remove instructions and implementation notes.
-        hide(main.querySelector('#yardStationRelayPanel > div:first-child p'));
-        hide(main.querySelector('#yardMatrixSection > div:first-child p'));
-        hide(main.querySelector('#yardAuditHistorySection h3')?.parentElement?.querySelector('p'));
-        hide(main.querySelector('#bayMatrixModalSub'));
-        hide(main.querySelector('#bayMatrixModalBody')?.parentElement?.nextElementSibling?.querySelector('span'));
-        hide(main.querySelector('#modalYardSlotPutaway form > div:first-child span'));
-        hide(main.querySelector('#modalRelocateYardForm > div:first-child span'));
-        hide(main.querySelector('#yardStationRelayPanel div strong')?.parentElement?.nextElementSibling);
+        // Digital Twin remains focused on views and live telemetry.
+        setText('#twinPageHeading', 'Digital Twin');
+        hideElements(['[data-twin-copy="description"]']);
 
-        const yardHeading = headingByText('h1', 'Manajemen Stacking Yard & Matriks Okupansi');
-        if (yardHeading) yardHeading.textContent = 'Manajemen Yard';
-
-        const matrixHeading = main.querySelector('#yardMatrixSection h2');
-        if (matrixHeading) matrixHeading.textContent = 'Matriks Okupansi Yard';
-        const plannerHeading = main.querySelector('#yardStationRelayPanel h3');
-        if (plannerHeading) plannerHeading.textContent = 'Alokasi Slot';
-        const historyHeading = main.querySelector('#yardAuditHistorySection h3');
-        if (historyHeading) historyHeading.textContent = 'Riwayat Yard';
-        const putawayHeading = main.querySelector('#modalYardSlotPutaway h3');
-        if (putawayHeading) putawayHeading.textContent = 'Alokasi Slot';
-        const relocateHeading = main.querySelector('#modalRelocateYard h3');
-        if (relocateHeading) relocateHeading.textContent = 'Relokasi Kontainer';
+        // Billing: retain invoice value, status and actions; remove explanatory tariff copy.
+        setText('#billingPageHeading', 'Billing');
+        hideElements([
+            '[data-billing-copy="erp-description"]',
+            '[data-billing-copy="calculation-explanation"]'
+        ]);
     }
 
     if (document.readyState === 'loading') {
-        document.addEventListener('DOMContentLoaded', declutterOperationalCopy, { once: true });
+        document.addEventListener('DOMContentLoaded', declutterNextStep, { once: true });
     } else {
-        declutterOperationalCopy();
+        declutterNextStep();
     }
 })();
 </script>
