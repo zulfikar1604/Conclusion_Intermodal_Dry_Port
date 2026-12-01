@@ -37,7 +37,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $__fc['gate_q'] = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE lifecycle_state IN ('EXPECTED','RELEASED','RESERVED') AND status IN ('expected','in_yard')")->fetchColumn();
         $__fc['yard_q'] = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard'")->fetchColumn();
         $__fc['wo_q'] = (int)$pdo->query("SELECT COUNT(*) FROM work_orders WHERE status IN ('QUEUED','IN_PROGRESS')")->fetchColumn();
-        $__fc['customs_do_q'] = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard' AND load_status = 'FULL' AND (customs_status <> 'SPPB_CLEARED' OR flow_direction = 'IMPORT_FULL')")->fetchColumn();
+        $__fc['customs_do_q'] = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard' AND load_status = 'FULL' AND (customs_status <> 'SPPB_CLEARED' OR (flow_direction = 'IMPORT_FULL' AND do_status <> 'RELEASED'))")->fetchColumn();
         $__fc['empty_stock'] = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE load_status = 'EMPTY' AND status = 'in_yard'")->fetchColumn();
         $__fc['rail_q'] = (int)$pdo->query("SELECT COUNT(*) FROM transport_manifests WHERE status IN ('PLANNED','LOADING','IN_TRANSIT_TO_PORT')")->fetchColumn();
         $__fc['billing_q'] = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status <> 'PAID'")->fetchColumn();
@@ -98,18 +98,28 @@ if (!$__cur) return;
         </nav>
 
         <div class="flex items-center gap-1.5 shrink-0">
-            <a href="dashboard.php?page=kontainer" class="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 text-[10.5px] font-extrabold transition flex items-center gap-1">
-                <i class="fa-solid fa-list-check text-[10px]"></i>
+            <?php
+            $__netCls = $__net_mode_banner === 'SERVER_OFFLINE'
+                ? 'bg-rose-50 text-rose-700 border-rose-200'
+                : ($__net_mode_banner === 'SERVER_LAG' ? 'bg-amber-50 text-amber-800 border-amber-200' : 'bg-emerald-50 text-emerald-700 border-emerald-200');
+            $__netTxt = $__net_mode_banner === 'SERVER_OFFLINE' ? 'Offline' : ($__net_mode_banner === 'SERVER_LAG' ? 'Lag' : 'Online');
+            ?>
+            <a href="dashboard.php?page=integration" class="px-2 py-1 rounded-lg border text-[10.5px] font-bold transition flex items-center gap-1 <?= $__netCls ?>" title="Mode Simulasi Server &amp; Antrean API">
+                <i class="ti ti-server text-xs"></i>
+                <span><?= $__netTxt ?></span>
+            </a>
+            <a href="dashboard.php?page=kontainer" class="px-2 py-1 rounded-lg border border-slate-200 bg-slate-50 text-slate-700 hover:bg-slate-100 text-[10.5px] font-bold transition flex items-center gap-1">
+                <i class="ti ti-checklist text-xs"></i>
                 <span>Kontainer</span>
             </a>
             <details class="relative">
                 <summary class="list-none cursor-pointer px-2 py-1 rounded-lg border border-slate-200 bg-white text-slate-600 hover:bg-slate-50 text-[10.5px] font-bold transition flex items-center gap-1">
-                    <i class="fa-solid fa-ellipsis text-[10px]"></i>
+                    <i class="ti ti-dots text-xs"></i>
                     <span>Simulasi</span>
                 </summary>
                 <div class="absolute right-0 top-full mt-1 w-52 bg-white border border-slate-200 rounded-xl shadow-lg p-1.5 z-50 space-y-1">
                     <button type="button" onclick="cidpSeedScenario(true, this)" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-indigo-50 text-indigo-800 text-[11px] font-bold">
-                        Muat 135 stok & siklus
+                        Muat 135 stok &amp; siklus
                     </button>
                     <button type="button" onclick="cidpSeedScenario(false, this)" class="w-full text-left px-2.5 py-2 rounded-lg hover:bg-rose-50 text-rose-700 text-[11px] font-bold">
                         135 pre-gate, tanpa yard
@@ -117,9 +127,9 @@ if (!$__cur) return;
                 </div>
             </details>
             <?php if (!empty($__cur['next_url'])): ?>
-            <a href="<?= htmlspecialchars($__cur['next_url']) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold transition flex items-center gap-1">
+            <a href="<?= htmlspecialchars($__cur['next_url']) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-700 hover:bg-emerald-800 text-white text-[10.5px] font-bold transition flex items-center gap-1">
                 <span><?= htmlspecialchars($__cur['next_lbl']) ?></span>
-                <i class="fa-solid fa-arrow-right text-[9px]"></i>
+                <i class="ti ti-arrow-right text-xs"></i>
             </a>
             <?php endif; ?>
         </div>

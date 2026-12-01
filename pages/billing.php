@@ -176,7 +176,7 @@ $billing_info = [
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs border-collapse">
+            <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="6">
                 <thead>
                     <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
                         <th class="py-2 px-2.5">No. Invoice &amp; Kategori</th>
@@ -353,7 +353,7 @@ $billing_info = [
                 </div>
             </div>
             <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse" id="billingInvoicesTable">
+                <table class="w-full text-left border-collapse" id="billingInvoicesTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                     <thead>
                         <tr class="bg-slate-50 text-slate-500 text-[9.5px] font-bold uppercase tracking-wider border-b border-slate-200/80">
                             <th class="px-2.5 py-1.5 text-center w-10">No</th>

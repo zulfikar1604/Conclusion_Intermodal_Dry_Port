@@ -1802,7 +1802,7 @@ $active_docks_count = 4;
                         <div class="office-strip">
                             <div class="office-main">
                                 <div class="office-icon">
-                                    <i class="fas fa-building"></i>
+                                    <i class="ti ti-building-warehouse text-lg"></i>
                                 </div>
                                 <div>
                                     <div class="office-title">Office / Admin / Control Room</div>
@@ -1821,15 +1821,15 @@ $active_docks_count = 4;
 
                         <!-- FLOW STRIP -->
                         <div class="flow-strip">
-                            <div class="flow-step"><i class="fas fa-arrow-circle-down text-emerald-600"></i> INBOUND</div>
+                            <div class="flow-step"><i class="ti ti-circle-arrow-down text-emerald-600 text-base"></i> INBOUND</div>
                             <div class="flow-arrow">&rarr;</div>
-                            <div class="flow-step"><i class="fas fa-search text-cyan-600"></i> CHECK / RECEIVE</div>
+                            <div class="flow-step"><i class="ti ti-search text-cyan-600 text-base"></i> CHECK / RECEIVE</div>
                             <div class="flow-arrow">&rarr;</div>
-                            <div class="flow-step"><i class="fas fa-warehouse text-amber-500"></i> STORAGE</div>
+                            <div class="flow-step"><i class="ti ti-building-warehouse text-amber-500 text-base"></i> STORAGE</div>
                             <div class="flow-arrow">&rarr;</div>
-                            <div class="flow-step"><i class="fas fa-hand-paper text-purple-600"></i> PICK + PACK</div>
+                            <div class="flow-step"><i class="ti ti-hand-grab text-purple-600 text-base"></i> PICK + PACK</div>
                             <div class="flow-arrow">&rarr;</div>
-                            <div class="flow-step"><i class="fas fa-truck text-emerald-600"></i> OUTBOUND</div>
+                            <div class="flow-step"><i class="ti ti-truck text-emerald-600 text-base"></i> OUTBOUND</div>
                         </div>
 
                         <!-- MAIN FORKLIFT CORRIDOR -->
@@ -1914,19 +1914,19 @@ $active_docks_count = 4;
                         <!-- BOTTOM OPS -->
                         <div class="bottom-ops">
                             <div class="ops-box-bottom box-inbound-bottom">
-                                <i class="fas fa-truck-loading"></i>
+                                <i class="ti ti-truck-loading text-xl"></i>
                                 <div>Inbound Area</div>
                                 <div class="ops-bottom-sub">Receiving &amp; Unloading</div>
                             </div>
 
                             <div class="ops-box-bottom box-pickpack">
-                                <i class="fas fa-box-open"></i>
+                                <i class="ti ti-package text-xl"></i>
                                 <div>Picking + Packing Zone</div>
                                 <div class="ops-bottom-sub">Ambil Barang, Sortir, Packing</div>
                             </div>
 
                             <div class="ops-box-bottom box-outbound-bottom cursor-pointer hover:opacity-95 transition" onclick="switchCfsTab('tab-rampa')" title="Klik untuk menuju Live Rampa D1-D5 (Loading Dock)">
-                                <i class="fas fa-shipping-fast"></i>
+                                <i class="ti ti-truck-delivery text-xl"></i>
                                 <div>Outbound / Loading Bay</div>
                                 <div class="ops-bottom-sub flex items-center gap-1.5 justify-center">
                                     <span>Dispatch &amp; Loading</span>
@@ -2112,7 +2112,7 @@ $active_docks_count = 4;
 
         <!-- Tabel Riwayat Job Order -->
         <div class="overflow-x-auto border border-gray-200 rounded-2xl shadow-2xs">
-            <table class="w-full text-left border-collapse text-xs" id="cfsJobsTable">
+            <table class="w-full text-left border-collapse text-xs" id="cfsJobsTable" data-cidp-grid="1" data-grid-limit="10">
                 <thead>
                     <tr class="bg-gray-50/80 border-b border-gray-200 text-gray-600 font-bold uppercase tracking-wider text-[10.5px]">
                         <th class="py-3 px-2.5 text-center w-10">No</th>

@@ -503,7 +503,7 @@ try {
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse min-w-[720px]" id="truckTable">
+            <table class="w-full text-left border-collapse min-w-[720px]" id="truckTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                 <thead>
                     <tr class="bg-slate-50/90 text-slate-500 text-[10px] uppercase font-bold tracking-wider border-b border-slate-200/80">
                         <th class="py-2 px-2.5 text-center w-10">No</th>

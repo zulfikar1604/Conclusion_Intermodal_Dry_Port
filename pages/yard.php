@@ -649,7 +649,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs" id="yardVmtTable">
+            <table class="w-full text-left text-xs" id="yardVmtTable" data-cidp-grid="1" data-grid-limit="10">
                 <thead>
                     <tr class="bg-slate-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
                         <th class="py-2.5 px-2.5 text-center w-10">No</th>

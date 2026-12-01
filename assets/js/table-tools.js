@@ -39,7 +39,8 @@
                 ? document.querySelector('[data-limit-target="[data-cidp-table=\'' + table.getAttribute('data-cidp-table') + '\']"]')
                 : null);
 
-        const limit = parseLimit(selectEl);
+        const isGridMounted = table.dataset.cidpGridMounted === '1' && window.CIDPGrid;
+        const limit = isGridMounted ? Infinity : parseLimit(selectEl);
         const rows = getDataRows(table);
 
         let totalMatched = 0;
@@ -77,6 +78,10 @@
                     ? ('Menampilkan ' + shownCount + ' dari ' + totalMatched + ' ' + unit)
                     : ('Menampilkan ' + shownCount + ' ' + unit);
             }
+        }
+
+        if (isGridMounted && typeof window.CIDPGrid.refreshForTable === 'function') {
+            window.CIDPGrid.refreshForTable(table);
         }
 
         return { totalMatched: totalMatched, shownCount: shownCount, totalRows: rows.length };

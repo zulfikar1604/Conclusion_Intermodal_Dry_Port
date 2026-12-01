@@ -41,35 +41,57 @@ if (isset($pdo) && $pdo instanceof PDO) {
 // Konfigurasi tema warna per zona grup agar ikon tidak monoton abu-abu
 $zone_themes = [
     'EXEC' => [
-        'group_accent' => 'border-orange-400',
-        'pill_bg'   => 'bg-orange-100/90 text-orange-700 border-orange-200',
-        'icon_idle' => 'bg-orange-50 text-orange-600 border-orange-200/70 group-hover:bg-orange-100',
+        'group_accent' => 'border-orange-500',
+        'pill_bg'   => 'bg-orange-50 text-orange-700 border-orange-200/80',
+        'icon_idle' => 'bg-slate-100 text-orange-600 border-slate-200/80 group-hover:bg-orange-50',
     ],
     'GIS' => [
-        'group_accent' => 'border-indigo-400',
-        'pill_bg'   => 'bg-indigo-100/90 text-indigo-700 border-indigo-200',
-        'icon_idle' => 'bg-indigo-50 text-indigo-600 border-indigo-200/70 group-hover:bg-indigo-100',
+        'group_accent' => 'border-indigo-500',
+        'pill_bg'   => 'bg-indigo-50 text-indigo-700 border-indigo-200/80',
+        'icon_idle' => 'bg-slate-100 text-indigo-600 border-slate-200/80 group-hover:bg-indigo-50',
     ],
     'TMS' => [
-        'group_accent' => 'border-sky-400',
-        'pill_bg'   => 'bg-sky-100/90 text-[#0170b9] border-sky-200',
-        'icon_idle' => 'bg-sky-50 text-[#0170b9] border-sky-200/70 group-hover:bg-sky-100',
+        'group_accent' => 'border-sky-500',
+        'pill_bg'   => 'bg-sky-50 text-[#0369a1] border-sky-200/80',
+        'icon_idle' => 'bg-slate-100 text-[#0369a1] border-slate-200/80 group-hover:bg-sky-50',
     ],
     'YMS' => [
-        'group_accent' => 'border-teal-400',
-        'pill_bg'   => 'bg-teal-100/90 text-teal-800 border-teal-200',
-        'icon_idle' => 'bg-teal-50 text-teal-700 border-teal-200/70 group-hover:bg-teal-100',
+        'group_accent' => 'border-teal-500',
+        'pill_bg'   => 'bg-teal-50 text-teal-800 border-teal-200/80',
+        'icon_idle' => 'bg-slate-100 text-teal-700 border-slate-200/80 group-hover:bg-teal-50',
     ],
     'WMS' => [
-        'group_accent' => 'border-amber-400',
-        'pill_bg'   => 'bg-amber-100/90 text-amber-800 border-amber-200',
-        'icon_idle' => 'bg-amber-50 text-amber-700 border-amber-200/70 group-hover:bg-amber-100',
+        'group_accent' => 'border-amber-500',
+        'pill_bg'   => 'bg-amber-50 text-amber-800 border-amber-200/80',
+        'icon_idle' => 'bg-slate-100 text-amber-700 border-slate-200/80 group-hover:bg-amber-50',
     ],
     'ERP' => [
-        'group_accent' => 'border-emerald-400',
-        'pill_bg'   => 'bg-emerald-100/90 text-emerald-800 border-emerald-200',
-        'icon_idle' => 'bg-emerald-50 text-emerald-700 border-emerald-200/70 group-hover:bg-emerald-100',
+        'group_accent' => 'border-emerald-500',
+        'pill_bg'   => 'bg-emerald-50 text-emerald-800 border-emerald-200/80',
+        'icon_idle' => 'bg-slate-100 text-emerald-700 border-slate-200/80 group-hover:bg-emerald-50',
     ],
+];
+
+// Pemetaan Ikon Tabler per halaman menu (Modern-Matte)
+$cidp_ti_icons = [
+    'beranda'     => 'ti-gauge',
+    'twin'        => 'ti-cube',
+    'integration' => 'ti-plug-connected',
+    'ai_agent'    => 'ti-robot',
+    'gate'        => 'ti-door-enter',
+    'trucking'    => 'ti-truck',
+    'intermodal'  => 'ti-train',
+    'yard'        => 'ti-layout-grid',
+    'alat'        => 'ti-crane',
+    'empty_depot' => 'ti-box-seam',
+    'kontainer'   => 'ti-route',
+    'reefer'      => 'ti-snowflake',
+    'cfs'         => 'ti-building-warehouse',
+    'scanner'     => 'ti-qrcode',
+    'customs'     => 'ti-shield-check',
+    'billing'     => 'ti-receipt',
+    'simulator'   => 'ti-compass',
+    'settings'    => 'ti-adjustments',
 ];
 
 // Pemetaan badge operasional per item menu
@@ -229,13 +251,13 @@ $menu_status_badges = [
         </a>
 
         <!-- Tombol Collapse / Expand Sidebar di Desktop -->
-        <button type="button" onclick="toggleDesktopSidebar()" id="sidebarHeaderCollapseBtn" class="hidden md:flex w-7 h-7 items-center justify-center rounded-lg text-slate-500 hover:text-orange-600 hover:bg-orange-50 border border-slate-200/80 hover:border-orange-200 transition cursor-pointer flex-shrink-0" title="Ciutkan / Perluas Sidebar">
-            <i class="fa-solid fa-angles-left text-xs" id="sidebarCollapseIcon"></i>
+        <button type="button" onclick="toggleDesktopSidebar()" id="sidebarHeaderCollapseBtn" class="hidden md:flex w-7 h-7 items-center justify-center rounded-lg text-slate-500 hover:text-orange-600 hover:bg-orange-50 border border-slate-200 hover:border-orange-200 transition cursor-pointer flex-shrink-0" title="Ciutkan / Perluas Sidebar">
+            <i class="ti ti-chevrons-left text-base" id="sidebarCollapseIcon"></i>
         </button>
 
         <!-- Tombol Tutup di Mobile -->
         <button type="button" onclick="toggleSidebar()" class="md:hidden text-slate-500 hover:text-slate-800 p-1.5 rounded-lg focus:outline-none transition-colors flex-shrink-0" title="Tutup Menu">
-            <i class="fa-solid fa-xmark text-lg"></i>
+            <i class="ti ti-x text-lg"></i>
         </button>
     </div>
 
@@ -292,11 +314,12 @@ $menu_status_badges = [
                            title="<?= htmlspecialchars($item['label']) ?><?= $badge ? ' • ' . htmlspecialchars($badge['text']) : '' ?>">
 
                             <div class="sidebar-item-left flex items-center min-w-0 flex-1 gap-2">
-                                <!-- Kotak Ikon Berwarna Halus Sesuai Zona -->
-                                <span class="relative w-7 h-7 rounded-lg border flex items-center justify-center text-[12px] flex-shrink-0 transition-colors <?= $is_active
-                                    ? 'bg-orange-500 text-white border-orange-600 shadow-2xs'
+                                <!-- Kotak Ikon Tabler Modern-Matte Sesuai Zona -->
+                                <span class="relative w-7 h-7 rounded-lg border flex items-center justify-center text-[15px] flex-shrink-0 transition-colors <?= $is_active
+                                    ? 'bg-[#d9531e] text-white border-[#c2410c]'
                                     : $icon_box_idle ?>">
-                                    <i class="fa-solid <?= $item['icon'] ?>"></i>
+                                    <?php $tiCls = $cidp_ti_icons[$key] ?? 'ti-box-seam'; ?>
+                                    <i class="ti <?= $tiCls ?>"></i>
                                     <?php if (!empty($badge['dot'])): ?>
                                         <!-- Titik Status (Tampil di sudut ikon saat sidebar diciutkan) -->
                                         <span class="sidebar-collapsed-dot hidden absolute -top-1 -right-1 w-2.5 h-2.5 rounded-full ring-2 ring-white <?= $badge['dot'] ?>"></span>
@@ -334,13 +357,13 @@ $menu_status_badges = [
                : 'bg-white text-slate-700 hover:text-slate-900 hover:bg-slate-100/80 border border-slate-200/80 font-semibold shadow-2xs' ?>"
            title="<?= __('menu_settings', 'Pengaturan Global') ?>">
             <div class="sidebar-item-left flex items-center min-w-0 flex-1 gap-2">
-                <span class="w-7 h-7 rounded-lg border flex items-center justify-center text-[12px] flex-shrink-0 <?= $is_settings_active ? 'bg-orange-500 text-white border-orange-600' : 'bg-slate-100 text-slate-600 border-slate-200/80 group-hover:text-orange-600' ?>">
-                    <i class="fa-solid fa-sliders"></i>
+                <span class="w-7 h-7 rounded-lg border flex items-center justify-center text-[15px] flex-shrink-0 <?= $is_settings_active ? 'bg-[#d9531e] text-white border-[#c2410c]' : 'bg-slate-100 text-slate-600 border-slate-200 group-hover:text-orange-600' ?>">
+                    <i class="ti ti-adjustments"></i>
                 </span>
                 <span class="text-[12px] logo-text leading-snug whitespace-normal break-words"><?= __('menu_settings', 'Pengaturan') ?></span>
             </div>
-            <span class="logo-text text-[10px] font-bold text-slate-400 group-hover:text-slate-600 pr-0.5">
-                <i class="fa-solid fa-gear"></i>
+            <span class="logo-text text-[13px] text-slate-400 group-hover:text-slate-600 pr-0.5">
+                <i class="ti ti-settings"></i>
             </span>
         </a>
 
@@ -407,8 +430,8 @@ window.applySidebarCollapsedState = function(collapsed) {
             desktopToggleIcon.classList.add('fa-bars');
         }
         if (sidebarCollapseIcon) {
-            sidebarCollapseIcon.classList.remove('fa-angles-left');
-            sidebarCollapseIcon.classList.add('fa-angles-right');
+            sidebarCollapseIcon.classList.remove('ti-chevrons-left');
+            sidebarCollapseIcon.classList.add('ti-chevrons-right');
         }
         if (collapseBtn) collapseBtn.title = 'Perluas Sidebar';
     } else {
@@ -417,8 +440,8 @@ window.applySidebarCollapsedState = function(collapsed) {
             desktopToggleIcon.classList.add('fa-bars-staggered');
         }
         if (sidebarCollapseIcon) {
-            sidebarCollapseIcon.classList.remove('fa-angles-right');
-            sidebarCollapseIcon.classList.add('fa-angles-left');
+            sidebarCollapseIcon.classList.remove('ti-chevrons-right');
+            sidebarCollapseIcon.classList.add('ti-chevrons-left');
         }
         if (collapseBtn) collapseBtn.title = 'Ciutkan Sidebar';
     }

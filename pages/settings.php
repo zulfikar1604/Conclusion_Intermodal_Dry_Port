@@ -607,7 +607,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
             <!-- Tabel Pengguna Langsung dari MySQL login -->
             <div class="overflow-x-auto">
-                <table class="w-full text-xs text-left" id="settingsUsersTable">
+                <table class="w-full text-xs text-left" id="settingsUsersTable" data-cidp-grid="1" data-grid-limit="10">
                     <thead class="bg-slate-50 text-gray-500 font-bold uppercase text-[10px] tracking-wider border-b border-gray-200/70">
                         <tr>
                             <th class="py-3 px-2.5 text-center w-10">No</th>
@@ -963,7 +963,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="w-full text-xs text-left" id="settingsLogsTable">
+                    <table class="w-full text-xs text-left" id="settingsLogsTable" data-cidp-grid="1" data-grid-limit="10">
                         <thead class="bg-gray-50/80 text-[10px] uppercase font-bold text-gray-500 border-b border-gray-100 tracking-wider">
                             <tr>
                                 <th class="p-2.5 text-center w-10">No</th>

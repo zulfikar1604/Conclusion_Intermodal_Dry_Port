@@ -811,7 +811,7 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs" id="intermodalScheduleTable">
+            <table class="w-full text-left text-xs" id="intermodalScheduleTable" data-cidp-grid="1" data-grid-limit="10">
                 <thead class="bg-slate-50/90 text-slate-500 uppercase font-bold text-[10px] tracking-wider border-b border-slate-200/80">
                     <tr>
                         <th class="py-1.5 px-2 text-center w-9">No</th>

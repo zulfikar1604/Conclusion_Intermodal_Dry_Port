@@ -173,8 +173,9 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
     <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@300;400;500;600;700;800&display=swap" rel="stylesheet">
     
-    <!-- FontAwesome 6 (Offline Local Vendor) -->
+    <!-- FontAwesome 6 & Tabler Icons (Offline Local Vendors) -->
     <link rel="stylesheet" href="assets/vendor/fontawesome/css/all.min.css">
+    <link rel="stylesheet" href="assets/vendor/tabler-icons/tabler-icons.min.css?v=3.31.0">
     
     <!-- Chart.js (Offline Local Vendor) -->
     <script src="assets/vendor/chart.umd.min.js"></script>
@@ -220,32 +221,29 @@ $tanggal_sekarang = get_localized_date($current_lang);
         /* Motif Batik Kawung Maritim global: menempel di container scroll <main>,
            sehingga menutupi seluruh area (termasuk gutter/padding) tanpa celah polos. */
         .cdp-batik-canvas {
-            background-color: #f8fafc;
-            background-image: linear-gradient(180deg, #f8fafc 0%, #f1f5f9 100%);
-            background-attachment: local;
+            background-color: #f3f5f8;
+            background-image: none;
         }
         /* ================================================================
-           INSET CANVAS FRAME — Sidebar + Header menyatu sebagai satu bingkai
-           putih; area kerja tampil sebagai lembaran tertanam bersudut halus.
-           Batas jelas namun tenang (tanpa garis warna mencolok).
+           INSET CANVAS FRAME (MODERN-MATTE) — Sidebar + Header menyatu datar
            ================================================================ */
         #sidebar {
-            border-right: 0 !important;
+            border-right: 1px solid #e2e8f0 !important;
             box-shadow: none !important;
-            background-color: #ffffff;
+            background-color: #f8fafc !important;
         }
-        #sidebar > .h-14 { border-bottom-color: transparent !important; }
-        #appFrame { background-color: #ffffff; }
-        #appFrame > header { border-bottom-color: transparent !important; background-color: #ffffff; }
+        #sidebar > .h-14 { border-bottom-color: #e2e8f0 !important; background-color: #f8fafc !important; }
+        #appFrame { background-color: #f3f5f8; }
+        #appFrame > header { border-bottom: 1px solid #e2e8f0 !important; background-color: rgba(255, 255, 255, 0.96); }
         #appFrame > main {
-            border-top: 1px solid #e3e9f1;
-            box-shadow: inset 0 1px 2px rgba(15, 23, 42, 0.04);
+            border-top: 0;
+            box-shadow: none;
         }
         @media (min-width: 768px) {
             #appFrame > main {
-                border-left: 1px solid #e3e9f1;
-                border-top-left-radius: 14px;
-                box-shadow: inset 1px 1px 3px rgba(15, 23, 42, 0.05);
+                border-left: 0;
+                border-top-left-radius: 0;
+                box-shadow: none;
             }
         }
         .timeline-dot { position: absolute; left: -5px; top: 5px; width: 10px; height: 10px; border-radius: 50%; }
@@ -267,8 +265,10 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <!-- CIDP Official Print Engine & Digital Stamp System -->
     <link rel="stylesheet" href="assets/css/print-document.css">
     <script src="assets/js/print-engine.js"></script>
-    <!-- CIDP Executive UX Layer (global: keterbacaan, kontras, tema grafik, ringkasan status) -->
-    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261120a">
+    <!-- Grid.js (Offline Local Vendor) -->
+    <link rel="stylesheet" href="assets/vendor/gridjs/mermaid.min.css?v=6.2.0">
+    <!-- CIDP Executive UX Layer (Modern-Matte + Responsive Container Queries) -->
+    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261201c">
     <script src="assets/js/executive-ux.js?v=20261118b"></script>
 </head>
 <body class="text-gray-800 antialiased min-h-screen h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-cdp-light">
@@ -417,9 +417,11 @@ $tanggal_sekarang = get_localized_date($current_lang);
         </main>
     </div>
 
-    <!-- Dashboard UI & Live Clock Scripts -->
-    <script src="assets/js/table-tools.js?v=20261118a"></script>
+    <!-- Dashboard UI, Grid.js & Live Clock Scripts -->
+    <script src="assets/vendor/gridjs/gridjs.umd.js?v=6.2.0"></script>
+    <script src="assets/js/cidp-grid.js?v=20261201a"></script>
+    <script src="assets/js/table-tools.js?v=20261201a"></script>
     <script src="assets/js/dashboard.js?v=20261118b"></script>
-    <script src="assets/js/action-guard.js?v=20261130b"></script>
+    <script src="assets/js/action-guard.js?v=20261201a"></script>
 </body>
 </html>

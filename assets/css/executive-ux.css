@@ -586,3 +586,247 @@ main {
 @media print {
     .exec-status, .cidp-menu { display: none !important; }
 }
+
+/* =============================================================================
+   10. MODERN-MATTE DESIGN LAYER (Tailwind + Tabler Icons Foundation)
+   Permukaan datar matte (#f3f5f8 / #ffffff), border 1px tegas (#e2e8f0),
+   bayangan lembut terkendali, tanpa kilap gradien berlebihan.
+   ============================================================================= */
+body.bg-cdp-light {
+    background-color: #f3f5f8 !important;
+    color: #1e293b;
+}
+
+.cdp-batik-canvas {
+    background-color: #f3f5f8 !important;
+    background-image: none !important;
+}
+
+/* Permukaan kartu & panel di dalam <main> lebih matte dan bersih */
+main .bg-white.rounded-xl,
+main .bg-white.rounded-2xl {
+    border-color: #e2e8f0 !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.035) !important;
+}
+
+main .shadow-lg:not([id*="Modal"]):not([id*="modal"]):not([role="dialog"]),
+main .shadow-xl:not([id*="Modal"]):not([id*="modal"]):not([role="dialog"]) {
+    box-shadow: 0 2px 6px rgba(15, 23, 42, 0.05) !important;
+}
+
+/* Tombol aksi gradien oranye/biru dilembutkan ke nuansa matte solid modern */
+main button[class*="bg-gradient-to-r"][class*="from-orange-"],
+main a[class*="bg-gradient-to-r"][class*="from-orange-"] {
+    background-image: none !important;
+    background-color: #d9531e !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+main button[class*="bg-gradient-to-r"][class*="from-orange-"]:hover,
+main a[class*="bg-gradient-to-r"][class*="from-orange-"]:hover {
+    background-color: #c2410c !important;
+}
+
+main button[class*="bg-gradient-to-r"][class*="from-[#0170b9]"],
+main a[class*="bg-gradient-to-r"][class*="from-[#0170b9]"] {
+    background-image: none !important;
+    background-color: #0369a1 !important;
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.08) !important;
+}
+main button[class*="bg-gradient-to-r"][class*="from-[#0170b9]"]:hover,
+main a[class*="bg-gradient-to-r"][class*="from-[#0170b9]"]:hover {
+    background-color: #075985 !important;
+}
+
+/* Konsistensi tinggi & perataan Tabler Icons (.ti) di seluruh UI */
+.ti {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    line-height: 1;
+    vertical-align: middle;
+}
+
+/* =========================================================================
+ * 11. GRID.JS MODERN-MATTE THEME OVERRIDES (.cidp-grid-host)
+ * ========================================================================= */
+.cidp-grid-host .gridjs-container {
+    color: var(--cidp-ink, #0f172a);
+    font-family: 'Inter', -apple-system, BlinkMacSystemFont, sans-serif;
+    padding: 0;
+}
+
+.cidp-grid-host .gridjs-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.75rem;
+    padding: 0.625rem 0.875rem;
+    background-color: #f8fafc;
+    border-bottom: 1px solid var(--cidp-border, #e2e8f0);
+    margin-bottom: 0;
+}
+
+.cidp-grid-host .gridjs-head:empty {
+    display: none;
+}
+
+.cidp-grid-host .gridjs-search {
+    float: none;
+    width: 100%;
+    max-width: 300px;
+}
+
+.cidp-grid-host input.gridjs-input {
+    width: 100%;
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.5rem;
+    padding: 0.42rem 0.75rem;
+    font-size: 0.78rem;
+    color: #0f172a;
+    line-height: 1.4;
+    box-shadow: none;
+    transition: border-color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.cidp-grid-host input.gridjs-input:focus {
+    outline: none;
+    border-color: var(--cidp-accent, #0369a1);
+    box-shadow: 0 0 0 3px rgba(3, 105, 161, 0.12);
+}
+
+.cidp-grid-host .gridjs-wrapper {
+    border: none;
+    border-radius: 0;
+    box-shadow: none;
+    overflow-x: auto;
+}
+
+.cidp-grid-host table.gridjs-table {
+    width: 100%;
+    border-collapse: collapse;
+    table-layout: auto;
+}
+
+.cidp-grid-host th.gridjs-th {
+    background-color: #f8fafc;
+    color: #475569;
+    font-size: 0.6875rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    padding: 0.625rem 0.75rem;
+    border: none;
+    border-bottom: 1px solid #e2e8f0;
+    white-space: nowrap;
+}
+
+.cidp-grid-host th.gridjs-th-sort:hover,
+.cidp-grid-host th.gridjs-th-sort:focus {
+    background-color: #f1f5f9;
+    color: #0f172a;
+}
+
+.cidp-grid-host th.gridjs-th[data-align="right"],
+.cidp-grid-host td.gridjs-td[data-align="right"] {
+    text-align: right;
+}
+
+.cidp-grid-host th.gridjs-th[data-align="center"],
+.cidp-grid-host td.gridjs-td[data-align="center"] {
+    text-align: center;
+}
+
+.cidp-grid-host td.gridjs-td {
+    background-color: #ffffff;
+    border: none;
+    border-bottom: 1px solid #f1f5f9;
+    padding: 0.625rem 0.75rem;
+    font-size: 0.8125rem;
+    color: #1e293b;
+    vertical-align: middle;
+}
+
+.cidp-grid-host tbody.gridjs-tbody tr.gridjs-tr:hover td.gridjs-td {
+    background-color: #f8fafc;
+}
+
+.cidp-grid-host tbody.gridjs-tbody tr.gridjs-tr:has([data-cidp-clickable="1"]) {
+    cursor: pointer;
+}
+
+.cidp-grid-host .gridjs-footer {
+    background-color: #f8fafc;
+    border: none;
+    border-top: 1px solid #e2e8f0;
+    border-radius: 0;
+    box-shadow: none;
+    padding: 0.625rem 0.875rem;
+}
+
+.cidp-grid-host .gridjs-summary {
+    color: #64748b;
+    font-size: 0.75rem;
+    margin: 0;
+}
+
+.cidp-grid-host .gridjs-pages {
+    display: inline-flex;
+    flex-wrap: wrap;
+    gap: 0.25rem;
+}
+
+.cidp-grid-host .gridjs-pages button {
+    background-color: #ffffff;
+    border: 1px solid #cbd5e1;
+    border-radius: 0.375rem;
+    color: #334155;
+    font-size: 0.75rem;
+    font-weight: 600;
+    padding: 0.28rem 0.62rem;
+    box-shadow: none;
+    transition: background-color 0.15s ease, border-color 0.15s ease, color 0.15s ease;
+}
+
+.cidp-grid-host .gridjs-pages button:hover:not(:disabled) {
+    background-color: #f1f5f9;
+    border-color: #94a3b8;
+    color: #0f172a;
+}
+
+.cidp-grid-host .gridjs-pages button.gridjs-currentPage {
+    background-color: #0f172a;
+    border-color: #0f172a;
+    color: #ffffff;
+}
+
+.cidp-grid-host .gridjs-pages button:disabled {
+    opacity: 0.45;
+    cursor: not-allowed;
+}
+
+.cidp-grid-host .gridjs-notfound td.gridjs-td {
+    text-align: center;
+    padding: 1.75rem 1rem;
+    color: #64748b;
+    font-size: 0.8125rem;
+}
+
+/* =========================================================================
+ * 12. GLOBAL MODERN-MATTE SURFACE FLATTENING (TAHAP 3 POLISH)
+ *     Menjaga kartu di seluruh modul tetap datar, tajam, tanpa bayangan berat,
+ *     sementara modal/dialog/popover tetap mempertahankan elevasi mengambang.
+ * ========================================================================= */
+#appFrame > main .bg-white:not([id*="Modal"]):not([role="dialog"]):not(.fixed):not(.absolute) {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.03) !important;
+}
+
+#appFrame > main .shadow-md:not([id*="Modal"]):not([role="dialog"]):not(.fixed):not(.absolute),
+#appFrame > main .shadow-lg:not([id*="Modal"]):not([role="dialog"]):not(.fixed):not(.absolute),
+#appFrame > main .shadow-xl:not([id*="Modal"]):not([role="dialog"]):not(.fixed):not(.absolute) {
+    box-shadow: 0 1px 2px rgba(15, 23, 42, 0.04) !important;
+}
+
+#appFrame > main table thead th {
+    letter-spacing: 0.035em;
+}

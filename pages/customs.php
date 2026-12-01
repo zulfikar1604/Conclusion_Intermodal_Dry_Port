@@ -914,7 +914,7 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
         <!-- Tabel Dokumen Kepabeanan -->
         <div class="bg-white rounded-xl border border-gray-100 shadow-xs overflow-hidden">
             <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs" id="customsTable">
+                <table class="w-full text-left text-xs" id="customsTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                     <thead class="bg-slate-50/80 border-b border-gray-200 text-gray-600 uppercase text-[10px] font-bold tracking-wider">
                         <tr>
                             <th class="py-3 px-3.5 text-center">No</th>
@@ -1550,7 +1550,7 @@ $persen_merah = $total_docs > 0 ? round(($count_merah / $total_docs) * 100, 1) :
                     </select>
                 </div>
                 <div class="overflow-x-auto">
-                    <table class="w-full text-left text-xs" id="esealTable">
+                    <table class="w-full text-left text-xs" id="esealTable" data-cidp-grid="1" data-grid-limit="8">
                         <thead class="bg-slate-50 text-[10px] text-gray-500 font-bold uppercase border-b border-gray-200">
                             <tr>
                                 <th class="py-2.5 px-3 text-center w-10">No</th>

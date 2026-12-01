@@ -11,26 +11,27 @@
 
 <!-- Top Header (Aligned with sidebar header: h-14 / 56px, Seamless Background & Border) -->
 <header class="h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/80 z-20 flex-shrink-0 sticky top-0 font-sans relative">
-    <div class="h-full w-full flex items-center justify-between px-3 sm:px-4 lg:px-5 xl:px-6">
+    <div class="h-full w-full flex items-center justify-between gap-2 px-3 sm:px-4 lg:px-5 xl:px-6 overflow-hidden">
         
         <!-- LEFT: Toggles & Clean Unified Breadcrumbs -->
-        <div class="flex items-center min-w-0 mr-2 sm:mr-3 xl:mr-4 flex-shrink">
+        <div class="flex items-center min-w-0 flex-1 sm:flex-initial mr-1 sm:mr-2">
             <!-- Mobile Toggle (Hanya tampil di layar kecil; di desktop cukup 1 tombol collapse di dalam Sidebar) -->
             <button onclick="toggleSidebar()" class="mr-2 sm:mr-3 p-1.5 text-slate-500 hover:text-orange-600 focus:outline-none md:hidden transition-colors rounded-lg hover:bg-slate-100 cursor-pointer flex-shrink-0" title="Buka Menu Navigasi">
-                <i class="fa-solid fa-bars text-base"></i>
+                <i class="ti ti-menu-2 text-lg"></i>
             </button>
             
             <!-- Clean Unified Breadcrumbs -->
-            <div class="flex items-center space-x-1.5 sm:space-x-2 text-xs min-w-0 truncate">
-                <span class="text-slate-400 font-medium hidden xl:inline truncate flex-shrink-0">
+            <div class="flex items-center space-x-1.5 sm:space-x-2 text-xs min-w-0">
+                <span class="text-slate-400 font-medium hidden 2xl:inline truncate max-w-[150px]">
                     <?= htmlspecialchars($current_cluster) ?>
                 </span>
-                <i class="fa-solid fa-chevron-right text-[8.5px] text-slate-300 hidden xl:inline flex-shrink-0"></i>
-                <div class="flex items-center space-x-1.5 sm:space-x-2 truncate min-w-0">
-                    <span class="text-orange-600 text-xs flex-shrink-0">
-                        <i class="fa-solid <?= $menu_items[$page]['icon'] ?? 'fa-cube' ?>"></i>
+                <i class="ti ti-chevron-right text-[11px] text-slate-300 hidden 2xl:inline flex-shrink-0"></i>
+                <div class="flex items-center space-x-1.5 sm:space-x-2 min-w-0">
+                    <span class="text-[#d9531e] text-base flex-shrink-0">
+                        <?php $hdr_ti_icon = $cidp_ti_icons[$page] ?? 'ti-box-seam'; ?>
+                        <i class="ti <?= $hdr_ti_icon ?>"></i>
                     </span>
-                    <h1 class="text-xs sm:text-sm font-bold text-slate-800 tracking-tight capitalize truncate">
+                    <h1 class="text-xs sm:text-sm font-bold text-slate-800 tracking-tight truncate">
                         <?= isset($menu_items[$page]) ? $menu_items[$page]['label'] : 'Dashboard' ?>
                     </h1>
                 </div>
@@ -38,11 +39,11 @@
         </div>
 
         <!-- CENTER: Clean Universal Quick Search Bar (Ctrl+K Command Palette) -->
-        <div class="hidden md:flex items-center flex-1 min-w-[140px] max-w-[220px] lg:max-w-[280px] xl:max-w-sm 2xl:max-w-md mx-2 lg:mx-3 xl:mx-4 relative" id="globalSearchWrapper">
+        <div class="hidden lg:flex items-center flex-1 min-w-[110px] max-w-[190px] xl:max-w-[230px] 2xl:max-w-xs mx-2 relative" id="globalSearchWrapper">
             <form action="dashboard.php" method="GET" class="w-full relative flex items-center" id="globalSearchForm">
                 <input type="hidden" name="page" value="kontainer">
                 <div class="absolute left-2.5 text-slate-400 pointer-events-none flex items-center">
-                    <i class="fa-solid fa-magnifying-glass text-xs"></i>
+                    <i class="ti ti-search text-sm"></i>
                 </div>
                 <input type="text" name="search" id="globalQuickSearch" data-ph-long="Cari kontainer, truk, dokumen..." data-ph-mid="Cari kontainer..." data-ph-short="Cari..." 
                        placeholder="<?= __('search_placeholder', 'Cari kontainer (Ctrl+K)...') ?>" 
@@ -96,20 +97,20 @@
         </div>
 
         <!-- RIGHT: Executive Utilities (Calm, Airy, Professional) -->
-        <div class="flex items-center space-x-2 sm:space-x-3 flex-shrink-0">
+        <div class="flex items-center space-x-1.5 sm:space-x-2 flex-shrink-0">
             
-            <!-- Mobile Search Icon Trigger -->
-            <button onclick="toggleMobileSearch()" class="p-2 text-slate-500 hover:text-slate-800 focus:outline-none md:hidden transition-colors rounded-lg hover:bg-slate-100 cursor-pointer" title="<?= __('search_placeholder', 'Cari Kontainer / Truk') ?>">
-                <i class="fa-solid fa-magnifying-glass text-sm"></i>
+            <!-- Mobile/Tablet Search Icon Trigger -->
+            <button onclick="toggleMobileSearch()" class="p-2 text-slate-500 hover:text-slate-800 focus:outline-none lg:hidden transition-colors rounded-lg hover:bg-slate-100 cursor-pointer" title="<?= __('search_placeholder', 'Cari Kontainer / Truk') ?>">
+                <i class="ti ti-search text-base"></i>
             </button>
 
             <!-- Fullscreen Toggle Button -->
             <button id="fullscreenToggleBtn" onclick="toggleFullScreen()" class="w-8 h-8 flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors rounded-lg hover:bg-slate-100 focus:outline-none cursor-pointer" title="<?= __('fullscreen_title', 'Layar Penuh (F11)') ?>">
-                <i class="fa-solid fa-expand text-xs" id="fullscreenIcon"></i>
+                <i class="ti ti-maximize text-base" id="fullscreenIcon"></i>
             </button>
 
-            <!-- Real-Time Operational Clock (Clean subtle monospace) - Hidden on laptop < xl -->
-            <div class="hidden xl:flex items-center space-x-1.5 text-xs text-slate-500 font-mono font-medium px-2 py-1 rounded-md" title="<?= __('live_clock_title', 'Waktu Nyata Operasional Terminal CIDP (WIB)') ?>">
+            <!-- Real-Time Operational Clock (Clean subtle monospace) - 2XL+ to avoid laptop clipping -->
+            <div class="hidden 2xl:flex items-center space-x-1.5 text-xs text-slate-500 font-mono font-medium px-2 py-1 rounded-md whitespace-nowrap" title="<?= __('live_clock_title', 'Waktu Nyata Operasional Terminal CIDP (WIB)') ?>">
                 <span class="w-1.5 h-1.5 rounded-full bg-orange-500 animate-pulse"></span>
                 <span id="navLiveClock">--:--:-- WIB</span>
             </div>
@@ -142,15 +143,15 @@
             $active_doc_cfg = $nav_doc_map[$cur_page_key] ?? ['type' => 'invoice', 'short' => 'Dokumen A4', 'label' => 'Pusat Cetak Dokumen Resmi A4'];
             $nav_doc_href = 'document.php?type=' . rawurlencode($active_doc_cfg['type']) . '&from=' . rawurlencode($cur_page_key);
             ?>
-            <a href="<?= htmlspecialchars($nav_doc_href) ?>" target="_blank" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200/90 text-xs font-bold transition shadow-2xs group" title="Buka <?= htmlspecialchars($active_doc_cfg['label']) ?>">
-                <i class="fa-solid fa-stamp text-orange-600 group-hover:rotate-12 transition-transform"></i>
+            <a href="<?= htmlspecialchars($nav_doc_href) ?>" target="_blank" class="hidden sm:inline-flex items-center gap-1.5 px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-orange-50 text-slate-700 hover:text-[#c2410c] border border-slate-200 hover:border-orange-200 text-xs font-bold transition group" title="Buka <?= htmlspecialchars($active_doc_cfg['label']) ?>">
+                <i class="ti ti-file-certificate text-sm text-[#d9531e]"></i>
                 <span class="hidden md:inline"><?= htmlspecialchars($active_doc_cfg['short']) ?></span>
             </a>
 
             <!-- Notification Bell & Categorized Dropdown Card -->
             <div class="relative" id="notifDropdownWrapper">
                 <button onclick="toggleNotifDropdown()" id="notifTriggerBtn" class="relative w-8 h-8 flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors rounded-lg hover:bg-slate-100 focus:outline-none cursor-pointer" title="Notifikasi Sistem Operasional Yard">
-                    <i class="fa-regular fa-bell text-sm" id="notifBellIcon"></i>
+                    <i class="ti ti-bell text-base" id="notifBellIcon"></i>
                     <span id="notifBadge" class="absolute top-1.5 right-1.5 w-2 h-2 bg-orange-500 rounded-full ring-2 ring-white animate-pulse"></span>
                 </button>
 
@@ -277,13 +278,13 @@
                         </div>
                         <span class="absolute bottom-0 right-0 w-2 h-2 bg-emerald-500 rounded-full ring-2 ring-white"></span>
                     </div>
-                    <!-- Name & Role (Desktop XL+ Only: prevents laptop clipping) -->
-                    <div class="hidden xl:flex flex-col text-left max-w-[140px] truncate">
+                    <!-- Name & Role (2XL+ Only: prevents laptop header clipping) -->
+                    <div class="hidden 2xl:flex flex-col text-left max-w-[130px] truncate">
                         <span class="text-xs font-semibold text-slate-800 leading-tight truncate"><?= htmlspecialchars($display_nama) ?></span>
                         <span class="text-[10px] text-slate-400 font-medium leading-tight mt-0.5 truncate">Lead Architect</span>
                     </div>
                     <!-- Chevron -->
-                    <i class="fa-solid fa-chevron-down text-[8px] text-slate-400 group-hover:text-slate-600 transition-transform duration-200 hidden xl:block" id="profileChevron"></i>
+                    <i class="fa-solid fa-chevron-down text-[8px] text-slate-400 group-hover:text-slate-600 transition-transform duration-200 hidden 2xl:block" id="profileChevron"></i>
                 </button>
 
                 <!-- Profile Dropdown Card -->

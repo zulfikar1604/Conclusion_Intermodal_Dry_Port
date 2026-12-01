@@ -30,3 +30,4 @@ vendor/
 # Local Environment & Secrets (Never commit credentials)
 config/local.env.php
 .env
+cache/twin_state.json

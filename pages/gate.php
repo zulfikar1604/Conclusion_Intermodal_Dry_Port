@@ -1502,7 +1502,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
             </div>
 
             <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs" id="gateLogTable">
+                <table class="w-full text-left text-xs" id="gateLogTable" data-cidp-grid="1" data-grid-limit="10">
                     <thead>
                         <tr class="bg-slate-50 text-gray-500 uppercase tracking-wider font-semibold border-b border-gray-200">
                             <th class="py-3 px-3 text-center w-10">No</th>

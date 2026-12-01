@@ -428,7 +428,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
         </div>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left border-collapse min-w-[720px]" id="containerTable">
+            <table class="w-full text-left border-collapse min-w-[720px]" id="containerTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                 <thead>
                     <tr class="bg-slate-50 text-slate-500 text-[9.5px] font-bold uppercase tracking-wider border-b border-slate-200/80">
                         <th class="py-2 px-2.5 font-semibold text-center w-10">No</th>

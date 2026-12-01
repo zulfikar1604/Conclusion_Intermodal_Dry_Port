@@ -571,7 +571,7 @@ $alarm_count = $warning_count + $critical_count;
 
             <!-- Tabel Data -->
             <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs text-gray-600" id="reeferTable">
+                <table class="w-full text-left text-xs text-gray-600" id="reeferTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                     <thead class="bg-gray-50/80 text-[10.5px] uppercase font-bold text-gray-500 border-b border-gray-100 tracking-wider">
                         <tr>
                             <th class="p-3 text-center w-10">No</th>

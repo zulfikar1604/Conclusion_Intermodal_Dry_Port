@@ -124,8 +124,13 @@ function syncFullscreenUI() {
     const icon = document.getElementById('fullscreenIcon');
     const btn = document.getElementById('fullscreenToggleBtn');
     if (icon) {
-        icon.classList.toggle('fa-compress', active);
-        icon.classList.toggle('fa-expand', !active);
+        if (icon.classList.contains('ti')) {
+            icon.classList.toggle('ti-minimize', active);
+            icon.classList.toggle('ti-maximize', !active);
+        } else {
+            icon.classList.toggle('fa-compress', active);
+            icon.classList.toggle('fa-expand', !active);
+        }
     }
     if (btn) {
         ['bg-orange-50', 'text-orange-600'].forEach(function(c) { btn.classList.toggle(c, active); });

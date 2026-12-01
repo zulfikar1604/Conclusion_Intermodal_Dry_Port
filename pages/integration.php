@@ -758,7 +758,7 @@ $init_stats = [
             </div>
 
             <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse text-xs" id="preadviceTable">
+                <table class="w-full text-left border-collapse text-xs" id="preadviceTable" data-cidp-grid="1" data-grid-limit="10">
                     <thead>
                         <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
                             <th class="py-2 px-2.5 text-center w-10">No</th>
@@ -836,7 +836,7 @@ $init_stats = [
             </div>
 
             <div class="overflow-x-auto">
-                <table class="w-full text-left border-collapse text-xs" id="dlqTable">
+                <table class="w-full text-left border-collapse text-xs" id="dlqTable" data-cidp-grid="1" data-grid-limit="10">
                     <thead>
                         <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
                             <th class="py-2.5 px-2.5 text-center w-10">No</th>

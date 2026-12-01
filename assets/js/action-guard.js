@@ -511,8 +511,14 @@
         if (window.CIDPTableTools && typeof window.CIDPTableTools.initAll === 'function') {
             window.CIDPTableTools.initAll();
         }
+        if (window.CIDPGrid && typeof window.CIDPGrid.initAll === 'function') {
+            try { window.CIDPGrid.initAll(); } catch (e) {}
+        }
         if (typeof window.cidpOnSoftRefresh === 'function') {
             try { window.cidpOnSoftRefresh(parsedDoc); } catch (e) {}
+        }
+        if (typeof window.cidpApplyUiDeclutter === 'function') {
+            try { window.cidpApplyUiDeclutter(); } catch (e) {}
         }
 
         normalizeLegacyConfirmForms(curInner);

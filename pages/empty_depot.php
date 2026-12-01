@@ -179,8 +179,8 @@ $open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] =
                     <h3 class="text-sm font-extrabold text-slate-900">Stok Empty per Shipping Line &amp; Batas Min/Max</h3>
                     <span class="text-[10.5px] text-slate-500">Dipisah per Pelayaran &amp; Ukuran</span>
                 </div>
-                <div class="overflow-x-auto max-h-80">
-                    <table class="w-full text-left text-xs border-collapse">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="6">
                         <thead>
                             <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
                                 <th class="py-2 px-2.5">Shipping Line</th>
@@ -222,8 +222,8 @@ $open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] =
                     <h3 class="text-sm font-extrabold text-slate-900">Daftar Kontainer Kosong &amp; Lokasi Stacking</h3>
                     <span class="text-[10.5px] font-mono text-[#004b87] font-bold">Blok EMPTY</span>
                 </div>
-                <div class="overflow-x-auto max-h-80">
-                    <table class="w-full text-left text-xs border-collapse">
+                <div class="overflow-x-auto">
+                    <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="6">
                         <thead>
                             <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
                                 <th class="py-2 px-2.5">Kontainer</th>
@@ -273,7 +273,7 @@ $open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] =
                 </div>
             </div>
             <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
+                <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="8">
                     <thead>
                         <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
                             <th class="py-2 px-2.5">No. Order &amp; EIR</th>
