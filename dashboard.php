@@ -11,6 +11,7 @@ if (!isset($_SESSION['login']) || $_SESSION['login'] !== true) {
 
 // Preferensi bahasa sistem (id / en) & Mesin Lokalisasi
 require_once __DIR__ . '/config/i18n.php';
+require_once __DIR__ . '/config/rbac.php';
 
 require_once __DIR__ . '/connection.php';
 require_once __DIR__ . '/api/preadvice_helper.php';
@@ -98,7 +99,7 @@ if (isset($_SESSION['login_toast'])) {
 $iduser = $_SESSION['iduser'] ?? 1;
 $nama   = (!empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') ? $_SESSION['nama'] : 'Zulfikar Jafarudin Fatah';
 $email  = $_SESSION['email'] ?? 'admin@cidp.ac.id';
-$role   = 'superadmin'; // Mode Simulasi Satu Pintu: Akses Lengkap
+$role   = cidp_current_role();
 
 // Pembersihan nama display & inisial avatar eksekutif
 $display_nama = trim(preg_replace('/\s*\(.*?\)\s*/', '', $nama));
@@ -114,19 +115,16 @@ if ($page === 'denah') {
     exit;
 }
 
-// Badge & Deskripsi Akses Satu Pintu
-$current_badge = ($current_lang === 'en')
-    ? ['label' => 'Consultant (Full Access)', 'color' => 'bg-emerald-100 text-emerald-800 border-emerald-200']
-    : ['label' => 'Konsultan (Akses Penuh)', 'color' => 'bg-emerald-100 text-emerald-800 border-emerald-200'];
+// Badge & Deskripsi Peran Nyata (RBAC)
+$__roleCatalog = cidp_role_catalog();
+$__roleMeta    = $__roleCatalog[$role] ?? $__roleCatalog['user'];
+$current_badge = ['label' => $__roleMeta['label'], 'color' => $__roleMeta['badge']];
+$current_desc  = $__roleMeta['desc'];
 
-$current_desc  = ($current_lang === 'en')
-    ? 'Single Portal Simulation Mode Active. You have full access to all DPMS operational modules.'
-    : 'Mode Simulasi Satu Pintu Aktif. Anda memiliki hak akses penuh ke seluruh modul operasional YMS.';
-
-// Menu Visibility Logic: Seluruh modul terbuka penuh untuk kemudahan evaluasi & demonstrasi
+// Menu Visibility Logic berbasis RBAC nyata
 if (!function_exists('can_view')) {
     function can_view($menu, $role) {
-        return true;
+        return cidp_can_view_menu((string)$menu, (string)$role);
     }
 }
 
@@ -359,7 +357,21 @@ $tanggal_sekarang = get_localized_date($current_lang);
                 <?php if (in_array($page, ['beranda', 'twin', 'simulator', 'settings'], true)) { include_once __DIR__ . '/components/exec_status.php'; } ?>
                 <?php include_once __DIR__ . '/components/flow_banner.php'; ?>
 
-                <?php if ($page === 'beranda'): ?>
+                <?php if ($page !== 'beranda' && !can_view($page, $role)): ?>
+                <div class="bg-white rounded-2xl p-8 sm:p-10 border border-rose-200 text-center flex flex-col items-center justify-center max-w-xl mx-auto my-8 animate-fadeIn">
+                    <div class="w-16 h-16 bg-rose-50 text-rose-600 border border-rose-200 rounded-2xl flex items-center justify-center mb-4 text-2xl">
+                        <i class="ti ti-shield-lock"></i>
+                    </div>
+                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase bg-rose-100 text-rose-700 mb-2">HTTP 403 &bull; Akses Peran Dibatasi</span>
+                    <h2 class="text-lg font-extrabold text-slate-900 mb-1.5">Akses Modul Dibatasi untuk Peran Anda</h2>
+                    <p class="text-xs text-slate-600 leading-relaxed mb-5">
+                        Akun Anda saat ini masuk sebagai <strong><?= htmlspecialchars($current_badge['label']) ?></strong>. Halaman <code><?= htmlspecialchars($page) ?></code> hanya tersedia untuk peran operasional yang berwenang.
+                    </p>
+                    <a href="dashboard.php?page=beranda" class="px-4 py-2 bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold rounded-xl transition">
+                        <i class="ti ti-arrow-left mr-1"></i>Kembali ke Beranda
+                    </a>
+                </div>
+                <?php elseif ($page === 'beranda'): ?>
                     <?php include_once __DIR__ . '/pages/beranda.php'; ?>
                 <?php elseif ($page === 'twin'): ?>
                     <?php include_once __DIR__ . '/pages/digital_twin.php'; ?>

@@ -9,12 +9,14 @@
 
 require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../config/connection.php';
+require_once __DIR__ . '/dryport_flow_engine.php';
+require_once __DIR__ . '/odoo_sync_helper.php';
 
 api_init_headers();
 
 // Konfigurasi Odoo dari config/app.php atau environment (tanpa kredensial hardcoded)
-$odoo_host = defined('ODOO_DEFAULT_HOST') ? ODOO_DEFAULT_HOST : '';
-$odoo_db   = defined('ODOO_DEFAULT_DB')   ? ODOO_DEFAULT_DB   : '';
+$odoo_host = defined('ODOO_DEFAULT_HOST') && ODOO_DEFAULT_HOST !== '' ? rtrim(ODOO_DEFAULT_HOST, '/') : 'https://conclusion-intermodal-dry-port.odoo.com';
+$odoo_db   = defined('ODOO_DEFAULT_DB') && ODOO_DEFAULT_DB !== ''     ? ODOO_DEFAULT_DB   : 'conclusion-intermodal-dry-port';
 $odoo_user = defined('ODOO_DEFAULT_USER') ? ODOO_DEFAULT_USER : '';
 $odoo_pass = defined('ODOO_DEFAULT_PASS') ? ODOO_DEFAULT_PASS : '';
 
@@ -22,47 +24,92 @@ $json_input = get_json_input();
 $action = $json_input['action'] ?? ($_GET['action'] ?? ($_POST['action'] ?? 'ping'));
 
 /**
- * HTTP POST helper (JSON-RPC)
+ * HTTP POST helper (JSON-RPC) dengan cURL utama + fallback file_get_contents
  */
 function odooPost($url, $payload, $cookies = '', $timeout = 10) {
     $json = json_encode($payload);
-    $headers = "Content-Type: application/json\r\n" .
-               "User-Agent: CIDP-YMS-Gateway/2.0\r\n";
-    if ($cookies) {
-        $headers .= "Cookie: $cookies\r\n";
-    }
-
-    $opts = [
-        'http' => [
-            'method'        => 'POST',
-            'header'        => $headers,
-            'content'       => $json,
-            'timeout'       => $timeout,
-            'ignore_errors' => true
-        ],
-        'ssl' => ['verify_peer' => true, 'verify_peer_name' => true]
-    ];
-
-    $ctx = stream_context_create($opts);
     $start = microtime(true);
-    $resp = @file_get_contents($url, false, $ctx);
-    $ms = round((microtime(true) - $start) * 1000, 2);
-
-    // Ambil session_id dari header Set-Cookie
+    $resp = false;
     $session_id = '';
-    if (isset($http_response_header)) {
-        foreach ($http_response_header as $h) {
-            if (preg_match('/^Set-Cookie:\s*session_id=([^;]+)/i', $h, $m)) {
+    $http_code = 0;
+    $transport_err = '';
+
+    if (function_exists('curl_init')) {
+        $ch = curl_init($url);
+        $reqHeaders = [
+            'Content-Type: application/json',
+            'User-Agent: CIDP-YMS-Gateway/2.0',
+        ];
+        if ($cookies) {
+            $reqHeaders[] = 'Cookie: ' . $cookies;
+        }
+        curl_setopt_array($ch, [
+            CURLOPT_POST           => true,
+            CURLOPT_POSTFIELDS     => $json,
+            CURLOPT_HTTPHEADER     => $reqHeaders,
+            CURLOPT_RETURNTRANSFER => true,
+            CURLOPT_HEADER         => true,
+            CURLOPT_CONNECTTIMEOUT => min(6, (int)$timeout),
+            CURLOPT_TIMEOUT        => (int)$timeout,
+            CURLOPT_SSL_VERIFYPEER => true,
+            CURLOPT_SSL_VERIFYHOST => 2,
+        ]);
+        $rawWithHeaders = curl_exec($ch);
+        $http_code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
+        $headerSize = (int)curl_getinfo($ch, CURLINFO_HEADER_SIZE);
+        if ($rawWithHeaders === false) {
+            $transport_err = curl_error($ch) ?: 'cURL gagal menghubungi host';
+        } else {
+            $rawHeaders = substr($rawWithHeaders, 0, $headerSize);
+            $resp = substr($rawWithHeaders, $headerSize);
+            if (preg_match('/^Set-Cookie:\s*session_id=([^;\r\n]+)/im', $rawHeaders, $m)) {
                 $session_id = $m[1];
+            }
+        }
+        curl_close($ch);
+    } else {
+        $headers = "Content-Type: application/json\r\n" .
+                   "User-Agent: CIDP-YMS-Gateway/2.0\r\n";
+        if ($cookies) {
+            $headers .= "Cookie: $cookies\r\n";
+        }
+        $opts = [
+            'http' => [
+                'method'        => 'POST',
+                'header'        => $headers,
+                'content'       => $json,
+                'timeout'       => $timeout,
+                'ignore_errors' => true
+            ],
+            'ssl' => ['verify_peer' => true, 'verify_peer_name' => true]
+        ];
+        $ctx = stream_context_create($opts);
+        $resp = @file_get_contents($url, false, $ctx);
+        if ($resp === false) {
+            $lastErr = error_get_last();
+            $transport_err = $lastErr['message'] ?? 'file_get_contents gagal menghubungi host';
+        }
+        if (isset($http_response_header)) {
+            foreach ($http_response_header as $h) {
+                if (preg_match('/^HTTP\/\S+\s+(\d+)/i', $h, $hm)) {
+                    $http_code = (int)$hm[1];
+                }
+                if (preg_match('/^Set-Cookie:\s*session_id=([^;]+)/i', $h, $m)) {
+                    $session_id = $m[1];
+                }
             }
         }
     }
 
+    $ms = round((microtime(true) - $start) * 1000, 2);
+
     return [
-        'latency_ms' => $ms,
-        'raw'        => $resp,
-        'data'       => json_decode($resp, true),
-        'session_id' => $session_id
+        'latency_ms'      => $ms,
+        'http_code'       => $http_code,
+        'transport_error' => $transport_err,
+        'raw'             => $resp,
+        'data'            => is_string($resp) ? json_decode($resp, true) : null,
+        'session_id'      => $session_id
     ];
 }
 
@@ -124,6 +171,15 @@ try {
 
             if (isset($result['data']['result'])) {
                 $v = $result['data']['result'];
+                $prevMeta = cidp_odoo_get_sync_meta();
+                $prevMeta['status'] = 'CONNECTED';
+                $prevMeta['latency_ms'] = $result['latency_ms'];
+                $prevMeta['last_error'] = '';
+                if (empty($prevMeta['last_sync_at'])) {
+                    $prevMeta['last_sync_at'] = date('Y-m-d H:i:s');
+                    $prevMeta['last_sync_ts'] = time();
+                }
+                cidp_odoo_save_sync_meta($prevMeta);
                 echo json_encode([
                     'success'        => true,
                     'status'         => 'CONNECTED',
@@ -135,26 +191,84 @@ try {
                     'server_serie'   => $v['server_serie'] ?? '-',
                     'protocol_ver'   => $v['protocol_version'] ?? 1,
                     'timestamp'      => date('Y-m-d H:i:s') . ' WIB',
+                    'last_sync_at'   => $prevMeta['last_sync_at'] ?? null,
                     'request_log'    => $rpc_payload,
                     'response_log'   => $result['data'],
                     'message'        => 'Koneksi JSON-RPC ke Odoo SaaS berhasil terhubung secara live!'
                 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             } else {
+                $errMsg = !empty($result['transport_error'])
+                    ? cidp_humanize_integration_error($result['transport_error'])
+                    : 'Server Odoo tidak merespon (periksa apakah hosting mengizinkan koneksi keluar HTTPS atau konfigurasi ODOO_HOST).';
+                $prevMeta = cidp_odoo_get_sync_meta();
+                $prevMeta['status'] = 'ERROR';
+                $prevMeta['latency_ms'] = $result['latency_ms'];
+                $prevMeta['last_error'] = $errMsg;
+                cidp_odoo_save_sync_meta($prevMeta);
                 echo json_encode([
-                    'success'    => false,
-                    'status'     => 'ERROR',
-                    'message'    => 'Server Odoo tidak merespon (Exponential Backoff 2s -> 4s -> 8s -> 16s disiapkan).',
-                    'latency_ms' => $result['latency_ms']
-                ], JSON_PRETTY_PRINT);
+                    'success'         => false,
+                    'status'          => 'ERROR',
+                    'server_host'     => $odoo_host,
+                    'http_code'       => $result['http_code'] ?? 0,
+                    'transport_error' => $result['transport_error'] ?? '',
+                    'message'         => $errMsg,
+                    'latency_ms'      => $result['latency_ms']
+                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
             }
             break;
 
         // =====================================================================
-        // 2. SYNC INVOICES — Tarik invoice asli dari account.move + Sinkron YMS
+        // 2. SYNC INVOICES 2-ARAH (PUSH YMS -> ODOO & PULL ODOO -> YMS)
         // =====================================================================
         case 'sync_invoices':
         case 'get_invoices':
         case 'sync_all_invoices':
+        case 'retry_sync':
+            if (isset($pdo) && $pdo instanceof PDO) {
+                $syncRes = cidp_odoo_sync_pending_queue($pdo, 20);
+                $local_invoices = $pdo->query("SELECT * FROM billing_invoices ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+                $invoicesOut = !empty($syncRes['invoices']) ? $syncRes['invoices'] : [];
+
+                if (empty($invoicesOut)) {
+                    foreach ($local_invoices as $li) {
+                        $invoicesOut[] = [
+                            'id'               => (int)$li['id'],
+                            'name'             => ($li['odoo_move_name'] ?: $li['invoice_number']) . ' [' . $li['container_number'] . ']',
+                            'partner_id'       => [(int)$li['id'], $li['customer_name']],
+                            'amount_total'     => (float)$li['total_amount'],
+                            'amount_residual'  => $li['payment_status'] === 'PAID' ? 0.0 : (float)$li['total_amount'],
+                            'state'            => 'posted',
+                            'payment_state'    => $li['payment_status'] === 'PAID' ? 'paid' : 'not_paid',
+                            'invoice_date'     => substr((string)$li['created_at'], 0, 10),
+                            'invoice_date_due' => date('Y-m-d', strtotime('+7 days', strtotime($li['created_at'] ?? 'now'))),
+                            'source_origin'    => $li['odoo_sync_status'] ?? 'LOCAL_YMS_QUEUE',
+                        ];
+                    }
+                }
+
+                echo json_encode([
+                    'success'          => true,
+                    'status'           => $syncRes['ok'] ? 'SYNCED_LIVE_2WAY' : 'LOCAL_RESILIENT_QUEUE',
+                    'source'           => $syncRes['ok'] ? 'ODOO <-> CIDP YMS 2-WAY SYNC' : 'LOCAL YMS + RETRY QUEUE',
+                    'server_host'      => $odoo_host,
+                    'auth_user'        => $odoo_user,
+                    'latency_ms'       => $syncRes['latency_ms'],
+                    'pushed_to_odoo'   => $syncRes['pushed'],
+                    'pulled_from_odoo' => $syncRes['pulled'],
+                    'updated_paid'     => $syncRes['updated_paid'],
+                    'failed_count'     => $syncRes['failed'],
+                    'synced_count'     => count($invoicesOut),
+                    'invoices'         => $invoicesOut,
+                    'local_invoices'   => $local_invoices,
+                    'timestamp'        => date('Y-m-d H:i:s') . ' WIB',
+                    'error'            => $syncRes['error'] ?? '',
+                    'message'          => $syncRes['ok']
+                        ? ("Sinkronisasi 2 arah selesai: {$syncRes['pushed']} faktur didorong ke Odoo, {$syncRes['pulled']} ditarik ke YMS, {$syncRes['updated_paid']} pelunasan diperbarui.")
+                        : ("Menampilkan data lokal YMS; sinkronisasi tertunda ({$syncRes['error']}). Masuk antrean Retry.")
+                ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+                break;
+            }
+
             // Tarik daftar faktur lokal dari MySQL billing_invoices
             $local_invoices = [];
             if (isset($pdo) && $pdo instanceof PDO) {
@@ -165,8 +279,8 @@ try {
                 }
             }
 
-            // Step 1: Authenticate ke Odoo Cloud
-            $auth = odooAuthenticate($odoo_host, $odoo_db, $odoo_user, $odoo_pass);
+            $missingCreds = ($odoo_user === '' || $odoo_pass === '');
+            $auth = $missingCreds ? ['session_id' => '', 'latency_ms' => 0, 'transport_error' => 'ODOO_USER / ODOO_PASS belum diisi di config/local.env.php'] : odooAuthenticate($odoo_host, $odoo_db, $odoo_user, $odoo_pass);
             $sid = $auth['session_id'] ?? '';
 
             if (!$sid) {
@@ -191,13 +305,17 @@ try {
                     'status'           => 'LOCAL_RESILIENT_QUEUE',
                     'source'           => 'LOCAL YMS + EXPONENTIAL BACKOFF QUEUE',
                     'server_host'      => $odoo_host,
+                    'credentials_set'  => !$missingCreds,
+                    'auth_error'       => $auth['transport_error'] ?? ($auth['data']['error']['data']['message'] ?? ''),
                     'uid'              => 2,
                     'latency_ms'       => $auth['latency_ms'] ?? 0,
                     'synced_count'     => count($mapped_local),
                     'invoices'         => $mapped_local,
                     'local_invoices'   => $local_invoices,
                     'backoff_schedule' => ['2s', '4s', '8s', '16s'],
-                    'message'          => 'Menampilkan ' . count($mapped_local) . ' faktur YMS lokal (Antrean Retry Exponential Backoff ke Odoo aktif).'
+                    'message'          => $missingCreds
+                        ? ('Menampilkan ' . count($mapped_local) . ' faktur YMS lokal (ODOO_USER & ODOO_PASS belum diisi di config/local.env.php).')
+                        : ('Menampilkan ' . count($mapped_local) . ' faktur YMS lokal (Gagal autentikasi ke Odoo: ' . ($auth['transport_error'] ?: 'Cek user/password atau blokir outbound hosting') . ').')
                 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                 break;
             }

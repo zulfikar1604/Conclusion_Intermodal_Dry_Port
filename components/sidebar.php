@@ -349,7 +349,8 @@ $menu_status_badges = [
     <!-- ======================================================================= -->
     <div class="sidebar-footer-wrap px-2.5 pt-2 pb-3 border-t border-slate-200/90 bg-slate-50/70 flex-shrink-0 relative z-10 space-y-2">
 
-        <!-- Pengaturan Global (Terpisah dari Menu Operasional) -->
+        <!-- Pengaturan Global (Khusus Admin / Superadmin) -->
+        <?php if (can_view('settings', $role)): ?>
         <?php $is_settings_active = ($page === 'settings'); ?>
         <a href="dashboard.php?page=settings"
            class="sidebar-nav-item relative flex items-center justify-between px-2 py-1.5 rounded-xl transition-all duration-150 group <?= $is_settings_active
@@ -366,6 +367,7 @@ $menu_status_badges = [
                 <i class="ti ti-settings"></i>
             </span>
         </a>
+        <?php endif; ?>
 
         <!-- Kartu Konsultan Eksekutif (Dengan Corak Batik Halus HANYA di Pojok Kanan Bawah) -->
         <div class="logo-text relative overflow-hidden bg-white border border-slate-200/90 rounded-xl px-2.5 py-2 shadow-2xs">

@@ -11,6 +11,7 @@ header('Cache-Control: no-cache, no-store, must-revalidate');
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
+require_once __DIR__ . '/odoo_sync_helper.php';
 global $pdo;
 ensure_integration_schema($pdo);
 cidp_ensure_gate_schema($pdo);
@@ -429,6 +430,7 @@ try {
             $inv_no = 'INV-W-' . date('Ymd') . '-' . substr(uniqid(), -4);
             $inv_stmt = $pdo->prepare("INSERT INTO billing_invoices (invoice_number, container_number, customer_name, service_type, total_amount, payment_status, payment_method, created_at) VALUES (?, ?, 'PT Samudera Logistik Prima', 'Penimbangan Gantry 80T SOLAS VGM', ?, 'PENDING', 'Bank Transfer (Mandiri H2H)', NOW())");
             $inv_stmt->execute([$inv_no, $container_no, $weigh_fee]);
+            cidp_odoo_push_invoice($pdo, $inv_no);
 
             // Log event
             $ev_ins = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('WEIGHBRIDGE_VGM', ?, ?, ?, ?)");
@@ -488,6 +490,7 @@ try {
             $inv_no = 'INV-L-' . date('Ymd') . '-' . substr(uniqid(), -4);
             $inv_stmt = $pdo->prepare("INSERT INTO billing_invoices (invoice_number, container_number, customer_name, service_type, lolo_amount, total_amount, payment_status, payment_method, created_at) VALUES (?, ?, 'PT Samudera Logistik Prima', 'Lift-Off Heavy Equipment Stacking', ?, ?, 'PENDING', 'Bank Transfer (Mandiri H2H)', NOW())");
             $inv_stmt->execute([$inv_no, $container_no, $lolo_fee, $lolo_fee]);
+            cidp_odoo_push_invoice($pdo, $inv_no);
 
             // Log event
             $ev_ins = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('LIFT_OFF', ?, ?, ?, ?)");
@@ -608,6 +611,11 @@ try {
             // Mark invoices for this container as PAID
             $stmt = $pdo->prepare("UPDATE billing_invoices SET payment_status = 'PAID', paid_at = NOW() WHERE container_number = ? AND payment_status = 'PENDING'");
             $stmt->execute([$container_no]);
+            $paidInvs = $pdo->prepare("SELECT invoice_number FROM billing_invoices WHERE container_number = ? AND payment_status = 'PAID'");
+            $paidInvs->execute([$container_no]);
+            foreach ($paidInvs->fetchAll(PDO::FETCH_COLUMN) as $pInvNo) {
+                cidp_odoo_push_invoice($pdo, (string)$pInvNo);
+            }
 
             // Log event
             $ev_ins = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, notes, billable_amount) VALUES ('BILLING_PAID', ?, 'Pelunasan tagihan terminal via Bank Mandiri Host-to-Host', 0)");
@@ -1141,7 +1149,7 @@ try {
                 $reason = "SSCC-18 cocok di Gudang CFS ({$pal['rack_location']} • Status: {$pal['status']} • Pabean: {$pal['customs_status']}).";
                 $nextAction = $pal['customs_status'] === 'CLEARED' ? 'Siap dispatch ke truk.' : 'Tunggu kliring Bea Cukai sebelum dispatch.';
             } else {
-                $boxStmt = $pdo->prepare("SELECT id, container_number, status, block, bay, row, tier, customs_status FROM containers WHERE container_number = ? OR seal_number = ? LIMIT 1");
+                $boxStmt = $pdo->prepare("SELECT id, container_number, status, block, bay, `row`, tier, customs_status FROM containers WHERE container_number = ? OR seal_number = ? LIMIT 1");
                 $boxStmt->execute([$code, $code]);
                 $box = $boxStmt->fetch(PDO::FETCH_ASSOC);
                 if ($box) {
@@ -1154,8 +1162,12 @@ try {
                 }
             }
 
-            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('AIDC_SCAN_AUDIT', ?, 'HANDHELD-AIDC', ?, 0)")
-                ->execute([$matchedType === 'UNKNOWN' ? null : $matchedRef, "Scanner AIDC [{$matchedType}]: {$code} -> {$verdict} ({$reason})"]);
+            $scanOperator = 'Scanner AIDC Lapangan';
+            if (session_status() === PHP_SESSION_ACTIVE && !empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') {
+                $scanOperator .= ' (' . $_SESSION['nama'] . ')';
+            }
+            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, actor_role, notes, billable_amount) VALUES ('AIDC_SCAN_AUDIT', ?, 'HANDHELD-AIDC', ?, 'Operator Scanner AIDC', ?, 0)")
+                ->execute([$matchedType === 'UNKNOWN' ? null : $matchedRef, $scanOperator, "Scanner AIDC [{$matchedType}]: {$code} -> {$verdict} ({$reason})"]);
             $tri_flow_log['physical'] = "Perangkat scanner optik memindai {$code}";
             $tri_flow_log['information'] = "{$verdict}: {$reason}";
             $tri_flow_log['financial'] = "Audit trail kualitas identifikasi AIDC tercatat";

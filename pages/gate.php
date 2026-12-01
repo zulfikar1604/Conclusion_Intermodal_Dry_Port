@@ -9,9 +9,11 @@
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
+require_once __DIR__ . '/../api/odoo_sync_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) {
     ensure_integration_schema($pdo);
     cidp_ensure_gate_schema($pdo);
+    cidp_odoo_auto_sync_if_stale($pdo, 15);
 }
 $gate_lanes_catalog = cidp_gate_lane_catalog();
 $inbound_lanes_list  = array_values(array_filter($gate_lanes_catalog, fn($l) => $l['direction'] === 'IN'));

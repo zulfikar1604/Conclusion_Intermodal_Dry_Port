@@ -18,6 +18,7 @@
 if (!defined('CIDP_DRYPORT_FLOW_ENGINE_LOADED')) {
     define('CIDP_DRYPORT_FLOW_ENGINE_LOADED', true);
 }
+require_once __DIR__ . '/odoo_sync_helper.php';
 
 /**
  * Daftar Shipping Line utama beserta partisi Bay di Blok EMPTY
@@ -431,6 +432,14 @@ function cidp_record_event(PDO $pdo, string $eventType, string $containerNumber,
     $fBlk = $opts['from_block'] ?? null;
     $tBlk = $opts['to_block'] ?? null;
     $op   = $opts['operator_name'] ?? 'Sistem Otomatis TOS';
+    if (session_status() === PHP_SESSION_ACTIVE && !empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') {
+        $sessName = trim((string)$_SESSION['nama']);
+        if ($op === 'Sistem Otomatis TOS' || $op === '') {
+            $op = $sessName;
+        } elseif (stripos($op, $sessName) === false) {
+            $op .= ' (' . $sessName . ')';
+        }
+    }
     $role = $opts['actor_role'] ?? 'System';
     $flow = $opts['flow_type'] ?? null;
     $amt  = (float)($opts['billable_amount'] ?? 0);
@@ -487,6 +496,9 @@ function cidp_accrue_smart_invoice(PDO $pdo, string $containerNumber, array $cha
             (invoice_number, container_number, customer_name, billable_party, invoice_category, `{$col}`, free_time_days, chargeable_days, subtotal, tax_ppn, total_amount, payment_status, issued_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', NOW())")
             ->execute([$invNo, $containerNumber, $party, $party, $category, $amount, $freeDays, $chgDays, $sub, $ppn, $tot]);
+    }
+    if (empty($charge['skip_odoo_sync'])) {
+        cidp_odoo_push_invoice($pdo, $invNo);
     }
     return $invNo;
 }

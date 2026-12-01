@@ -9,7 +9,15 @@
 
 require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/oauth_helper.php';
+require_once __DIR__ . '/../api/odoo_sync_helper.php';
 ensure_integration_schema($pdo);
+cidp_ensure_odoo_billing_schema($pdo);
+cidp_odoo_auto_sync_if_stale($pdo, 10);
+$odooMeta = cidp_odoo_get_sync_meta();
+$odooFailedCnt = 0;
+try {
+    $odooFailedCnt = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE odoo_sync_status = 'FAILED'")->fetchColumn();
+} catch (Throwable $e) {}
 
 $oauth_clients = oauth_registered_clients();
 
@@ -48,10 +56,21 @@ $init_stats = [
                 <i class="fa-solid fa-diagram-project text-sky-400"></i>
             </div>
             <div>
-                <div class="flex items-center gap-2">
+                <div class="flex items-center gap-2 flex-wrap">
                     <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi API, Booking Pre-Advice &amp; Proteksi Jaringan</h1>
-                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> ONLINE
+                    <?php
+                    $connState = ($net_sim_mode === 'SERVER_OFFLINE' || ($odooMeta['status'] ?? '') === 'ERROR')
+                        ? 'BERMASALAH'
+                        : (($buffered_or_dlq_cnt > 0 || $odooFailedCnt > 0 || $net_sim_mode === 'SERVER_LAG') ? 'BUTUH TINDAKAN' : 'TERHUBUNG');
+                    $connCls = $connState === 'TERHUBUNG'
+                        ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                        : ($connState === 'BUTUH TINDAKAN' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-700 border-rose-200');
+                    ?>
+                    <span id="intGlobalConnBadge" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-full text-[10px] font-bold border <?= $connCls ?>">
+                        <span class="w-1.5 h-1.5 rounded-full <?= $connState === 'TERHUBUNG' ? 'bg-emerald-500 animate-pulse' : ($connState === 'BUTUH TINDAKAN' ? 'bg-amber-500' : 'bg-rose-600') ?>"></span> <?= $connState ?>
+                    </span>
+                    <span class="text-[10.5px] font-mono text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
+                        Sinkron Terakhir: <strong id="intLastSyncDisplay"><?= !empty($odooMeta['last_sync_at']) ? date('d/m H:i:s', strtotime((string)$odooMeta['last_sync_at'])) : 'Belum Pernah' ?></strong>
                     </span>
                 </div>
                 <p class="text-[11px] text-slate-500 font-medium">Pintu Data Awal (Zero Re-Entry) &bull; Anti-Double &amp; Karantina Error DLQ &bull; Koneksi Cloud Odoo</p>
@@ -496,9 +515,11 @@ $init_stats = [
             <button type="button" onclick="openHwModal()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
                 <i class="fa-solid fa-microchip text-slate-500"></i> Perangkat (11)
             </button>
-            <button type="button" onclick="resetDemoDatabase()" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer" title="Reset antrean ke awal">
+            <?php if (!function_exists('cidp_has_capability') || cidp_has_capability('reset_data')): ?>
+            <button type="button" onclick="resetDemoDatabase()" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer" title="Reset antrean ke awal (Khusus Admin)">
                 <i class="fa-solid fa-rotate-left"></i> Reset
             </button>
+            <?php endif; ?>
         </div>
     </div>
 
@@ -829,6 +850,9 @@ $init_stats = [
                         <option value="50">Tampil: 50</option>
                         <option value="all">Semua</option>
                     </select>
+                    <button type="button" onclick="retryAllFailedIntegrations(this)" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1">
+                        <i class="ti ti-refresh text-xs"></i> Coba Ulang Semua Gagal
+                    </button>
                     <button type="button" onclick="loadDlqTable()" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer">
                         <i class="fa-solid fa-rotate mr-1"></i> Muat Ulang
                     </button>
@@ -887,14 +911,33 @@ $init_stats = [
                 <div class="flex items-center justify-between border-b border-slate-100 pb-3">
                     <div class="flex items-center gap-2.5">
                         <div class="w-9 h-9 rounded-xl bg-emerald-50 border border-emerald-200 text-emerald-600 flex items-center justify-center">
-                            <i class="fa-solid fa-cloud-arrow-up"></i>
+                            <i class="ti ti-cloud-upload text-lg"></i>
                         </div>
                         <div>
-                            <h2 class="text-sm font-extrabold text-slate-900">Cloud ERP Odoo</h2>
+                            <h2 class="text-sm font-extrabold text-slate-900">Cloud ERP Odoo (Sinkron 2-Arah Otomatis)</h2>
                             <p class="text-[11px] font-mono text-slate-400">conclusion-intermodal-dry-port.odoo.com</p>
                         </div>
                     </div>
-                    <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">JSON-RPC 2.0</span>
+                    <?php
+                    $oSt = $odooMeta['status'] ?? 'UNKNOWN';
+                    $oStCls = $oSt === 'CONNECTED' ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : ($oSt === 'DEGRADED' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-700 border-rose-200');
+                    ?>
+                    <span id="odooCardStatusBadge" class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border <?= $oStCls ?>"><?= htmlspecialchars($oSt) ?></span>
+                </div>
+
+                <div class="grid grid-cols-3 gap-2 text-[11px] bg-slate-50 border border-slate-200/80 rounded-xl p-2.5">
+                    <div>
+                        <span class="text-slate-400 block text-[10px]">Sinkron Terakhir</span>
+                        <strong id="odooCardLastSync" class="font-mono text-slate-800"><?= !empty($odooMeta['last_sync_at']) ? htmlspecialchars($odooMeta['last_sync_at']) : '-' ?></strong>
+                    </div>
+                    <div>
+                        <span class="text-slate-400 block text-[10px]">Latensi / Gagal</span>
+                        <strong id="odooCardLatency" class="font-mono text-slate-800"><?= (int)($odooMeta['latency_ms'] ?? 0) ?> ms &bull; <?= $odooFailedCnt ?> gagal</strong>
+                    </div>
+                    <div>
+                        <span class="text-slate-400 block text-[10px]">Pesan Status</span>
+                        <strong id="odooCardErrorTxt" class="text-slate-700 truncate block" title="<?= htmlspecialchars($odooMeta['last_error'] ?? '') ?>"><?= !empty($odooMeta['last_error']) ? htmlspecialchars($odooMeta['last_error']) : 'Sinkronisasi 2-arah normal' ?></strong>
+                    </div>
                 </div>
 
                 <div class="flex flex-wrap gap-2">
@@ -904,12 +947,12 @@ $init_stats = [
                     <button type="button" onclick="callOdooApi('get_invoices')" class="px-3 py-2 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-bold cursor-pointer">
                         <i class="fa-solid fa-file-invoice-dollar mr-1"></i> Tarik Invoice
                     </button>
-                    <button type="button" onclick="callOdooApi('sync_all_invoices')" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
-                        <i class="fa-solid fa-rotate mr-1"></i> Sync Semua Invoice
+                    <button type="button" onclick="callOdooApi('retry_sync')" class="px-3 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold cursor-pointer">
+                        <i class="fa-solid fa-rotate mr-1"></i> Coba Ulang &amp; Sync 2-Arah
                     </button>
                 </div>
 
-                <pre id="odooJsonOutput" class="bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl overflow-x-auto max-h-64">{ "status": "Klik tombol di atas untuk sinkronisasi Odoo." }</pre>
+                <pre id="odooJsonOutput" class="bg-slate-900 text-emerald-300 font-mono text-[11px] p-3 rounded-xl overflow-x-auto max-h-64">{ "status": "Sinkronisasi 2-arah otomatis aktif. Klik tombol untuk diagnosa manual." }</pre>
             </div>
 
             <!-- Kartu 2: Token OAuth 2.0 Perangkat -->
@@ -1438,6 +1481,9 @@ function renderPreadviceFiltered() {
             <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">${actionsHtml}</td>
         </tr>`;
     }).join('');
+    if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
+        window.CIDPGrid.refreshForTable('#preadviceTable');
+    }
 }
 
 function selectContainerForActivity(cn) {
@@ -1598,26 +1644,29 @@ async function loadDlqTable() {
         const rows = d.data || [];
         if (rows.length === 0) {
             tbody.innerHTML = '<tr data-empty-row><td colspan="7" class="py-6 text-center text-emerald-600 font-bold"><i class="fa-solid fa-circle-check mr-1"></i> Bersih — tidak ada error atau antrean buffer DLQ.</td></tr>';
+            if (window.CIDPGrid) window.CIDPGrid.refreshForTable('#dlqTable');
             return;
         }
         tbody.innerHTML = rows.map((x, idx) => {
             const stBadge = x.status === 'QUARANTINED'
                 ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700">Tertahan (Quarantined)</span>'
                 : (x.status === 'BUFFERED'
-                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#0170b9]">Buffer BCP/Surge</span>'
+                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#0170b9]">Antre Coba Ulang (Buffer)</span>'
                     : (x.status === 'RESOLVED'
                         ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700">Selesai SOP</span><div class="text-[9.5px] font-mono text-slate-400 mt-0.5">${x.ba_number || ''}</div>`
                         : `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-rose-700">Ditolak (Turn-Back)</span><div class="text-[9.5px] font-mono text-rose-500 mt-0.5">${x.ba_number || ''}</div>`));
+            const retryCnt = parseInt(x.retry_count || 0, 10);
+            const reasonTxt = x.human_reason || x.reason || '-';
             const acts = x.status === 'QUARANTINED'
                 ? `<button type="button" onclick="resolveDlq(${x.id}, 'dlq_resolve')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_resolve || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-screwdriver-wrench mr-0.5"></i>SOP Atasi</button>
                    <button type="button" onclick="resolveDlq(${x.id}, 'dlq_discard')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_reject || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-ban mr-0.5"></i>Tolak &amp; BA</button>`
                 : (x.status === 'BUFFERED'
-                    ? `<button type="button" onclick="flushBcpBuffer()" class="px-2 py-1 rounded bg-[#0170b9] text-white text-[10px] font-bold cursor-pointer">Flush Buffer</button>`
+                    ? `<button type="button" onclick="retryDlqItem(${x.id}, this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"><i class="ti ti-refresh text-xs"></i> Coba Ulang</button>`
                     : `<span class="text-[10px] text-slate-500 font-mono">${x.resolution_action || 'Selesai'}</span>`);
             return `
             <tr class="hover:bg-slate-50">
                 <td class="py-2.5 px-2.5 text-center font-mono text-slate-400" data-row-num>${idx + 1}</td>
-                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500">#${x.id}<div>${x.created_at}</div></td>
+                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500">#${x.id}<div>${x.created_at}</div>${retryCnt > 0 ? `<div class="text-[9.5px] text-slate-400">Retry: ${retryCnt}x</div>` : ''}</td>
                 <td class="py-2.5 px-3 font-mono font-bold text-slate-900">
                     <div>${x.event_type || '-'}</div>
                     ${x.anomaly_code ? `<span class="px-1.5 py-0.2 rounded text-[9.5px] bg-rose-50 text-rose-700 border border-rose-200 font-extrabold">${x.anomaly_code}</span>` : ''}
@@ -1627,14 +1676,61 @@ async function loadDlqTable() {
                     ${x.truck_plate || x.container_number ? `<div class="text-[10px] text-indigo-700 font-bold">${x.truck_plate || ''} ${x.container_number || ''}</div>` : ''}
                 </td>
                 <td class="py-2.5 px-3 text-slate-700 font-semibold max-w-md">
-                    <div>${x.reason}</div>
+                    <div>${reasonTxt}</div>
                     ${x.resolution_notes ? `<div class="text-[10.5px] text-emerald-700 font-bold mt-0.5"><i class="fa-solid fa-check-double mr-1"></i>SOP: ${x.resolution_notes}</div>` : ''}
                 </td>
                 <td class="py-2.5 px-3 whitespace-nowrap">${stBadge}</td>
                 <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">${acts}</td>
             </tr>`;
         }).join('');
+        if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
+            window.CIDPGrid.refreshForTable('#dlqTable');
+        }
     } catch (e) {}
+}
+
+async function retryDlqItem(id, btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ti ti-loader-2 animate-spin text-xs"></i> Proses...';
+    }
+    try {
+        const r = await fetch(`api/demo_control.php?action=dlq_retry&id=${encodeURIComponent(id)}`);
+        const d = await r.json();
+        updateLiveConsole(d, d.success ? 'RETRY SUKSES' : 'RETRY GAGAL');
+        if (window.cidpToast) {
+            cidpToast(d.success ? 'Retry Berhasil' : 'Retry Belum Berhasil', d.message || '-', d.success ? 'success' : 'warning');
+        }
+        await refreshIntegrationStats();
+        await loadDlqTable();
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ti ti-refresh text-xs"></i> Coba Ulang';
+        }
+    }
+}
+
+async function retryAllFailedIntegrations(btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ti ti-loader-2 animate-spin text-xs"></i> Memproses...';
+    }
+    try {
+        const r = await fetch('api/demo_control.php?action=dlq_retry&all=1');
+        const d = await r.json();
+        updateLiveConsole(d, 'RETRY MASSAL');
+        if (window.cidpToast) {
+            cidpToast('Coba Ulang Selesai', d.message || 'Antrean gagal diproses ulang.', d.success ? 'success' : 'warning');
+        }
+        await refreshIntegrationStats();
+        await loadDlqTable();
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="ti ti-refresh text-xs"></i> Coba Ulang Semua Gagal';
+        }
+    }
 }
 
 async function resolveDlq(id, act) {
@@ -1764,9 +1860,27 @@ async function submitImportJson() {
 async function callOdooApi(act) {
     const out = document.getElementById('odooJsonOutput');
     out.textContent = 'Menghubungi Odoo Cloud...';
-    const r = await fetch('api/odoo_client.php?action=' + encodeURIComponent(act));
-    const d = await r.json();
-    out.textContent = JSON.stringify(d, null, 2);
+    try {
+        const r = await fetch('api/odoo_client.php?action=' + encodeURIComponent(act));
+        const d = await r.json();
+        out.textContent = JSON.stringify(d, null, 2);
+        const badge = document.getElementById('odooCardStatusBadge');
+        const ls = document.getElementById('odooCardLastSync');
+        const lat = document.getElementById('odooCardLatency');
+        const errEl = document.getElementById('odooCardErrorTxt');
+        const topLs = document.getElementById('intLastSyncDisplay');
+        const ok = d.status === 'CONNECTED' || d.status === 'SYNCED_LIVE_2WAY' || d.success;
+        if (badge) {
+            badge.textContent = d.status || (ok ? 'CONNECTED' : 'ERROR');
+            badge.className = 'px-2.5 py-0.5 rounded-full text-[10px] font-extrabold border ' + (d.status === 'ERROR' || d.status === 'LOCAL_RESILIENT_QUEUE' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-emerald-50 text-emerald-700 border-emerald-200');
+        }
+        if (ls && d.timestamp) ls.textContent = d.timestamp;
+        if (topLs && d.timestamp) topLs.textContent = d.timestamp;
+        if (lat && d.latency_ms !== undefined) lat.textContent = Math.round(d.latency_ms) + ' ms • ' + (d.failed_count || 0) + ' gagal';
+        if (errEl) errEl.textContent = d.error || d.message || 'OK';
+    } catch (e) {
+        out.textContent = JSON.stringify({ success: false, error: e.message }, null, 2);
+    }
 }
 
 function copyConsoleJson() {

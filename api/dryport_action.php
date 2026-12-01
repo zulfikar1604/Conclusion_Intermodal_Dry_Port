@@ -7,9 +7,11 @@
 
 header('Content-Type: application/json; charset=utf-8');
 require_once __DIR__ . '/../connection.php';
+require_once __DIR__ . '/../config/rbac.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/dryport_flow_engine.php';
 require_once __DIR__ . '/twin_state_helper.php';
+require_once __DIR__ . '/odoo_sync_helper.php';
 
 if (!isset($pdo) || !($pdo instanceof PDO)) {
     http_response_code(500);
@@ -250,6 +252,7 @@ try {
         }
 
         case 'create_appointment': {
+            cidp_enforce_api_capability('dispatch_ops', 'Booking Appointment Truk');
             $plate = strtoupper(trim($in['truck_plate'] ?? ''));
             $drv   = trim($in['driver_name'] ?? 'Pengemudi Mitra');
             $comp  = trim($in['trucking_company'] ?? 'PT Mitra Trucking');
@@ -263,7 +266,20 @@ try {
                 throw new Exception('Nomor plat truk wajib diisi untuk membuat Appointment.');
             }
             $code = 'APT-' . date('His') . '-' . rand(10, 99);
-            $lane = in_array($type, ['IMPORT_PICKUP','EMPTY_PICKUP'], true) ? 'OUT-01' : 'IN-01';
+            $defaultLane = in_array($type, ['IMPORT_PICKUP','EMPTY_PICKUP'], true) ? 'OUT-01' : 'IN-01';
+            $lane = strtoupper(trim($in['gate_lane'] ?? $defaultLane));
+            if ($lane === '') $lane = $defaultLane;
+
+            // Cek kapasitas jendela waktu per lajur gate (Asumsi kapasitas demo: maks 4 truk per lajur per blok 2-jam)
+            $capPerLane = 4;
+            $winStart = date('Y-m-d H:i:s', strtotime($slot));
+            $winEnd   = date('Y-m-d H:i:s', strtotime($slot . ' +2 hours'));
+            $cntSt = $pdo->prepare("SELECT COUNT(*) FROM truck_appointments WHERE gate_lane = ? AND status IN ('BOOKED','CHECKED_IN') AND slot_start < ? AND slot_end > ?");
+            $cntSt->execute([$lane, $winEnd, $winStart]);
+            $usedSlot = (int)$cntSt->fetchColumn();
+            if ($usedSlot >= $capPerLane) {
+                throw new Exception("Kapasitas Lajur {$lane} pada jendela waktu " . date('d/m H:i', strtotime($winStart)) . " penuh ({$usedSlot}/{$capPerLane}). Silakan pilih jam atau lajur lain di kalender.");
+            }
 
             $pdo->prepare("INSERT INTO truck_appointments (appointment_code, truck_plate, driver_name, trucking_company, appointment_type, container_number, booking_or_ro_number, slot_start, slot_end, gate_lane, status)
                 VALUES (?,?,?,?,?,?,?,?,?,?, 'BOOKED')")
@@ -286,6 +302,7 @@ try {
         // 2. GATE MANAGEMENT & EIR DIGITAL (DENGAN HARD BUSINESS RULES SECTION 6)
         // =====================================================================
         case 'gate_in_smart': {
+            cidp_enforce_api_capability('gate_ops', 'Gate-In Kontainer');
             $cn     = strtoupper(trim($in['container_number'] ?? ''));
             $ocrCn  = strtoupper(trim($in['ocr_container_number'] ?? $cn));
             $plate  = strtoupper(trim($in['truck_plate'] ?? 'B 9101 UIX'));
@@ -612,6 +629,7 @@ try {
         }
 
         case 'gate_out_smart': {
+            cidp_enforce_api_capability('gate_ops', 'Gate-Out Kontainer');
             $cn    = strtoupper(trim($in['container_number'] ?? ''));
             $plate = strtoupper(trim($in['truck_plate'] ?? ''));
             if ($cn === '') {
@@ -782,6 +800,7 @@ try {
         // 4. CUSTOMS (PIB/SPPB & PEB/NPE) DAN DELIVERY ORDER (D/O RELEASE)
         // =====================================================================
         case 'update_customs_clearance': {
+            cidp_enforce_api_capability('customs_release', 'Keputusan Customs Clearance');
             $cn     = strtoupper(trim($in['container_number'] ?? ''));
             $actionType = strtoupper(trim($in['clearance_action'] ?? 'APPROVE_CLEARANCE')); // SET_RED_LANE | PAY_TAX | APPROVE_CLEARANCE
             if ($cn === '') {
@@ -1172,6 +1191,7 @@ try {
         // 7. PELUNASAN INVOICE BILLING -> OTOMATIS LEPAS HOLD KONTAINER
         // =====================================================================
         case 'pay_invoice_smart': {
+            cidp_enforce_api_capability('billing_pay', 'Pelunasan Invoice Billing');
             $invId = (int)($in['invoice_id'] ?? 0);
             $cn    = strtoupper(trim($in['container_number'] ?? ''));
 
@@ -1182,9 +1202,17 @@ try {
                 if ($inv) {
                     $cn = $inv['container_number'];
                     $pdo->prepare("UPDATE billing_invoices SET payment_status = 'PAID', paid_at = NOW() WHERE id = ?")->execute([$invId]);
+                    if (!empty($inv['invoice_number'])) {
+                        cidp_odoo_push_invoice($pdo, (string)$inv['invoice_number']);
+                    }
                 }
             } elseif ($cn !== '') {
                 $pdo->prepare("UPDATE billing_invoices SET payment_status = 'PAID', paid_at = NOW() WHERE container_number = ?")->execute([$cn]);
+                $qInvs = $pdo->prepare("SELECT invoice_number FROM billing_invoices WHERE container_number = ?");
+                $qInvs->execute([$cn]);
+                foreach ($qInvs->fetchAll(PDO::FETCH_COLUMN) as $pInvNo) {
+                    cidp_odoo_push_invoice($pdo, (string)$pInvNo);
+                }
             }
 
             if ($cn !== '') {

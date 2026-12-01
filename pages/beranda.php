@@ -14,6 +14,10 @@
 
 require_once __DIR__ . '/../api/beranda_telemetry.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/odoo_sync_helper.php';
+if (isset($pdo) && $pdo instanceof PDO) {
+    cidp_odoo_auto_sync_if_stale($pdo, 15);
+}
 
 $beranda_data = build_beranda_telemetry($pdo ?? null, false);
 $beranda_decisions = (isset($pdo) && $pdo instanceof PDO) ? cidp_build_decision_report($pdo) : [];
@@ -71,7 +75,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $flow_summary['dlq_issue']       = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
         $flow_summary['gate_queue']      = (int)$pdo->query("SELECT COUNT(*) FROM trucks WHERE status IN ('scheduled','queuing','at_gate')")->fetchColumn();
         $flow_summary['gate_anom']       = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''")->fetchColumn();
-        $flow_summary['reefer_alert']    = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry WHERE alarm_status != 'NORMAL' OR temp_celsius > -15")->fetchColumn();
+        $flow_summary['reefer_alert']    = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry WHERE status <> 'NORMAL' OR supply_temp_c > -15")->fetchColumn();
         $flow_summary['customs_hold']    = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit','on_rail') AND customs_status <> 'SPPB_CLEARED'")->fetchColumn();
         $flow_summary['billing_unpaid']  = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status <> 'PAID'")->fetchColumn();
         $flow_summary['gate_out_done']   = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'gate_out'")->fetchColumn();
@@ -514,6 +518,11 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                 </div>
             </div>
         </div>
+
+        <!-- ======================================================================= -->
+        <!-- 1.7 PUSAT PENGECUALIAN OPERASIONAL (CUSTOMS HOLD, BILLING, REEFER, GATE) -->
+        <!-- ======================================================================= -->
+        <?php include __DIR__ . '/../components/exception_center.php'; ?>
 
         <?php if (!empty($beranda_decisions)): ?>
         <!-- ======================================================================= -->

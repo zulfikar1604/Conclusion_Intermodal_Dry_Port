@@ -10,8 +10,8 @@
 <div id="sidebarOverlay" class="fixed inset-0 bg-gray-900/60 backdrop-blur-xs z-40 hidden md:hidden transition-opacity" onclick="toggleSidebar()"></div>
 
 <!-- Top Header (Aligned with sidebar header: h-14 / 56px, Seamless Background & Border) -->
-<header class="h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/80 z-20 flex-shrink-0 sticky top-0 font-sans relative">
-    <div class="h-full w-full flex items-center justify-between gap-2 px-3 sm:px-4 lg:px-5 xl:px-6 overflow-hidden">
+<header class="h-14 bg-white/95 backdrop-blur-md border-b border-slate-200/80 z-30 flex-shrink-0 sticky top-0 font-sans relative overflow-visible">
+    <div class="h-full w-full flex items-center justify-between gap-2 px-3 sm:px-4 lg:px-5 xl:px-6 overflow-visible">
         
         <!-- LEFT: Toggles & Clean Unified Breadcrumbs -->
         <div class="flex items-center min-w-0 flex-1 sm:flex-initial mr-1 sm:mr-2">
@@ -389,7 +389,7 @@
 <!-- ======================================================================= -->
 <!-- MODAL KONFIRMASI KELUAR SISTEM (COMPACT LOGOUT CONFIRMATION DIALOG) -->
 <!-- ======================================================================= -->
-<div id="logoutConfirmModal" class="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm hidden flex items-center justify-center p-3.5">
+<div id="logoutConfirmModal" onclick="if(event.target===this) closeLogoutConfirmModal();" class="fixed inset-0 z-[100] bg-slate-900/60 backdrop-blur-sm hidden items-center justify-center p-3.5">
     <div class="bg-white rounded-2xl shadow-2xl border border-slate-200 w-full max-w-[360px] overflow-hidden text-slate-800 relative animate-fadeIn">
         <!-- Top Header Band -->
         <div class="bg-slate-50 border-b border-slate-200 px-4 py-3 text-slate-900 flex items-center justify-between">
@@ -449,15 +449,21 @@
 
 <script>
 function openLogoutConfirmModal() {
+    const profileCard = document.getElementById('profileDropdownCard');
+    const profileChevron = document.getElementById('profileChevron');
+    if (profileCard) profileCard.classList.add('hidden');
+    if (profileChevron) profileChevron.classList.remove('rotate-180');
     const modal = document.getElementById('logoutConfirmModal');
     if (modal) {
         modal.classList.remove('hidden');
+        modal.classList.add('flex');
     }
 }
 function closeLogoutConfirmModal() {
     const modal = document.getElementById('logoutConfirmModal');
     if (modal) {
         modal.classList.add('hidden');
+        modal.classList.remove('flex');
     }
 }
 window.addEventListener('keydown', function(e) {

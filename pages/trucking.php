@@ -219,31 +219,125 @@ foreach ($trucks as $t) {
 $total_trucks = count($trucks);
 $appointments_list = [];
 $pickup_ready_ctrs = [];
+$apt_slots_matrix = [];
+$apt_days = [
+    date('Y-m-d') => 'Hari Ini (' . date('d M') . ')',
+    date('Y-m-d', strtotime('+1 day')) => 'Besok (' . date('d M', strtotime('+1 day')) . ')',
+    date('Y-m-d', strtotime('+2 days')) => date('D, d M', strtotime('+2 days')),
+];
+$apt_windows = [
+    '06' => '06:00 - 08:00',
+    '08' => '08:00 - 10:00',
+    '10' => '10:00 - 12:00',
+    '12' => '12:00 - 14:00',
+    '14' => '14:00 - 16:00',
+    '16' => '16:00 - 18:00',
+];
+$apt_lanes = ['IN-01', 'IN-02', 'IN-03', 'OUT-01', 'OUT-02'];
+$CAP_PER_LANE = 4; // Asumsi kapasitas demo: 4 truk per lajur per jendela 2-jam
+
 try {
     ensure_integration_schema($pdo);
-    $appointments_list = $pdo->query("SELECT * FROM truck_appointments ORDER BY id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
+    $appointments_list = $pdo->query("SELECT * FROM truck_appointments ORDER BY id DESC LIMIT 40")->fetchAll(PDO::FETCH_ASSOC);
     $pickup_ready_ctrs = $pdo->query("SELECT container_number, flow_direction, load_status, lifecycle_state, shipping_line, booking_bl_number FROM containers WHERE status IN ('in_yard','expected') ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+
+    foreach ($apt_days as $dKey => $_lbl) {
+        foreach ($apt_windows as $wKey => $_wLbl) {
+            $apt_slots_matrix[$dKey][$wKey] = ['total' => 0, 'lanes' => [], 'items' => []];
+        }
+    }
+    foreach ($appointments_list as $apRow) {
+        if (!in_array((string)$apRow['status'], ['BOOKED', 'CHECKED_IN'], true)) continue;
+        $ts = strtotime((string)$apRow['slot_start']);
+        if (!$ts) continue;
+        $dKey = date('Y-m-d', $ts);
+        $hr   = (int)date('H', $ts);
+        $blk  = str_pad((string)(floor($hr / 2) * 2), 2, '0', STR_PAD_LEFT);
+        if (isset($apt_slots_matrix[$dKey][$blk])) {
+            $ln = strtoupper((string)($apRow['gate_lane'] ?: 'IN-01'));
+            $apt_slots_matrix[$dKey][$blk]['total']++;
+            $apt_slots_matrix[$dKey][$blk]['lanes'][$ln] = ($apt_slots_matrix[$dKey][$blk]['lanes'][$ln] ?? 0) + 1;
+            $apt_slots_matrix[$dKey][$blk]['items'][] = $apRow['truck_plate'] . ' (' . $ln . ')';
+        }
+    }
 } catch (Throwable $e) {}
 ?>
 
 <div class="space-y-4">
 
-    <!-- PANEL APPOINTMENT TRUK (MENCEGAH PENUMPUKAN ANTREAN GATE - ALUR 3.1.6 & 3.4.3) -->
+    <!-- PANEL APPOINTMENT TRUK & KALENDER KAPASITAS SLOT GATE -->
     <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
         <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-3">
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-                    <i class="fa-solid fa-calendar-check text-[#0170b9]"></i>
-                    <span>Appointment Slot Kedatangan &amp; Penjemputan Truk</span>
+                    <i class="ti ti-calendar-time text-[#0170b9] text-lg"></i>
+                    <span>Kalender Appointment Truk &amp; Kapasitas Slot Gate</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Perusahaan trucking wajib memesan jendela waktu (2 jam) untuk Jemput Impor, Antar Ekspor, Empty Return, atau Empty Pickup agar Gate tidak menumpuk.</p>
+                <p class="text-[11px] text-slate-500">Klik sel jam pada kalender di bawah untuk memilih jadwal kedatangan otomatis. Kapasitas asumsi demo: <strong><?= $CAP_PER_LANE ?> truk/lajur</strong> per jendela 2 jam.</p>
             </div>
-            <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-bold shrink-0">
-                <?= count($appointments_list) ?> Slot Terdaftar
-            </span>
+            <div class="flex items-center gap-2 shrink-0 flex-wrap">
+                <select id="aptCalendarLaneFilter" onchange="renderAptCalendarFilter()" class="px-2.5 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
+                    <option value="ALL">Semua Lajur (Kap. <?= $CAP_PER_LANE * count($apt_lanes) ?>/Slot)</option>
+                    <?php foreach ($apt_lanes as $al): ?>
+                        <option value="<?= $al ?>">Lajur <?= $al ?> (Kap. <?= $CAP_PER_LANE ?>/Slot)</option>
+                    <?php endforeach; ?>
+                </select>
+                <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-bold">
+                    <?= count($appointments_list) ?> Slot Terdaftar
+                </span>
+            </div>
         </div>
 
-        <form onsubmit="submitTruckAppointment(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
+        <!-- MATRIKS KALENDER SLOT 3 HARI x 6 JENDELA JAM -->
+        <div class="overflow-x-auto border border-slate-200 rounded-xl">
+            <table class="w-full text-left text-[11px] border-collapse" id="aptSlotCalendarTable">
+                <thead>
+                    <tr class="bg-slate-50 text-slate-600 border-b border-slate-200">
+                        <th class="py-2 px-3 font-extrabold uppercase text-[10px]">Jendela Waktu</th>
+                        <?php foreach ($apt_days as $dKey => $dLabel): ?>
+                            <th class="py-2 px-3 font-extrabold text-center"><?= htmlspecialchars($dLabel) ?></th>
+                        <?php endforeach; ?>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php foreach ($apt_windows as $wKey => $wLbl): ?>
+                        <tr>
+                            <td class="py-2 px-3 font-mono font-bold text-slate-700 bg-slate-50/50 whitespace-nowrap"><?= $wLbl ?></td>
+                            <?php foreach ($apt_days as $dKey => $dLabel):
+                                $cell = $apt_slots_matrix[$dKey][$wKey] ?? ['total' => 0, 'lanes' => [], 'items' => []];
+                                $totalCapAll = $CAP_PER_LANE * count($apt_lanes);
+                                $used = (int)$cell['total'];
+                                $pct = $totalCapAll > 0 ? ($used / $totalCapAll) : 0;
+                                $cls = $pct >= 1.0
+                                    ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                                    : ($pct >= 0.7 ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100' : 'bg-emerald-50/60 border-emerald-200 text-emerald-800 hover:bg-emerald-100');
+                                $lanesJson = htmlspecialchars(json_encode($cell['lanes']), ENT_QUOTES);
+                                $itemsTxt = !empty($cell['items']) ? implode(', ', $cell['items']) : 'Belum ada truk';
+                            ?>
+                                <td class="p-1.5 text-center">
+                                    <button type="button"
+                                            onclick="pickCalendarSlot('<?= $dKey ?>', '<?= $wKey ?>', this)"
+                                            data-used-all="<?= $used ?>"
+                                            data-cap-all="<?= $totalCapAll ?>"
+                                            data-cap-lane="<?= $CAP_PER_LANE ?>"
+                                            data-lanes="<?= $lanesJson ?>"
+                                            title="<?= htmlspecialchars($itemsTxt) ?>"
+                                            class="apt-cal-cell w-full px-2 py-1.5 rounded-lg border text-left transition cursor-pointer <?= $cls ?>">
+                                        <div class="flex items-center justify-between font-mono font-extrabold">
+                                            <span class="apt-cal-ratio"><?= $used ?>/<?= $totalCapAll ?></span>
+                                            <span class="apt-cal-badge text-[9px] uppercase"><?= $pct >= 1 ? 'Penuh' : ($pct >= 0.7 ? 'Padat' : 'Tersedia') ?></span>
+                                        </div>
+                                        <div class="text-[9.5px] opacity-80 truncate mt-0.5"><?= htmlspecialchars($itemsTxt) ?></div>
+                                    </button>
+                                </td>
+                            <?php endforeach; ?>
+                        </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+
+        <form onsubmit="submitTruckAppointment(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-8 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200/80">
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Jenis Appointment</label>
                 <select id="aptType" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
@@ -258,12 +352,12 @@ try {
                 <input type="text" id="aptPlate" required placeholder="B 9788 CKR" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
             </div>
             <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Sopir &amp; Perusahaan</label>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Sopir &amp; PT</label>
                 <input type="text" id="aptDriver" value="Dedi Kurniawan - PT Mitra Trans" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200">
             </div>
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Nomor Kontainer</label>
-                <input type="text" id="aptCtr" list="aptCtrList" placeholder="Pilih / ketik nomor box" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                <input type="text" id="aptCtr" list="aptCtrList" placeholder="Pilih / ketik box" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
                 <datalist id="aptCtrList">
                     <?php foreach ($pickup_ready_ctrs as $pc): ?>
                         <option value="<?= htmlspecialchars($pc['container_number']) ?>"><?= htmlspecialchars($pc['flow_direction'] . ' • ' . $pc['lifecycle_state']) ?></option>
@@ -271,25 +365,42 @@ try {
                 </datalist>
             </div>
             <div>
-                <label class="block text-[10px] font-bold text-slate-600 mb-1">Ref D/O / Booking / RO</label>
-                <input type="text" id="aptRef" placeholder="DO-MAEU-701 / RO-..." class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Tanggal Slot</label>
+                <input type="date" id="aptDate" value="<?= date('Y-m-d') ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono">
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Jendela Jam</label>
+                <select id="aptHourWindow" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-800">
+                    <?php foreach ($apt_windows as $wKey => $wLbl): ?>
+                        <option value="<?= $wKey ?>"><?= $wLbl ?></option>
+                    <?php endforeach; ?>
+                </select>
+            </div>
+            <div>
+                <label class="block text-[10px] font-bold text-slate-600 mb-1">Lajur Gate</label>
+                <select id="aptLane" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-slate-800">
+                    <?php foreach ($apt_lanes as $al): ?>
+                        <option value="<?= $al ?>"><?= $al ?></option>
+                    <?php endforeach; ?>
+                </select>
+                <input type="hidden" id="aptRef" value="">
             </div>
             <div class="flex items-end">
                 <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5">
-                    <i class="fa-solid fa-plus"></i>
-                    <span>Booking Slot</span>
+                    <i class="ti ti-calendar-plus text-sm"></i>
+                    <span>Booking</span>
                 </button>
             </div>
         </form>
 
         <div class="overflow-x-auto">
-            <table class="w-full text-left text-xs border-collapse">
+            <table class="w-full text-left text-xs border-collapse" id="truckAppointmentsTable" data-cidp-grid="1" data-grid-limit="6">
                 <thead>
                     <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10.5px] uppercase">
                         <th class="py-2 px-2.5 font-extrabold">Kode Slot</th>
                         <th class="py-2 px-2.5 font-extrabold">Jenis Pergerakan</th>
                         <th class="py-2 px-2.5 font-extrabold">Armada &amp; Sopir</th>
-                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Dokumen</th>
+                        <th class="py-2 px-2.5 font-extrabold">Kontainer &amp; Lajur</th>
                         <th class="py-2 px-2.5 font-extrabold">Jendela Waktu</th>
                         <th class="py-2 px-2.5 font-extrabold">Status</th>
                         <th class="py-2 px-2.5 font-extrabold text-right">Lanjut</th>
@@ -297,7 +408,7 @@ try {
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     <?php if (empty($appointments_list)): ?>
-                        <tr><td colspan="7" class="py-4 text-center text-slate-400">Belum ada slot appointment truk terjadwal.</td></tr>
+                        <tr data-empty-row><td colspan="7" class="py-4 text-center text-slate-400">Belum ada slot appointment truk terjadwal.</td></tr>
                     <?php else: foreach ($appointments_list as $ap): ?>
                         <tr class="hover:bg-slate-50/80">
                             <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($ap['appointment_code']) ?></td>
@@ -308,9 +419,7 @@ try {
                             </td>
                             <td class="py-2 px-2.5 font-mono">
                                 <span class="font-bold text-slate-900"><?= htmlspecialchars($ap['container_number'] ?: '-') ?></span>
-                                <?php if (!empty($ap['booking_or_ro_number'])): ?>
-                                    <span class="block text-[10px] text-slate-500"><?= htmlspecialchars($ap['booking_or_ro_number']) ?></span>
-                                <?php endif; ?>
+                                <span class="ml-1 px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 text-[9.5px] font-bold"><?= htmlspecialchars($ap['gate_lane'] ?: 'IN-01') ?></span>
                             </td>
                             <td class="py-2 px-2.5 text-[11px] font-mono text-slate-700">
                                 <?= date('d/m H:i', strtotime($ap['slot_start'])) ?> &ndash; <?= date('H:i', strtotime($ap['slot_end'])) ?>
@@ -323,7 +432,7 @@ try {
                             <td class="py-2 px-2.5 text-right">
                                 <a href="dashboard.php?page=gate&ctr=<?= urlencode((string)$ap['container_number']) ?>&plate=<?= urlencode((string)$ap['truck_plate']) ?>" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1">
                                     <span>Proses di Gate</span>
-                                    <i class="fa-solid fa-arrow-right text-[9px]"></i>
+                                    <i class="ti ti-arrow-right text-xs"></i>
                                 </a>
                             </td>
                         </tr>
@@ -333,16 +442,55 @@ try {
         </div>
     </div>
     <script>
+    window.pickCalendarSlot = function(dateStr, hourStr, btn) {
+        const dEl = document.getElementById('aptDate');
+        const hEl = document.getElementById('aptHourWindow');
+        const laneFilter = document.getElementById('aptCalendarLaneFilter')?.value || 'ALL';
+        const lEl = document.getElementById('aptLane');
+        if (dEl) dEl.value = dateStr;
+        if (hEl) hEl.value = hourStr;
+        if (lEl && laneFilter !== 'ALL') {
+            lEl.value = laneFilter;
+        }
+        document.querySelectorAll('.apt-cal-cell').forEach(c => c.classList.remove('ring-2', 'ring-[#0170b9]'));
+        if (btn) btn.classList.add('ring-2', 'ring-[#0170b9]');
+        if (window.cidpToast) {
+            cidpToast('Slot Waktu Dipilih', dateStr + ' pukul ' + hourStr + ':00 WIB' + (laneFilter !== 'ALL' ? ' (' + laneFilter + ')' : ''), 'info');
+        }
+    };
+
+    window.renderAptCalendarFilter = function() {
+        const lane = document.getElementById('aptCalendarLaneFilter')?.value || 'ALL';
+        document.querySelectorAll('.apt-cal-cell').forEach(btn => {
+            const lanesMap = JSON.parse(btn.dataset.lanes || '{}');
+            const cap = lane === 'ALL' ? Number(btn.dataset.capAll || 20) : Number(btn.dataset.capLane || 4);
+            const used = lane === 'ALL' ? Number(btn.dataset.usedAll || 0) : Number(lanesMap[lane] || 0);
+            const ratioEl = btn.querySelector('.apt-cal-ratio');
+            const badgeEl = btn.querySelector('.apt-cal-badge');
+            if (ratioEl) ratioEl.textContent = used + '/' + cap;
+            const pct = cap > 0 ? used / cap : 0;
+            if (badgeEl) badgeEl.textContent = pct >= 1 ? 'Penuh' : (pct >= 0.7 ? 'Padat' : 'Tersedia');
+            btn.className = 'apt-cal-cell w-full px-2 py-1.5 rounded-lg border text-left transition cursor-pointer ' + (
+                pct >= 1 ? 'bg-rose-50 border-rose-300 text-rose-800 hover:bg-rose-100'
+                : (pct >= 0.7 ? 'bg-amber-50 border-amber-300 text-amber-800 hover:bg-amber-100' : 'bg-emerald-50/60 border-emerald-200 text-emerald-800 hover:bg-emerald-100')
+            );
+        });
+    };
+
     window.submitTruckAppointment = function(ev) {
         ev.preventDefault();
         const rawDrv = document.getElementById('aptDriver').value || 'Sopir Mitra';
         const parts = rawDrv.split('-');
         const plate = document.getElementById('aptPlate').value.trim().toUpperCase();
         const tp = document.getElementById('aptType').value;
+        const dStr = document.getElementById('aptDate')?.value || '';
+        const hStr = document.getElementById('aptHourWindow')?.value || '08';
+        const lane = document.getElementById('aptLane')?.value || 'IN-01';
+        const slotStart = (dStr ? dStr : new Date().toISOString().slice(0, 10)) + ' ' + hStr + ':00:00';
         return window.cidpTriggerAction({
             title: 'Konfirmasi Booking Slot Appointment Truk',
-            target: plate + ' (' + tp + ')',
-            message: 'Daftarkan slot kedatangan/penjemputan untuk armada ' + plate + ' tanpa me-refresh halaman?',
+            target: plate + ' (' + lane + ' • ' + hStr + ':00)',
+            message: 'Daftarkan slot kedatangan/penjemputan untuk armada ' + plate + ' pada ' + slotStart + ' di lajur ' + lane + '?',
             confirmText: 'Ya, Booking Slot',
             cancelText: 'Tidak',
             btn: ev.submitter,
@@ -353,7 +501,9 @@ try {
                 driver_name: (parts[0] || 'Sopir').trim(),
                 trucking_company: (parts[1] || 'PT Trucking Mitra').trim(),
                 container_number: document.getElementById('aptCtr').value,
-                booking_or_ro_number: document.getElementById('aptRef').value
+                booking_or_ro_number: document.getElementById('aptRef')?.value || '',
+                slot_start: slotStart,
+                gate_lane: lane
             }
         });
     };

@@ -9,7 +9,15 @@
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
-if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
+require_once __DIR__ . '/../api/odoo_sync_helper.php';
+if (isset($pdo) && $pdo instanceof PDO) {
+    ensure_integration_schema($pdo);
+    cidp_ensure_odoo_billing_schema($pdo);
+    // Sinkronisasi 2 arah otomatis (throttled tiap 10 dtk) tanpa perlu menekan tombol
+    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
+        cidp_odoo_auto_sync_if_stale($pdo, 10);
+    }
+}
 
 function formatRupiah($angka){
     return "Rp " . number_format($angka,0,',','.');
@@ -34,16 +42,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
             $ctrRef = $invData['container_number'] ?? '-';
             $totVal = (float)($invData['total_amount'] ?? 0);
 
-            // Catat ke yard_events
-            $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, billable_amount, operator_name, notes, created_at) VALUES ('BILLING_PAID', ?, ?, 'Kasir Keuangan ERP', ?, NOW())");
-            $stmtEv->execute([$ctrRef, $totVal, "Pelunasan faktur $inv_num sebesar " . formatRupiah($totVal) . " via $method. Syarat komersial pengeluaran gerbang telah terpenuhi."]);
+            // Catat ke yard_events lengkap dengan pengguna yang login
+            $actorLabel = 'Kasir Keuangan ERP';
+            if (!empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') {
+                $actorLabel .= ' (' . $_SESSION['nama'] . ')';
+            }
+            $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, billable_amount, operator_name, actor_role, notes, created_at) VALUES ('BILLING_PAID', ?, ?, ?, 'Staf Billing / Kasir', ?, NOW())");
+            $stmtEv->execute([$ctrRef, $totVal, $actorLabel, "Pelunasan faktur $inv_num sebesar " . formatRupiah($totVal) . " via $method. Syarat komersial pengeluaran gerbang telah terpenuhi."]);
+
+            // Auto-push status pelunasan ke Odoo ERP
+            $odooRes = cidp_odoo_push_invoice($pdo, $inv_num);
+            $odooNote = !empty($odooRes['ok'])
+                ? (" Tersinkron otomatis ke Odoo (" . htmlspecialchars($odooRes['odoo_move_name'] ?? $inv_num) . ").")
+                : (" (Catatan Odoo: " . htmlspecialchars($odooRes['error'] ?? 'Antre retry') . ")");
 
             get_live_twin_state($pdo, true);
 
             $billing_alert = [
                 'type' => 'success',
                 'title' => 'Tahap 6 Selesai: Tagihan Terminal Lunas (PAID)',
-                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas. Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 7A: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
+                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 7A: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
             ];
         } catch (Exception $e) {
             $billing_alert = ['type' => 'error', 'title' => 'Gagal Pembayaran Faktur', 'msg' => $e->getMessage()];
@@ -91,15 +109,18 @@ if (isset($pdo)) {
                 elseif ($row['payment_status'] === 'OVERDUE') $statIndo = 'Overdue';
 
                 $live_invoices[] = [
-                    'id'        => $row['id'],
-                    'no'        => $row['invoice_number'],
-                    'tgl'       => date('Y-m-d', strtotime($row['created_at'])),
-                    'pelanggan' => $row['customer_name'],
-                    'layanan'   => $row['service_type'],
-                    'nilai'     => $amt,
-                    'status'    => $statIndo,
-                    'ctr'       => $row['container_number'],
-                    'paid_at'   => $row['paid_at']
+                    'id'              => $row['id'],
+                    'no'              => $row['invoice_number'],
+                    'tgl'             => date('Y-m-d', strtotime($row['created_at'])),
+                    'pelanggan'       => $row['customer_name'],
+                    'layanan'         => $row['service_type'],
+                    'nilai'           => $amt,
+                    'status'          => $statIndo,
+                    'ctr'             => $row['container_number'],
+                    'paid_at'         => $row['paid_at'],
+                    'odoo_sync_status'=> $row['odoo_sync_status'] ?? 'PENDING_SYNC',
+                    'odoo_move_name'  => $row['odoo_move_name'] ?? '',
+                    'odoo_last_error' => $row['odoo_last_error'] ?? '',
                 ];
             }
 
@@ -396,6 +417,10 @@ $billing_info = [
                                 <span class="px-2 py-0.5 rounded text-[9.5px] font-bold border <?= $status_colors[$inv['status']] ?>">
                                     <?= strtoupper($inv['status']) ?>
                                 </span>
+                                <?php $oSync = $inv['odoo_sync_status'] ?? 'PENDING_SYNC'; ?>
+                                <div class="mt-0.5 text-[9px] font-mono <?= $oSync === 'SYNCED' ? 'text-emerald-700' : ($oSync === 'FAILED' ? 'text-rose-600' : 'text-slate-400') ?>" title="<?= htmlspecialchars($inv['odoo_last_error'] ?? '') ?>">
+                                    <?= $oSync === 'SYNCED' ? ('Odoo: ' . htmlspecialchars($inv['odoo_move_name'] ?: 'Synced')) : ($oSync === 'FAILED' ? 'Odoo: Gagal Sync' : 'Odoo: Antre Sync') ?>
+                                </div>
                             </td>
                             <td class="px-3 py-1.5 text-center whitespace-nowrap">
                                 <div class="flex items-center justify-center space-x-1">

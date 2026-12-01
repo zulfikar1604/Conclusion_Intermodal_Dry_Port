@@ -10,6 +10,7 @@
  */
 
 require_once __DIR__ . '/dryport_flow_engine.php';
+require_once __DIR__ . '/odoo_sync_helper.php';
 
 /** Exception untuk payload yang ditolak (kontrak/validasi) -> masuk DLQ, HTTP 422 */
 class IngestRejection extends Exception {
@@ -759,6 +760,7 @@ function accrue_billing(PDO $pdo, string $container_no, string $service, string 
     if ($inv) {
         $pdo->prepare("UPDATE billing_invoices SET $field = COALESCE($field,0) + ?, total_amount = COALESCE(total_amount,0) + ? WHERE id = ?")
             ->execute([$amount, $amount, $inv['id']]);
+        cidp_odoo_push_invoice($pdo, (string)$inv['invoice_number']);
         return $inv['invoice_number'];
     }
     $own = $pdo->prepare("SELECT owner_company FROM containers WHERE container_number = ?");
@@ -768,6 +770,7 @@ function accrue_billing(PDO $pdo, string $container_no, string $service, string 
     $no = 'INV-' . $pfx . '-' . date('Ymd') . '-' . substr(uniqid(), -4);
     $pdo->prepare("INSERT INTO billing_invoices (invoice_number, container_number, customer_name, service_type, $field, total_amount, payment_status, payment_method, created_at) VALUES (?,?,?,?,?,?, 'PENDING', 'Bank Transfer (Mandiri H2H)', NOW())")
         ->execute([$no, $container_no, $customer, $service, $amount, $amount]);
+    cidp_odoo_push_invoice($pdo, $no);
     return $no;
 }
 

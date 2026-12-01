@@ -47,6 +47,48 @@ if (isset($pdo)) {
     } catch (Exception $e) {
         $known_anomalies = [];
     }
+    $known_preadvice = [];
+    $unpaid_by_container = [];
+    try {
+        $known_preadvice = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, owner_company, cargo_type, target_block, status, anomaly_code, anomaly_title FROM preadvice ORDER BY id DESC LIMIT 120")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Exception $e) {}
+    try {
+        $bst = $pdo->query("SELECT container_number, COUNT(*) AS cnt, COALESCE(SUM(total_amount),0) AS amt, MAX(invoice_number) AS last_inv FROM billing_invoices WHERE payment_status <> 'PAID' GROUP BY container_number");
+        foreach ($bst->fetchAll(PDO::FETCH_ASSOC) as $br) {
+            $unpaid_by_container[strtoupper((string)$br['container_number'])] = [
+                'cnt' => (int)$br['cnt'],
+                'amt' => (float)$br['amt'],
+                'last_inv' => (string)$br['last_inv'],
+            ];
+        }
+    } catch (Exception $e) {}
+    $known_aidc_logs = [];
+    try {
+        $lStmt = $pdo->query("SELECT id, container_number, notes, created_at FROM yard_events WHERE event_type = 'AIDC_SCAN_AUDIT' ORDER BY id DESC LIMIT 25");
+        foreach ($lStmt->fetchAll(PDO::FETCH_ASSOC) as $lr) {
+            $rawNote = (string)($lr['notes'] ?? '');
+            $codeParsed = $lr['container_number'] ?: '-';
+            $stdParsed = 'AIDC Audit DB';
+            $cdParsed = 'VALID';
+            if (preg_match('/Scanner AIDC \[([^\]]+)\]:\s*([^\s->]+)\s*->\s*([^\s(]+)/', $rawNote, $mm)) {
+                $stdParsed = $mm[1];
+                $codeParsed = $mm[2];
+                $ver = strtoupper($mm[3]);
+                $cdParsed = (strpos($ver, 'REJECT') !== false || strpos($ver, 'INVALID') !== false) ? 'INVALID' : 'VALID';
+            }
+            $known_aidc_logs[] = [
+                'id'         => (int)$lr['id'],
+                'time'       => date('H.i.s', strtotime((string)$lr['created_at'])),
+                'code'       => $codeParsed,
+                'standard'   => $stdParsed,
+                'checkDigit' => $cdParsed,
+                'entity'     => $lr['container_number'] ?: 'Eksternal / Umum',
+                'status'     => 'TEREKAM DB',
+                'dbSaved'    => true,
+                'note'       => $rawNote,
+            ];
+        }
+    } catch (Exception $e) {}
 }
 $total_db_identities = count($known_containers) + count($known_pallets) + count($known_trucks);
 ?>
@@ -161,50 +203,86 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
             <!-- MODE 1: LIVE WEBCAM SCANNER -->
             <div id="modeWebcam" class="space-y-4">
                 <!-- Toolbar Kontrol Kamera -->
-                <div class="flex items-center justify-between gap-3 flex-wrap bg-slate-50 p-3 rounded-xl border border-slate-200/80 text-xs">
+                <div class="flex items-center justify-between gap-2.5 flex-wrap bg-slate-50 p-3 rounded-xl border border-slate-200/80 text-xs">
                     <div class="flex items-center space-x-2 flex-1 min-w-[200px]">
-                        <i class="fa-solid fa-camera text-gray-400"></i>
-                        <select id="cameraSelect" class="w-full bg-white border border-gray-200 text-gray-700 text-xs rounded-lg p-1.5 focus:ring-1 focus:ring-blue-500 focus:outline-none">
-                            <option value="">Mencari kamera perangkat...</option>
+                        <i class="ti ti-camera text-slate-500 text-base"></i>
+                        <select id="cameraSelect" onchange="handleCameraSelectChange()" class="w-full bg-white border border-slate-200 text-slate-700 text-xs rounded-lg p-1.5 focus:ring-1 focus:ring-[#0170b9] focus:outline-none">
+                            <option value="facing:environment">Kamera Belakang (Utama / Auto)</option>
+                            <option value="facing:user">Kamera Depan (Selfie / Webcam)</option>
                         </select>
                     </div>
-                    <div class="flex items-center space-x-2">
-                        <button onclick="startCameraScanner()" id="btnStartCamera" class="px-3.5 py-1.5 bg-[#0170b9] hover:bg-[#004b87] text-white font-bold rounded-lg transition-colors flex items-center space-x-1.5 shadow-xs">
-                            <i class="fa-solid fa-play text-[10px]"></i>
+                    <div class="flex items-center gap-2 flex-wrap">
+                        <button type="button" onclick="switchCameraFacing()" id="btnSwitchFacing" class="px-3 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-lg transition-colors flex items-center gap-1.5 cursor-pointer" title="Ganti cepat antara kamera belakang dan kamera depan">
+                            <i class="ti ti-camera-rotate text-sm text-[#0170b9]"></i>
+                            <span id="facingModeLabel">Belakang</span>
+                        </button>
+                        <button type="button" onclick="toggleCameraMirror()" id="btnToggleMirror" class="px-2.5 py-1.5 bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-semibold rounded-lg transition-colors flex items-center gap-1 cursor-pointer" title="Balik tampilan horizontal bila kamera depan terbalik (mirror)">
+                            <i class="ti ti-flip-horizontal text-sm text-slate-500"></i>
+                            <span id="mirrorStateLabel">Normal</span>
+                        </button>
+                        <button type="button" onclick="startCameraScanner()" id="btnStartCamera" class="px-3.5 py-1.5 bg-[#0170b9] hover:bg-[#004b87] text-white font-bold rounded-lg transition-colors flex items-center space-x-1.5 cursor-pointer">
+                            <i class="ti ti-player-play text-xs"></i>
                             <span>Nyalakan Kamera</span>
                         </button>
-                        <button onclick="stopCameraScanner()" id="btnStopCamera" class="hidden px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition-colors flex items-center space-x-1.5 shadow-xs">
-                            <i class="fa-solid fa-stop text-[10px]"></i>
+                        <button type="button" onclick="stopCameraScanner()" id="btnStopCamera" class="hidden px-3.5 py-1.5 bg-red-600 hover:bg-red-700 text-white font-bold rounded-lg transition-colors flex items-center space-x-1.5 cursor-pointer">
+                            <i class="ti ti-player-stop text-xs"></i>
                             <span>Matikan</span>
                         </button>
                     </div>
                 </div>
 
-                <!-- Box Viewport Kamera Video -->
-                <div class="relative w-full aspect-video sm:aspect-[4/3] max-h-[380px] bg-slate-100 rounded-2xl overflow-hidden border-2 border-slate-200 shadow-inner flex items-center justify-center" id="scannerViewportBox">
+                <!-- Box Viewport Kamera Video (Kotak 1:1 tanpa mirror agar pas di iOS/Android & QR/Barcode) -->
+                <style>
+                    #reader {
+                        width: 100% !important;
+                        height: 100% !important;
+                    }
+                    #reader__scan_region {
+                        width: 100% !important;
+                        height: 100% !important;
+                        min-height: 240px !important;
+                        display: flex !important;
+                        align-items: center !important;
+                        justify-content: center !important;
+                    }
+                    #reader video {
+                        width: 100% !important;
+                        height: 100% !important;
+                        object-fit: cover !important;
+                        border-radius: 0.75rem;
+                        transform: none !important;
+                        -webkit-transform: none !important;
+                    }
+                    #reader.cidp-flip-x video {
+                        transform: scaleX(-1) !important;
+                        -webkit-transform: scaleX(-1) !important;
+                    }
+                </style>
+                <div class="relative w-full max-w-[360px] mx-auto aspect-square bg-slate-900 rounded-2xl overflow-hidden border-2 border-slate-200 flex items-center justify-center" id="scannerViewportBox">
                     
                     <!-- html5-qrcode video viewport container -->
                     <div id="reader" class="w-full h-full"></div>
 
                     <!-- Placeholder Sebelum Kamera Nyala -->
-                    <div id="cameraStandbyPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center p-6 text-center text-slate-400 bg-white/90 text-slate-700 z-10 space-y-3">
-                        <div class="w-16 h-16 rounded-2xl bg-slate-800/80 border border-slate-700 flex items-center justify-center text-2xl text-blue-400">
-                            <i class="fa-solid fa-camera-retro"></i>
+                    <div id="cameraStandbyPlaceholder" class="absolute inset-0 flex flex-col items-center justify-center p-5 text-center bg-white/95 text-slate-700 z-10 space-y-3">
+                        <div class="w-14 h-14 rounded-2xl bg-slate-100 border border-slate-200 flex items-center justify-center text-2xl text-[#0170b9]">
+                            <i class="ti ti-camera"></i>
                         </div>
                         <div>
-                            <h3 class="text-sm font-bold text-white">Kamera Belum Aktif</h3>
-                            <p class="text-xs text-slate-400 mt-1">Nyalakan kamera untuk memindai barcode / QR e-Pass.</p>
+                            <h3 class="text-sm font-bold text-slate-900">Kamera Belum Aktif</h3>
+                            <p class="text-xs text-slate-500 mt-1">Arahkan barcode balok atau QR ke dalam kotak scan.</p>
+                            <p id="cameraDiagnosticText" class="text-[11px] font-mono text-slate-400 mt-1.5"></p>
                         </div>
-                        <button onclick="startCameraScanner()" class="px-4 py-2 bg-gradient-to-r from-blue-600 to-[#0170b9] text-white text-xs font-bold rounded-xl shadow-md hover:from-blue-700 hover:to-[#004b87] transition-all flex items-center space-x-2">
-                            <i class="fa-solid fa-video"></i>
+                        <button type="button" onclick="startCameraScanner()" class="px-4 py-2 bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold rounded-xl transition-colors flex items-center space-x-2 cursor-pointer">
+                            <i class="ti ti-video text-sm"></i>
                             <span>Izinkan Akses Kamera</span>
                         </button>
                     </div>
 
-                    <!-- Scanning Laser Beam Overlay (Aktif saat kamera menyala) -->
-                    <div id="scanLaserEffect" class="hidden absolute inset-0 pointer-events-none z-20 flex flex-col justify-between p-8">
-                        <!-- Framing Corners -->
-                        <div class="w-full h-full border-2 border-dashed border-blue-400/40 rounded-xl relative">
+                    <!-- Scanning Laser Beam Overlay Kotak 1:1 (Aktif saat kamera menyala) -->
+                    <div id="scanLaserEffect" class="hidden absolute inset-0 pointer-events-none z-20 flex items-center justify-center p-8 sm:p-10">
+                        <!-- Framing Corners Kotak -->
+                        <div class="w-full aspect-square max-w-[260px] border-2 border-dashed border-blue-400/50 rounded-xl relative">
                             <div class="absolute -top-1 -left-1 w-6 h-6 border-t-4 border-l-4 border-blue-400"></div>
                             <div class="absolute -top-1 -right-1 w-6 h-6 border-t-4 border-r-4 border-blue-400"></div>
                             <div class="absolute -bottom-1 -left-1 w-6 h-6 border-b-4 border-l-4 border-blue-400"></div>
@@ -483,12 +561,13 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                         <th class="py-3 px-3.5">Format Standar</th>
                         <th class="py-3 px-3.5">Hasil Audit Check Digit</th>
                         <th class="py-3 px-3.5">Entitas / Pemilik Terkait</th>
-                        <th class="py-3 px-3.5 text-center">Status YMS</th>
+                        <th class="py-3 px-3.5 text-center">Status YMS / DB</th>
+                        <th class="py-3 px-3.5 text-right">Aksi</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-gray-100 text-gray-700" id="scanLogBody">
                     <tr id="emptyLogRow">
-                        <td colspan="7" class="py-8 text-center text-gray-400">
+                        <td colspan="8" class="py-8 text-center text-gray-400">
                             Belum ada aktivitas pemindaian yang dicatat. Silakan lakukan pemindaian di atas.
                         </td>
                     </tr>
@@ -507,6 +586,12 @@ let knownContainersDb = <?= json_encode($known_containers, JSON_HEX_TAG | JSON_H
 let knownPalletsDb = <?= json_encode($known_pallets, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 let knownTrucksDb = <?= json_encode($known_trucks, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
 let knownAnomaliesDb = <?= json_encode($known_anomalies, JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let knownPreadviceDb = <?= json_encode($known_preadvice ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let unpaidBillingByCtr = <?= json_encode($unpaid_by_container ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let initialAidcLogsDb = <?= json_encode($known_aidc_logs ?? [], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?>;
+let lastCamScanCode = '';
+let lastCamScanTs = 0;
+let cameraFlipHorizontal = false;
 
 let html5QrCodeScanner = null;
 let isCameraRunning = false;
@@ -590,52 +675,163 @@ function switchScannerMode(mode) {
     }
 }
 
-// Inisialisasi Daftar Kamera
-function initCameraDevices() {
-    if (typeof Html5Qrcode === 'undefined') {
-        console.warn('html5-qrcode not yet loaded');
+let currentFacingMode = 'environment';
+let isCameraSwitching = false;
+let detectedCameras = [];
+
+function setCameraDiagnostic(msg, isError = false) {
+    const el = document.getElementById('cameraDiagnosticText');
+    if (!el) return;
+    el.textContent = msg || '';
+    el.className = isError
+        ? 'text-[11px] font-mono text-rose-600 mt-1.5 font-semibold'
+        : 'text-[11px] font-mono text-slate-500 mt-1.5';
+}
+
+function updateFacingBadge() {
+    const lbl = document.getElementById('facingModeLabel');
+    const select = document.getElementById('cameraSelect');
+    if (!lbl) return;
+    const val = select ? select.value : ('facing:' + currentFacingMode);
+    if (val === 'facing:user') {
+        lbl.textContent = 'Depan';
+    } else if (val === 'facing:environment' || !val) {
+        lbl.textContent = 'Belakang';
+    } else {
+        const txt = select.options[select.selectedIndex]?.text || '';
+        if (/front|depan|user|webcam|facetime/i.test(txt)) {
+            lbl.textContent = 'Depan';
+        } else if (/back|rear|belakang|environment/i.test(txt)) {
+            lbl.textContent = 'Belakang';
+        } else {
+            lbl.textContent = 'Manual';
+        }
+    }
+}
+
+// Inisialisasi Daftar Kamera tanpa memanggil getUserMedia (aman di iOS Safari)
+function initCameraDevices(preserveSelection = false) {
+    const select = document.getElementById('cameraSelect');
+    if (!select) return;
+    const prevValue = preserveSelection ? select.value : ('facing:' + currentFacingMode);
+
+    select.innerHTML = '';
+    const optBack = document.createElement('option');
+    optBack.value = 'facing:environment';
+    optBack.text = 'Kamera Belakang (Utama / Auto)';
+    select.appendChild(optBack);
+
+    const optFront = document.createElement('option');
+    optFront.value = 'facing:user';
+    optFront.text = 'Kamera Depan (Selfie / Webcam)';
+    select.appendChild(optFront);
+
+    if (!navigator.mediaDevices || typeof navigator.mediaDevices.enumerateDevices !== 'function') {
+        updateFacingBadge();
         return;
     }
 
-    Html5Qrcode.getCameras().then(devices => {
-        const select = document.getElementById('cameraSelect');
-        select.innerHTML = '';
-        if (devices && devices.length) {
-            devices.forEach((device, index) => {
-                const opt = document.createElement('option');
-                opt.value = device.id;
-                opt.text = device.label || `Kamera ${index + 1}`;
-                select.appendChild(opt);
-            });
-        } else {
-            select.innerHTML = '<option value="">Tidak ada kamera terdeteksi</option>';
+    navigator.mediaDevices.enumerateDevices().then(devices => {
+        detectedCameras = (devices || []).filter(d => d.kind === 'videoinput');
+        detectedCameras.forEach((device, index) => {
+            if (!device.deviceId) return;
+            const opt = document.createElement('option');
+            opt.value = device.deviceId;
+            opt.text = device.label ? `Lensa: ${device.label}` : `Lensa Perangkat #${index + 1}`;
+            select.appendChild(opt);
+        });
+        if (prevValue && Array.from(select.options).some(o => o.value === prevValue)) {
+            select.value = prevValue;
         }
+        updateFacingBadge();
     }).catch(err => {
-        console.warn('Error fetching cameras:', err);
-        const select = document.getElementById('cameraSelect');
-        select.innerHTML = '<option value="">Izin kamera diperlukan</option>';
+        console.warn('enumerateDevices error:', err);
+        updateFacingBadge();
     });
 }
 
-// Mulai Pemindai Kamera Langsung
+function buildCameraAttemptList() {
+    const select = document.getElementById('cameraSelect');
+    const val = select ? select.value : '';
+
+    if (val && val !== 'facing:environment' && val !== 'facing:user') {
+        return [{ config: { deviceId: { exact: val } }, label: select.options[select.selectedIndex]?.text || 'Kamera Manual' }];
+    }
+
+    if (val === 'facing:user') {
+        currentFacingMode = 'user';
+        return [{ config: { facingMode: 'user' }, label: 'Kamera Depan' }];
+    }
+
+    currentFacingMode = 'environment';
+    return [{ config: { facingMode: 'environment' }, label: 'Kamera Belakang' }];
+}
+
+function handleCameraSelectChange() {
+    updateFacingBadge();
+    if (isCameraRunning && !isCameraSwitching) {
+        restartCameraWithNewConfig();
+    }
+}
+
+function switchCameraFacing() {
+    const select = document.getElementById('cameraSelect');
+    currentFacingMode = (currentFacingMode === 'environment') ? 'user' : 'environment';
+    if (select) {
+        select.value = 'facing:' + currentFacingMode;
+    }
+    updateFacingBadge();
+
+    if (isCameraRunning && !isCameraSwitching) {
+        restartCameraWithNewConfig();
+    } else if (window.cidpToast) {
+        cidpToast(
+            'Mode Kamera Dipilih',
+            currentFacingMode === 'user' ? 'Siap memakai Kamera Depan saat dinyalakan.' : 'Siap memakai Kamera Belakang saat dinyalakan.',
+            'info'
+        );
+    }
+}
+
+function restartCameraWithNewConfig() {
+    if (!html5QrCodeScanner || !isCameraRunning) {
+        startCameraScanner();
+        return;
+    }
+    isCameraSwitching = true;
+    html5QrCodeScanner.stop().then(() => {
+        isCameraRunning = false;
+        isCameraSwitching = false;
+        startCameraScanner();
+    }).catch(err => {
+        console.warn('Camera switch stop error:', err);
+        isCameraRunning = false;
+        isCameraSwitching = false;
+        startCameraScanner();
+    });
+}
+
+// Mulai Pemindai Kamera Langsung (Kotak 1:1 + iOS Safari Safe)
 function startCameraScanner() {
     if (typeof Html5Qrcode === 'undefined') {
         if (window.cidpToast) cidpToast('Engine Belum Siap', 'Library html5-qrcode belum selesai dimuat.', 'warning');
         return;
     }
 
-    const select = document.getElementById('cameraSelect');
-    const cameraId = select.value;
+    if (!window.isSecureContext && location.hostname !== 'localhost' && location.hostname !== '127.0.0.1') {
+        setCameraDiagnostic('Browser memblokir kamera pada HTTP. Gunakan HTTPS.', true);
+        if (window.cidpToast) {
+            cidpToast('Butuh Koneksi HTTPS untuk Kamera', 'Browser memblokir kamera pada HTTP non-localhost. Buka via HTTPS atau gunakan tab Unggah Gambar.', 'warning');
+        }
+        return;
+    }
+
+    // Kotak 1:1 adaptif agar proporsional di iOS Safari & Android untuk barcode balok maupun QR
     const config = {
-        fps: 20,
+        fps: 15,
         qrbox: (viewfinderWidth, viewfinderHeight) => {
-            const width = Math.floor(Math.min(viewfinderWidth * 0.88, 340));
-            const height = Math.floor(Math.min(viewfinderHeight * 0.65, 200));
-            return { width: Math.max(width, 240), height: Math.max(height, 160) };
-        },
-        aspectRatio: 1.333334,
-        experimentalFeatures: {
-            useBarCodeDetectorIfSupported: true
+            const side = Math.max(80, Math.min(Math.floor(Math.min(viewfinderWidth, viewfinderHeight) * 0.78), 270));
+            return { width: side, height: side };
         }
     };
 
@@ -650,24 +846,36 @@ function startCameraScanner() {
         html5QrCodeScanner = new Html5Qrcode("reader", formats ? { formatsToSupport: formats, verbose: false } : undefined);
     }
 
-    const cameraConfig = cameraId ? { deviceId: { exact: cameraId } } : { facingMode: "environment" };
+    const attempts = buildCameraAttemptList();
+    const targetAttempt = attempts[0];
+    updateFacingBadge();
+    setCameraDiagnostic('Membuka ' + targetAttempt.label + '...', false);
 
     html5QrCodeScanner.start(
-        cameraConfig,
+        targetAttempt.config,
         config,
         (decodedText, decodedResult) => {
-            handleDecodedCode(decodedText, decodedResult ? decodedResult.result.format.formatName : 'AUTOMATIC');
+            handleDecodedCode(decodedText, decodedResult ? decodedResult.result.format.formatName : 'AUTOMATIC', true);
         },
         () => {}
     ).then(() => {
         isCameraRunning = true;
+        setCameraDiagnostic('Aktif: ' + targetAttempt.label, false);
         document.getElementById('cameraStandbyPlaceholder').classList.add('hidden');
         document.getElementById('scanLaserEffect').classList.remove('hidden');
         document.getElementById('btnStartCamera').classList.add('hidden');
         document.getElementById('btnStopCamera').classList.remove('hidden');
+        // Hanya enumerateDevices (tanpa getUserMedia) supaya stream kamera aktif iOS tidak terputus
+        initCameraDevices(true);
     }).catch(err => {
+        const errMsg = (err && (err.message || String(err))) || 'Kamera tidak dapat diakses.';
+        setCameraDiagnostic('Gagal: ' + errMsg, true);
         if (window.cidpToast) {
-            cidpToast('Akses Kamera Ditolak / Tidak Tersedia', 'Pastikan izin kamera browser aktif (gunakan tab Unggah Gambar atau Galeri Dinamis di bawah jika tanpa webcam).', 'warning');
+            cidpToast(
+                'Kamera Tidak Dapat Dibuka',
+                'Detail: ' + errMsg + '. Pastikan izin kamera Safari/Chrome diizinkan.',
+                'warning'
+            );
         }
         console.warn('Camera start error:', err);
     });
@@ -792,7 +1000,19 @@ function validateGs1Modulo10(digits) {
 }
 
 // Fungsi Pusat Pemrosesan Hasil Scan (Terhubung Kontainer, Palet CFS, E-Seal, Truk, & Deteksi Kode Palsu)
-function handleDecodedCode(rawText, formatName = 'AUTO') {
+function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
+    const cleanCheck = String(rawText || '').trim();
+    const nowTs = Date.now();
+    if (fromCamera && cleanCheck !== '' && lastCamScanCode === cleanCheck && (nowTs - lastCamScanTs) < 3500) {
+        return; // Anti-spam cooldown agar tidak bunyi berulang untuk kode yang sama
+    }
+    if (fromCamera && cleanCheck !== '') {
+        lastCamScanCode = cleanCheck;
+        lastCamScanTs = nowTs;
+        if (window.cidpToast) {
+            cidpToast('Barcode/QR Terbaca', cleanCheck, 'info');
+        }
+    }
     const t0 = performance.now();
     scanCounter++;
     document.getElementById('statScanCount').textContent = scanCounter + ' Scan';
@@ -1051,16 +1271,18 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
             </div>
         `;
     } else if (matchedPallet) {
-        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
-        ymsBadge.textContent = "PALET TERDATA DI GUDANG CFS";
+        const isDisp = String(matchedPallet.status || '').toUpperCase() === 'DISPATCHED';
+        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold " + (isDisp ? "bg-slate-200 text-slate-700" : "bg-emerald-100 text-emerald-800");
+        ymsBadge.textContent = isDisp ? "PALET SUDAH DISPATCH" : "PALET TERDATA DI GUDANG CFS";
         logEntity = matchedPallet.consignee || matchedPallet.commodity_name || 'Gudang CFS';
         logStatus = matchedPallet.status || 'IN_RACK';
         ymsGrid.innerHTML = `
             <div><span class="text-gray-400 block">Komoditas LCL:</span><strong class="text-gray-900 font-bold">${escapeScannerHtml(matchedPallet.commodity_name || '-')}</strong></div>
             <div><span class="text-gray-400 block">Lokasi Rak CFS:</span><strong class="text-emerald-700 font-mono font-bold">${escapeScannerHtml(matchedPallet.rack_location || 'STAGING')}</strong></div>
             <div><span class="text-gray-400 block">Kontainer Asal:</span><strong class="text-blue-700 font-mono">${escapeScannerHtml(matchedPallet.container_origin || '-')}</strong></div>
-            <div><span class="text-gray-400 block">Berat / Volume:</span><strong class="text-slate-800 font-mono">${Number(matchedPallet.gross_weight_kg || 0).toLocaleString('id-ID')} kg • ${matchedPallet.cbm || 0} CBM</strong></div>
+            <div><span class="text-gray-400 block">Berat / Status:</span><strong class="text-slate-800 font-mono">${Number(matchedPallet.gross_weight_kg || 0).toLocaleString('id-ID')} kg &bull; ${escapeScannerHtml(matchedPallet.status || 'IN_RACK')}</strong></div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                ${!isDisp ? `<button type="button" onclick="scannerDispatchPallet('${escapeScannerHtml(matchedPallet.pallet_sscc)}', this)" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-truck-delivery mr-1"></i>Dispatch Palet Keluar</button>` : ''}
                 <a href="dashboard.php?page=cfs" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center">
                     <i class="fa-solid fa-warehouse mr-1"></i>Buka Rak di Gudang CFS
                 </a>
@@ -1070,6 +1292,8 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
             </div>
         `;
     } else if (matchedTruck && !matchedContainer) {
+        const preT = (knownPreadviceDb || []).find(p => String(p.truck_plate || '').replace(/\s+/g,'').toUpperCase() === String(matchedTruck.license_plate || '').replace(/\s+/g,'').toUpperCase());
+        const canGateIn = preT && preT.status === 'SCHEDULED';
         ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800";
         ymsBadge.textContent = "ARMADA TRUK TERDAFTAR";
         logEntity = matchedTruck.company || matchedTruck.license_plate;
@@ -1078,8 +1302,9 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
             <div><span class="text-gray-400 block">Plat Nomor:</span><strong class="text-gray-900 font-mono font-bold">${escapeScannerHtml(matchedTruck.license_plate)}</strong></div>
             <div><span class="text-gray-400 block">Lajur / Status:</span><strong class="text-blue-700 font-mono font-bold">${escapeScannerHtml(matchedTruck.gate_lane || 'IN-01')} (${escapeScannerHtml(matchedTruck.status)})</strong></div>
             <div><span class="text-gray-400 block">Nama Pengemudi:</span><span class="text-gray-800 font-medium">${escapeScannerHtml(matchedTruck.driver_name || '-')}</span></div>
-            <div><span class="text-gray-400 block">Berat Timbang:</span><strong class="text-amber-700 font-mono">${Number(matchedTruck.weight_gross || 0).toLocaleString('id-ID')} kg</strong></div>
+            <div><span class="text-gray-400 block">Kontainer / Berat:</span><strong class="text-amber-700 font-mono">${escapeScannerHtml(matchedTruck.container_number || '-')} &bull; ${Number(matchedTruck.weight_gross || 0).toLocaleString('id-ID')} kg</strong></div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                ${canGateIn ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preT.pre_gate_code)}', '${escapeScannerHtml(matchedTruck.container_number || preT.container_number || '')}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Kedatangan Gate-In</button>` : ''}
                 <a href="document.php?type=gate_pass&plate=${encodeURIComponent(matchedTruck.license_plate)}&container=${encodeURIComponent(matchedTruck.container_number || '')}" target="_blank" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold transition flex items-center">
                     <i class="fa-solid fa-print mr-1"></i>Cetak Surat Jalan A4
                 </a>
@@ -1089,6 +1314,15 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
             </div>
         `;
     } else if (matchedContainer) {
+        const cnUpper = String(matchedContainer.container_number || '').toUpperCase();
+        const billInfo = (unpaidBillingByCtr || {})[cnUpper] || null;
+        const preC = (knownPreadviceDb || []).find(p => String(p.container_number || '').toUpperCase() === cnUpper);
+        const canGateInC = preC && preC.status === 'SCHEDULED';
+        const isCleared = String(matchedContainer.customs_status || '').toUpperCase() === 'SPPB_CLEARED';
+        const billText = billInfo && Number(billInfo.amt) > 0
+            ? `<span class="text-rose-700 font-bold">Rp ${Number(billInfo.amt).toLocaleString('id-ID')} (${billInfo.cnt} Faktur)</span>`
+            : `<span class="text-emerald-700 font-bold">LUNAS / Rp 0</span>`;
+
         ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800";
         ymsBadge.textContent = "KONTAINER TERDATA DI YMS";
         logEntity = matchedContainer.owner_company || 'Pelayaran';
@@ -1096,9 +1330,12 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
         ymsGrid.innerHTML = `
             <div><span class="text-gray-400 block">No. Kontainer:</span><strong class="text-gray-900 font-mono font-bold">${escapeScannerHtml(matchedContainer.container_number)}</strong></div>
             <div><span class="text-gray-400 block">Lokasi Aktual:</span><strong class="text-blue-700 font-mono font-bold">Blok ${escapeScannerHtml(matchedContainer.block || '-')}-${escapeScannerHtml(matchedContainer.bay || '01')}-${escapeScannerHtml(matchedContainer.row || '01')}-T${escapeScannerHtml(matchedContainer.tier || '1')}</strong></div>
-            <div><span class="text-gray-400 block">Pemilik Kargo:</span><span class="text-gray-800 font-medium truncate block">${escapeScannerHtml(matchedContainer.owner_company || '-')}</span></div>
-            <div><span class="text-gray-400 block">Status Bea Cukai:</span><strong class="text-emerald-700 font-semibold">${escapeScannerHtml(matchedContainer.customs_status || 'PENDING')}</strong></div>
+            <div><span class="text-gray-400 block">Status Bea Cukai:</span><strong class="${isCleared ? 'text-emerald-700' : 'text-amber-700'} font-semibold">${escapeScannerHtml(matchedContainer.customs_status || 'PENDING')}</strong></div>
+            <div><span class="text-gray-400 block">Status Tagihan:</span>${billText}</div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                ${canGateInC ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preC.pre_gate_code)}', '${escapeScannerHtml(cnUpper)}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Gate-In Sekarang</button>` : ''}
+                ${(billInfo && Number(billInfo.amt) > 0) ? `<button type="button" onclick="scannerPayBilling('${escapeScannerHtml(cnUpper)}', ${Number(billInfo.amt)}, this)" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-cash mr-1"></i>Lunasi Tagihan &amp; Sync Odoo</button>` : ''}
+                ${!isCleared ? `<a href="dashboard.php?page=customs" class="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-bold transition flex items-center"><i class="ti ti-shield-check mr-1"></i>Rilis Bea Cukai</a>` : ''}
                 <a href="dashboard.php?page=kontainer&search=${encodeURIComponent(matchedContainer.container_number)}&open=1" class="px-2.5 py-1 bg-white hover:bg-[#0170b9] text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
                     <i class="fa-solid fa-boxes-stacked mr-1 text-[#0170b9]"></i>Lacak Perjalanan
                 </a>
@@ -1111,18 +1348,39 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
             </div>
         `;
     } else {
-        ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800";
-        ymsBadge.textContent = "VALID OPTIK • BELUM MASUK YARD";
-        ymsGrid.innerHTML = `
-            <div class="col-span-2 text-gray-600 text-[11px]">
-                Kode ini sah secara standar matematis internasional, namun kontainer/kargo belum tercatat masuk di lapangan penumpukan CIDP.
-            </div>
-            <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-door-open mr-1"></i>Daftarkan Masuk di Gerbang
-                </a>
-            </div>
-        `;
+        const preAny = (knownPreadviceDb || []).find(p =>
+            String(p.pre_gate_code || '').toUpperCase() === clean.toUpperCase() ||
+            String(p.container_number || '').toUpperCase() === clean.toUpperCase()
+        );
+        if (preAny) {
+            ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-indigo-100 text-indigo-800";
+            ymsBadge.textContent = "TERJADWAL PRE-ADVICE (" + preAny.status + ")";
+            logEntity = preAny.owner_company || preAny.truck_plate;
+            logStatus = preAny.status || 'SCHEDULED';
+            ymsGrid.innerHTML = `
+                <div><span class="text-gray-400 block">Kode Pre-Gate:</span><strong class="font-mono text-slate-900">${escapeScannerHtml(preAny.pre_gate_code)}</strong></div>
+                <div><span class="text-gray-400 block">Truk / Kontainer:</span><strong class="font-mono text-blue-700">${escapeScannerHtml(preAny.truck_plate)} &bull; ${escapeScannerHtml(preAny.container_number)}</strong></div>
+                <div><span class="text-gray-400 block">Pelayaran:</span><span>${escapeScannerHtml(preAny.owner_company || '-')}</span></div>
+                <div><span class="text-gray-400 block">Rencana Blok:</span><strong class="font-mono text-slate-800">Blok ${escapeScannerHtml(preAny.target_block || 'B')} (${escapeScannerHtml(preAny.cargo_type || 'dry')})</strong></div>
+                <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                    ${preAny.status === 'SCHEDULED' ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preAny.pre_gate_code)}', '${escapeScannerHtml(preAny.container_number)}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Kedatangan Gate-In Sekarang</button>` : ''}
+                    <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center"><i class="fa-solid fa-door-open mr-1"></i>Buka Halaman Gate</a>
+                </div>
+            `;
+        } else {
+            ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-amber-100 text-amber-800";
+            ymsBadge.textContent = "VALID OPTIK • BELUM MASUK YARD";
+            ymsGrid.innerHTML = `
+                <div class="col-span-2 text-gray-600 text-[11px]">
+                    Kode ini sah secara standar matematis internasional, namun kontainer/kargo belum tercatat masuk di lapangan penumpukan CIDP.
+                </div>
+                <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
+                    <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
+                        <i class="fa-solid fa-door-open mr-1"></i>Daftarkan Masuk di Gerbang
+                    </a>
+                </div>
+            `;
+        }
     }
 
     scanLog.unshift({
@@ -1132,9 +1390,35 @@ function handleDecodedCode(rawText, formatName = 'AUTO') {
         standard: standardType,
         checkDigit: checkDigitValid ? 'VALID' : 'INVALID',
         entity: logEntity,
-        status: logStatus
+        status: logStatus,
+        dbSaved: false
     });
     renderScanLogTable();
+    // Otomatis rekam ke database (yard_events -> AIDC_SCAN_AUDIT) agar terekam permanen
+    if (formatName !== 'INSPECT_ONLY') {
+        autoPersistScanToDb(clean, formatName, scanLog[0]);
+    }
+}
+
+async function autoPersistScanToDb(code, formatName, logRowObj) {
+    if (!code) return;
+    try {
+        const res = await fetch('api/ingest_event.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+                event_type: 'HANDHELD_AIDC_SCAN',
+                source_device: 'AIDC-OPTICAL-SCANNER',
+                payload: { code: code, format: formatName || 'AUTO' }
+            })
+        });
+        const data = await res.json();
+        if (res.ok && data && data.success && logRowObj) {
+            logRowObj.dbSaved = true;
+            logRowObj.verdict = (data.decision_summary && data.decision_summary.verdict) ? data.decision_summary.verdict : 'RECORDED';
+            renderScanLogTable();
+        }
+    } catch (e) {}
 }
 
 function applySuggestedValidCode(validCode) {
@@ -1701,7 +1985,7 @@ async function refreshScannerCatalogFromLiveStream() {
 function renderScanLogTable() {
     const tbody = document.getElementById('scanLogBody');
     if (!scanLog || scanLog.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="7" class="py-8 text-center text-gray-400">Belum ada aktivitas pemindaian yang dicatat.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="8" class="py-8 text-center text-gray-400">Belum ada aktivitas pemindaian yang dicatat.</td></tr>`;
         return;
     }
 
@@ -1711,25 +1995,45 @@ function renderScanLogTable() {
     itemsToShow.forEach((item, idx) => {
         const tr = document.createElement('tr');
         tr.className = "hover:bg-slate-50/70 transition-colors";
+        const safeCode = escapeScannerHtml(item.code || '');
+        const isExpected = String(item.status || '').toUpperCase() === 'EXPECTED';
+        const preMatch = (knownPreadviceDb || []).find(p => String(p.container_number || '').toUpperCase() === String(item.code || '').toUpperCase() && p.status === 'SCHEDULED');
+        const dbBadge = item.dbSaved
+            ? '<span class="block text-[9.5px] font-mono text-emerald-700 font-bold mt-0.5"><i class="ti ti-database-check"></i> Terekam DB</span>'
+            : '<span class="block text-[9.5px] font-mono text-slate-400 mt-0.5">Menyimpan...</span>';
         tr.innerHTML = `
             <td class="py-2.5 px-3 text-center font-bold text-gray-400 font-mono">${idx + 1}</td>
-            <td class="py-2.5 px-3.5 text-gray-500 font-mono text-[11px]">${item.time}</td>
-            <td class="py-2.5 px-3.5 font-bold font-mono text-gray-900">${item.code}</td>
-            <td class="py-2.5 px-3.5"><span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${item.standard.split('(')[0]}</span></td>
+            <td class="py-2.5 px-3.5 text-gray-500 font-mono text-[11px] whitespace-nowrap">${escapeScannerHtml(item.time || '-')}</td>
+            <td class="py-2.5 px-3.5 font-bold font-mono text-gray-900">${safeCode}</td>
+            <td class="py-2.5 px-3.5"><span class="px-2 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-700">${escapeScannerHtml((item.standard || '').split('(')[0])}</span></td>
             <td class="py-2.5 px-3.5">
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-bold ${item.checkDigit === 'VALID' ? 'bg-emerald-50 text-emerald-700 border border-emerald-200' : 'bg-red-50 text-red-700 border border-red-200'}">
-                    ${item.checkDigit}
+                    ${escapeScannerHtml(item.checkDigit || 'VALID')}
                 </span>
             </td>
-            <td class="py-2.5 px-3.5 text-gray-700 font-medium">${item.entity}</td>
+            <td class="py-2.5 px-3.5 text-gray-700 font-medium">${escapeScannerHtml(item.entity || '-')}</td>
             <td class="py-2.5 px-3.5 text-center">
-                <span class="px-2 py-0.5 rounded text-[10px] font-bold ${item.status === 'IN_YARD' ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}">
-                    ${item.status}
+                <span class="px-2 py-0.5 rounded text-[10px] font-bold ${item.status === 'IN_YARD' || item.status === 'TEREKAM DB' ? 'bg-blue-50 text-blue-700' : 'bg-amber-50 text-amber-700'}">
+                    ${escapeScannerHtml(item.status || '-')}
                 </span>
+                ${dbBadge}
+            </td>
+            <td class="py-2.5 px-3.5 text-right whitespace-nowrap space-x-1">
+                <button type="button" onclick="inspectFromScanLog('${safeCode}')" class="px-2 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1" title="Buka detail & tombol aksi di Inspector atas">
+                    <i class="ti ti-focus-2 text-xs"></i> Aksi
+                </button>
+                ${(isExpected && preMatch) ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preMatch.pre_gate_code)}', '${safeCode}', this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1"><i class="ti ti-barrier-block text-xs"></i> Gate-In</button>` : ''}
+                <a href="dashboard.php?page=gate&ctr=${encodeURIComponent(item.code || '')}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold inline-flex items-center" title="Proses di modul Gate"><i class="ti ti-arrow-right text-xs"></i></a>
             </td>
         `;
         tbody.appendChild(tr);
     });
+}
+
+function inspectFromScanLog(code) {
+    handleDecodedCode(code, 'INSPECT_ONLY', false);
+    const card = document.getElementById('inspectResultCard');
+    if (card) card.scrollIntoView({ behavior: 'smooth', block: 'center' });
 }
 
 function clearScanLog() {
@@ -1743,6 +2047,120 @@ function copyRawCode() {
     navigator.clipboard.writeText(text).then(() => {
         if (window.cidpToast) cidpToast('Kode Disalin', text, 'success');
     });
+}
+
+function toggleCameraMirror() {
+    cameraFlipHorizontal = !cameraFlipHorizontal;
+    const readerEl = document.getElementById('reader');
+    const lbl = document.getElementById('mirrorStateLabel');
+    if (readerEl) readerEl.classList.toggle('cidp-flip-x', cameraFlipHorizontal);
+    if (lbl) lbl.textContent = cameraFlipHorizontal ? 'Un-Mirror' : 'Normal';
+}
+
+async function scannerDispatchPallet(sscc, btn) {
+    if (window.cidpConfirm) {
+        const ok = await window.cidpConfirm({
+            title: 'Konfirmasi Dispatch Palet CFS',
+            target: sscc,
+            message: 'Keluarkan palet ' + sscc + ' dari rak gudang CFS (status menjadi DISPATCHED)?',
+            confirmText: 'Ya, Dispatch Palet',
+            cancelText: 'Tidak',
+            tone: 'primary'
+        });
+        if (!ok) return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('api/cfs_action.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'dispatch_pallet', pallet_sscc: sscc })
+        });
+        const d = await res.json();
+        if (res.ok && d.success) {
+            (knownPalletsDb || []).forEach(p => {
+                if (String(p.pallet_sscc || '').includes(sscc.replace(/\D/g, '').slice(-18))) {
+                    p.status = 'DISPATCHED';
+                }
+            });
+            if (window.cidpToast) cidpToast('Palet Berhasil Di-Dispatch', d.message || 'Status palet diperbarui.', 'success');
+            handleDecodedCode(sscc, 'ACTION_UPDATED', false);
+        } else {
+            if (window.cidpToast) cidpToast('Dispatch Gagal', d.message || 'Periksa status SPPB/palet.', 'warning');
+        }
+    } catch (e) {
+        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function scannerTriggerGateIn(preCode, containerNo, btn) {
+    if (window.cidpConfirm) {
+        const ok = await window.cidpConfirm({
+            title: 'Konfirmasi Gate-In Armada',
+            target: (preCode || '-') + ' • ' + (containerNo || '-'),
+            message: 'Catat kedatangan & buka palang Gate-In untuk kontainer ' + (containerNo || preCode) + '?',
+            confirmText: 'Ya, Proses Gate-In',
+            cancelText: 'Tidak',
+            tone: 'primary'
+        });
+        if (!ok) return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('api/edge_simulator.php?action=run_step&step_id=1&code=' + encodeURIComponent(preCode), { method: 'POST' });
+        const d = await res.json();
+        if (d && d.success) {
+            (knownPreadviceDb || []).forEach(p => {
+                if (p.pre_gate_code === preCode) p.status = 'ARRIVED';
+            });
+            if (window.cidpToast) cidpToast('Gate-In Berhasil', d.message || ('Kontainer ' + containerNo + ' masuk ke gerbang.'), 'success');
+            handleDecodedCode(containerNo || preCode, 'GATE_IN_OK', false);
+        } else {
+            if (window.cidpToast) cidpToast('Interlock Gate', (d && (d.error || d.message)) || 'Tertahan validasi gate.', 'warning');
+        }
+    } catch (e) {
+        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
+}
+
+async function scannerPayBilling(containerNo, amount, btn) {
+    if (window.cidpConfirm) {
+        const ok = await window.cidpConfirm({
+            title: 'Konfirmasi Pelunasan Tagihan',
+            target: containerNo + ' • Rp ' + Number(amount || 0).toLocaleString('id-ID'),
+            message: 'Lunasi seluruh tagihan tertunggak kontainer ' + containerNo + ' dan sinkronkan otomatis ke Odoo ERP?',
+            confirmText: 'Ya, Lunasi & Sync Odoo',
+            cancelText: 'Tidak',
+            tone: 'primary'
+        });
+        if (!ok) return;
+    }
+    if (btn) btn.disabled = true;
+    try {
+        const res = await fetch('api/dryport_action.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ action: 'pay_invoice_smart', container_number: containerNo })
+        });
+        const d = await res.json();
+        if (res.ok && d.success) {
+            if (unpaidBillingByCtr && unpaidBillingByCtr[containerNo]) {
+                delete unpaidBillingByCtr[containerNo];
+            }
+            if (window.cidpToast) cidpToast('Tagihan Lunas & Tersinkron', d.message || 'Faktur lunas dan didorong ke Odoo.', 'success');
+            handleDecodedCode(containerNo, 'BILLING_PAID', false);
+        } else {
+            if (window.cidpToast) cidpToast('Gagal Pelunasan', d.message || 'Periksa status faktur.', 'warning');
+        }
+    } catch (e) {
+        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
+    } finally {
+        if (btn) btn.disabled = false;
+    }
 }
 
 async function logCurrentScan() {
@@ -1802,6 +2220,14 @@ function exportScanLogCSV() {
 // Inisialisasi Galeri Barcode & QR Dinamis dari Database Saat Halaman Dimuat
 document.addEventListener('DOMContentLoaded', () => {
     setTimeout(initCameraDevices, 300);
+
+    if (Array.isArray(initialAidcLogsDb) && initialAidcLogsDb.length) {
+        scanLog = initialAidcLogsDb.slice();
+        scanCounter = scanLog.length;
+        const statEl = document.getElementById('statScanCount');
+        if (statEl) statEl.textContent = scanCounter + ' Scan';
+        renderScanLogTable();
+    }
 
     buildDynamicGalleryItems();
     filterDynamicBarcodeGallery(true);

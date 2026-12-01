@@ -114,140 +114,20 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                 Dashboard Digital Twin 3D <span class="text-[#0170b9]">WebGL</span> &amp; <span class="text-orange-600">Monitoring Real-Time</span>
             </h1>
             <p class="text-xs text-slate-500 mt-0.5 max-w-3xl leading-relaxed">
-                Visualisasi spasial 3D berbasis <strong>Three.js &amp; WebGL</strong> yang digerakkan murni oleh data masuk (<em>Event-Driven</em>): alat berat (Reach Stacker, RTG, Truk, Palang Gate) <strong>hanya bergerak ketika ada paket telemetri atau transaksi data baru</strong> yang masuk ke sistem.
+                Pusat pantau spasial 3D berbasis <strong>Three.js &amp; WebGL</strong> (<em>Event-Driven</em>): alat berat, truk, dan palang gate bergerak murni merespons transaksi nyata yang dijalankan di modul <strong>Gate, Yard, CFS, Bea Cukai, Rail, dan Billing</strong>.
             </p>
         </div>
 
-        <!-- Right Quick Controls: Edge Telemetry Simulator Panel Trigger -->
+        <!-- Right Quick Controls: Pure Control Tower Telemetry Actions (Read-Only) -->
         <div class="relative z-10 flex flex-wrap items-center gap-2 w-full xl:w-auto">
-            <a href="dashboard.php?page=simulator" class="px-3 py-2 rounded-xl bg-indigo-50 hover:bg-indigo-100 text-indigo-700 border border-indigo-200 font-bold text-xs shadow-2xs transition-all flex items-center gap-1.5" title="Buka Simulasi Tour Arus Otonom 35 Ha (Read-Only Sandbox)">
-                <i class="fa-solid fa-vr-cardboard text-xs"></i>
-                <span>Tour Simulator 3D</span>
+            <a href="dashboard.php?page=simulator" class="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs transition-colors flex items-center gap-1.5" title="Buka Simulasi Tour Arus Otonom 35 Ha (Read-Only Sandbox)">
+                <i class="ti ti-badge-3d text-sm text-[#0170b9]"></i>
+                <span>Tour Simulator 3D (Sandbox)</span>
             </a>
 
-            <button type="button" onclick="runSimulatorAutoCycle()" id="btnAutoCycle" class="px-3.5 py-2 rounded-xl bg-orange-600 hover:bg-orange-500 text-white font-bold text-xs shadow-xs transition-all flex items-center gap-2 transform active:scale-95 cursor-pointer">
-                <i class="fa-solid fa-play text-xs"></i>
-                <span>Jalankan Siklus Data (Step 1-6)</span>
-            </button>
-
-            <div class="relative inline-block text-left">
-                <button type="button" onclick="toggleSimStepDropdown()" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-xs border border-slate-300/80 transition-colors flex items-center gap-1.5 cursor-pointer">
-                    <i class="fa-solid fa-sliders text-xs text-slate-500"></i>
-                    <span>Pemicu Event Fisik (Yard &amp; Gudang)</span>
-                    <i class="fa-solid fa-chevron-down text-[10px]"></i>
-                </button>
-                <div id="simStepDropdown" class="hidden absolute right-0 mt-2 w-96 max-h-[480px] overflow-y-auto bg-white rounded-2xl shadow-xl border border-slate-200 p-2 z-50 space-y-1 text-xs">
-                    <div class="px-3 py-1.5 text-[10px] font-bold text-slate-400 uppercase tracking-wider border-b border-slate-100">
-                        A. Alur Utama Gate &rarr; Yard &rarr; Billing (Step 1–6):
-                    </div>
-                    <button type="button" onclick="triggerSimStep(1)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-orange-100 text-orange-600 font-bold text-[10px] flex items-center justify-center shrink-0">1</span>
-                        <span>Truk Tiba di Gate In (Scan OCR &amp; Buka Barrier)</span>
-                    </button>
-                    <button type="button" onclick="triggerSimStep(2)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-blue-100 text-blue-600 font-bold text-[10px] flex items-center justify-center shrink-0">2</span>
-                        <span>Timbangan 80T VGM &amp; Truk ke Transfer Blok (+Rp 75k)</span>
-                    </button>
-                    <button type="button" onclick="triggerSimStep(3)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-amber-100 text-amber-600 font-bold text-[10px] flex items-center justify-center shrink-0">3</span>
-                        <span>RS-02 Jalan ke Truk &amp; Angkat Kontainer (+Rp 325k)</span>
-                    </button>
-                    <button type="button" onclick="triggerSimStep(4)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-purple-100 text-purple-600 font-bold text-[10px] flex items-center justify-center shrink-0">4</span>
-                        <span>RS-02 Tumpuk Kontainer di Slot Yard (Blok-Bay-Row-Tier)</span>
-                    </button>
-                    <button type="button" onclick="triggerSimStep(5)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-emerald-100 text-emerald-600 font-bold text-[10px] flex items-center justify-center shrink-0">5</span>
-                        <span>CEISA 4.0 DJBC: Validasi SPPB Cleared</span>
-                    </button>
-                    <button type="button" onclick="triggerSimStep(6)" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-orange-50 text-slate-700 hover:text-orange-600 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-green-100 text-green-700 font-bold text-[10px] flex items-center justify-center shrink-0">6</span>
-                        <span>Pelunasan Faktur ERP &amp; Interlock Gate-Out</span>
-                    </button>
-
-                    <div class="px-3 pt-2 pb-1 text-[10px] font-bold text-emerald-700 uppercase tracking-wider border-t border-slate-100">
-                        B. Proses Fisik di Dalam Gudang CFS (Forklift &amp; Palet SSCC-18):
-                    </div>
-                    <button type="button" onclick="triggerTwinActivity('cfs_stripping')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-emerald-100 text-emerald-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-warehouse"></i></span>
-                        <span>1. Dorong Kontainer ke Rampa CFS (FL-03 &amp; CDP-TT-01)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('cfs_pallet')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-amber-100 text-amber-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-barcode"></i></span>
-                        <span>2. Timbang 3T &amp; Susun Palet SSCC-18 ke Rak (FL-01 &amp; FL-04)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('cfs_complete')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-teal-100 text-teal-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-check-double"></i></span>
-                        <span>3. Selesai Stripping Rampa &amp; Akrual Tagihan CFS</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('cfs_dispatch')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-sky-100 text-sky-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-dolly"></i></span>
-                        <span>4. Dispatch Palet LCL Keluar Rak Gudang CFS (FL-04)</span>
-                    </button>
-
-                    <div class="px-3 pt-2 pb-1 text-[10px] font-bold text-blue-700 uppercase tracking-wider border-t border-slate-100">
-                        C. Operasi Lapangan Yard, Reefer, Behandle &amp; Rel KA:
-                    </div>
-                    <button type="button" onclick="triggerTwinActivity('relocate')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-blue-50 text-slate-700 hover:text-blue-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-blue-100 text-blue-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-arrows-up-down-left-right"></i></span>
-                        <span>Relokasi Slot Yard (RS-01 &amp; E-RTG +Rp 200k)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('reefer_plug')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-cyan-50 text-slate-700 hover:text-cyan-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-cyan-100 text-cyan-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-plug-circle-bolt"></i></span>
-                        <span>Plug-In &amp; Telemetri Reefer -18&deg;C (RS-03)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('customs_inspect')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-rose-100 text-rose-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-x-ray"></i></span>
-                        <span>Inspeksi Jalur Merah Behandle Blok E (FL-02 &amp; CDP-TT-02)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('rail_load')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-indigo-50 text-slate-700 hover:text-indigo-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-indigo-100 text-indigo-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-train"></i></span>
-                        <span>Muat Kontainer ke Gerbong KA Pasoso (RTG-01 &amp; CDP-TT-01)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinActivity('gate_out')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-emerald-50 text-slate-700 hover:text-emerald-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-emerald-100 text-emerald-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-right-from-bracket"></i></span>
-                        <span>Rilis Truk Gate-Out (Buka Palang Outbound)</span>
-                    </button>
-
-                    <div class="px-3 pt-2 pb-1 text-[10px] font-bold text-rose-700 uppercase tracking-wider border-t border-slate-100">
-                        D. Simulasi Anomali &amp; Masalah Lapangan (SOP Tolak / Atasi):
-                    </div>
-                    <button type="button" onclick="triggerTwinAnomaly('doc_expired')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-rose-100 text-rose-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-file-circle-xmark"></i></span>
-                        <span>1. Anomali e-DO Expired &amp; Pajak Belum Lunas (Lock Gate)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinAnomaly('container_mismatch')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-rose-100 text-rose-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-boxes-packing"></i></span>
-                        <span>2. Anomali Salah Kontainer (OCR Fisik ≠ Manifest B/L)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinAnomaly('vgm_overweight')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-amber-50 text-slate-700 hover:text-amber-800 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-amber-100 text-amber-800 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-weight-hanging"></i></span>
-                        <span>3. Anomali Timbangan 80T SOLAS VGM &gt; 5% (Overload 39,2T)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinAnomaly('seal_tampered')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-rose-50 text-slate-700 hover:text-rose-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-rose-100 text-rose-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-link-slash"></i></span>
-                        <span>4. Anomali Segel Putus &amp; Dinding Kontainer Penyok</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinAnomaly('customs_mismatch')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-purple-50 text-slate-700 hover:text-purple-700 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-purple-100 text-purple-700 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-building-shield"></i></span>
-                        <span>5. Anomali Dokumen BC 2.3 Tidak Cocok CEISA (Jalur Merah)</span>
-                    </button>
-                    <button type="button" onclick="triggerTwinAnomaly('gate_out_unpaid')" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-slate-100 text-slate-700 hover:text-slate-900 font-medium flex items-center gap-2 cursor-pointer">
-                        <span class="w-5 h-5 rounded-md bg-slate-200 text-slate-800 font-bold text-[10px] flex items-center justify-center shrink-0"><i class="fa-solid fa-ban"></i></span>
-                        <span>6. Anomali Gate-Out Ditolak (Tagihan Belum Lunas)</span>
-                    </button>
-
-                    <div class="border-t border-slate-100 pt-1">
-                        <button type="button" onclick="resetSimulatorState()" class="w-full text-left px-3 py-1.5 rounded-lg hover:bg-red-50 text-red-600 font-bold flex items-center gap-2 cursor-pointer">
-                            <i class="fa-solid fa-rotate-left text-xs"></i>
-                            <span>Reset Posisi 15 Alat &amp; Status Simulasi</span>
-                        </button>
-                    </div>
-                </div>
-            </div>
-
-            <button type="button" onclick="resetSimulatorState()" class="w-9 h-9 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-600 flex items-center justify-center transition-colors cursor-pointer" title="Reset State Benchmark">
-                <i class="fa-solid fa-rotate-right text-xs"></i>
+            <button type="button" onclick="syncTwinLiveState(this)" id="btnSyncTwinLive" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer" title="Ambil snapshot telemetri real-time terbaru dari database tanpa mengubah data">
+                <i class="ti ti-refresh text-sm"></i>
+                <span>Sinkronkan Live</span>
             </button>
         </div>
     </div>
@@ -3890,95 +3770,26 @@ function dispatchEquipmentMoveZone(zoneName, targetX, targetY) {
     });
 }
 
-function toggleSimStepDropdown() {
-    const drop = document.getElementById('simStepDropdown');
-    if (drop) drop.classList.toggle('hidden');
-}
-
-document.addEventListener('click', function(e) {
-    const drop = document.getElementById('simStepDropdown');
-    if (drop && !e.target.closest('#simStepDropdown') && !e.target.closest('button[onclick="toggleSimStepDropdown()"]')) {
-        drop.classList.add('hidden');
-    }
-});
-
-function triggerSimStep(stepId) {
-    const drop = document.getElementById('simStepDropdown');
-    if (drop) drop.classList.add('hidden');
-
-    fetch('api/edge_simulator.php?action=step&step_id=' + stepId, { method: 'POST' })
-        .then(res => res.json())
-        .then(() => {
-            fetch('api/stream_twin.php?poll=1&force=1')
-                .then(r => r.json())
-                .then(st => applyTwinStateUpdate(st, false));
-        });
-}
-
 let currentTwinAnomalyCtx = null;
 
-function triggerTwinActivity(actType) {
-    const drop = document.getElementById('simStepDropdown');
-    if (drop) drop.classList.add('hidden');
-
-    // Jika aktivitas di dalam Gudang CFS dan sedang mode 3D, arahkan kamera ke Cutaway Gudang CFS
-    if (actType.startsWith('cfs_') && activeRenderMode === '3d') {
-        setTwin3DCamera('cfs');
+function syncTwinLiveState(btn) {
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="ti ti-loader-2 animate-spin text-sm"></i> <span>Menyinkronkan...</span>';
     }
-
-    fetch('api/edge_simulator.php?action=activity&type=' + encodeURIComponent(actType), { method: 'POST' })
-        .then(res => res.json())
-        .then(() => {
-            fetch('api/stream_twin.php?poll=1&force=1')
-                .then(r => r.json())
-                .then(st => applyTwinStateUpdate(st, false));
-        });
-}
-
-function triggerTwinAnomaly(anomType) {
-    const drop = document.getElementById('simStepDropdown');
-    if (drop) drop.classList.add('hidden');
-    document.getElementById('twinBaSlipBanner')?.classList.add('hidden');
-
-    if (activeRenderMode === '3d') {
-        setTwin3DCamera(anomType === 'customs_mismatch' ? 'yard' : 'gate');
-    }
-
-    fetch('api/edge_simulator.php?action=trigger_anomaly&type=' + encodeURIComponent(anomType), { method: 'POST' })
-        .then(res => res.json())
-        .then(d => {
-            const resObj = d.result || d;
-            const anom = resObj.anomaly || {
-                anomaly_code: d.anomaly_code || anomType.toUpperCase(),
-                anomaly_title: d.message || 'Anomali Validasi Sensor & Dokumen',
-                anomaly_notes: resObj.error || d.message || '',
-                pre_gate_code: d.pre_gate_code || '',
-                truck_plate: d.truck_plate || '',
-                container_number: d.container_number || ''
-            };
-            currentTwinAnomalyCtx = {
-                dlq_id: resObj.dlq_id || 0,
-                pre_gate_code: anom.pre_gate_code || d.pre_gate_code || '',
-                anomaly_code: anom.anomaly_code || d.anomaly_code || '',
-                container_number: anom.container_number || d.container_number || '',
-                truck_plate: anom.truck_plate || d.truck_plate || ''
-            };
-
-            const banner = document.getElementById('twinAnomalyBanner');
-            if (banner) {
-                document.getElementById('twinAnomCode').textContent = anom.anomaly_code || 'ANOMALY';
-                document.getElementById('twinAnomAsset').textContent = `${anom.truck_plate || '-'} • ${anom.container_number || '-'} (${anom.pre_gate_code || 'GATE'})`;
-                document.getElementById('twinAnomTitle').textContent = anom.anomaly_title || 'Interlock Aktif: Masalah Dokumen / Fisik';
-                document.getElementById('twinAnomDesc').textContent = anom.anomaly_notes || resObj.error || '-';
-                document.getElementById('twinAnomRejectTxt').textContent = anom.sop_reject || 'Tolak truk masuk terminal, kunci palang gate, dan terbitkan Berita Acara Penolakan Gate.';
-                document.getElementById('twinAnomResolveTxt').textContent = anom.sop_resolve || 'Koreksi dokumen / terbitkan amandemen VGM / pasang segel baru, buka interlock, dan lanjutkan ke Yard.';
-                banner.classList.remove('hidden');
+    fetch('api/stream_twin.php?poll=1&force=1')
+        .then(r => r.json())
+        .then(st => {
+            applyTwinStateUpdate(st, false);
+            if (typeof spawnTwinFloatingToast === 'function') {
+                spawnTwinFloatingToast('TELEMETRI LIVE', 'Snapshot real-time dari database berhasil disinkronkan.', 'cyan');
             }
-
-            spawnTwinFloatingToast('INTERLOCK AKTIF: ' + (anom.anomaly_code || 'ANOMALI'), anom.anomaly_title || 'Operasi Ditahan', 'amber');
-            fetch('api/stream_twin.php?poll=1&force=1')
-                .then(r => r.json())
-                .then(st => applyTwinStateUpdate(st, false));
+        })
+        .finally(() => {
+            if (btn) {
+                btn.disabled = false;
+                btn.innerHTML = '<i class="ti ti-refresh text-sm"></i> <span>Sinkronkan Live</span>';
+            }
         });
 }
 
@@ -4017,45 +3828,6 @@ function resolveTwinAnomaly(decision) {
             .then(r => r.json())
             .then(st => applyTwinStateUpdate(st, false));
     });
-}
-
-function runSimulatorAutoCycle() {
-    const btn = document.getElementById('btnAutoCycle');
-    if (btn) {
-        btn.disabled = true;
-        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin"></i> <span>Siklus Data Berjalan...</span>';
-    }
-
-    let currentStep = 1;
-    function runNext() {
-        if (currentStep <= 6) {
-            fetch('api/edge_simulator.php?action=step&step_id=' + currentStep, { method: 'POST' })
-                .then(res => res.json())
-                .then(() => {
-                    fetch('api/stream_twin.php?poll=1&force=1')
-                        .then(r => r.json())
-                        .then(st => applyTwinStateUpdate(st, false));
-                    currentStep++;
-                    setTimeout(runNext, 2600);
-                });
-        } else {
-            if (btn) {
-                btn.disabled = false;
-                btn.innerHTML = '<i class="fa-solid fa-play text-xs"></i> <span>Jalankan Siklus Data (Step 1-6)</span>';
-            }
-        }
-    }
-    runNext();
-}
-
-function resetSimulatorState() {
-    fetch('api/edge_simulator.php?action=reset', { method: 'POST' })
-        .then(res => res.json())
-        .then(() => {
-            fetch('api/stream_twin.php?poll=1&force=1')
-                .then(r => r.json())
-                .then(st => applyTwinStateUpdate(st, false));
-        });
 }
 
 // =========================================================================

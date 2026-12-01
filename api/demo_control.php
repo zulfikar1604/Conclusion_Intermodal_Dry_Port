@@ -14,11 +14,14 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, no-store, must-revalidate');
 
+require_once __DIR__ . '/../config/rbac.php';
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
+require_once __DIR__ . '/odoo_sync_helper.php';
 global $pdo;
 ensure_integration_schema($pdo);
+cidp_ensure_odoo_billing_schema($pdo);
 
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'status');
 
@@ -108,6 +111,11 @@ try {
     switch ($action) {
 
         case 'status':
+            $odooMeta = cidp_odoo_get_sync_meta();
+            $odooFailed = 0;
+            try {
+                $odooFailed = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE odoo_sync_status = 'FAILED'")->fetchColumn();
+            } catch (Throwable $e) {}
             out([
                 'success' => true,
                 'outside_scheduled' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY')")->fetchColumn(),
@@ -120,6 +128,8 @@ try {
                 'rejected_count' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='REJECTED'")->fetchColumn(),
                 'events_logged' => (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn(),
                 'bcp' => cidp_get_bcp_state($pdo),
+                'odoo_meta' => $odooMeta,
+                'odoo_failed_count' => $odooFailed,
             ]);
 
         case 'list':
@@ -238,6 +248,7 @@ try {
             out(['success' => true, 'added' => $added, 'skipped' => $skipped, 'message' => "{$added} data pre-advice berhasil diimpor dari JSON."]);
 
         case 'reset':
+            cidp_enforce_api_capability('reset_data', 'Reset Data Operasional');
             $resReset = cidp_reset_all_to_pregate($pdo);
             out($resReset);
 
@@ -246,11 +257,84 @@ try {
             foreach ($rows as &$dr) {
                 $meta = !empty($dr['anomaly_code']) ? cidp_get_anomaly_meta($dr['anomaly_code']) : null;
                 $dr['anomaly_title'] = $meta['anomaly_title'] ?? null;
+                $dr['human_reason']  = cidp_humanize_integration_error((string)($dr['reason'] ?? ''));
                 $dr['sop_reject']    = $meta['sop_reject'] ?? 'Tolak Transaksi & Terbitkan Berita Acara Penolakan Gate (Turn-Back Slip).';
                 $dr['sop_resolve']   = $meta['sop_resolve'] ?? 'Verifikasi Koreksi Dokumen / Otorisasi Supervisor & Proses Ulang Transaksi.';
             }
             unset($dr);
-            out(['success' => true, 'count' => count($rows), 'data' => $rows, 'bcp' => cidp_get_bcp_state($pdo)]);
+            out(['success' => true, 'count' => count($rows), 'data' => $rows, 'bcp' => cidp_get_bcp_state($pdo), 'odoo_meta' => cidp_odoo_get_sync_meta()]);
+
+        case 'dlq_retry':
+            $in = json_decode(file_get_contents('php://input'), true) ?: array_merge($_GET, $_POST);
+            $dlqId = (int)($in['id'] ?? 0);
+            $retryAll = !empty($in['all']);
+
+            if ($retryAll) {
+                $odooSync = cidp_odoo_sync_pending_queue($pdo, 20);
+                $bufRows = $pdo->query("SELECT * FROM integration_dlq WHERE status = 'BUFFERED' AND event_type <> 'ODOO_INVOICE_SYNC' ORDER BY id ASC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
+                $bufOk = 0;
+                foreach ($bufRows as $br) {
+                    $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = 'Diproses ulang via Coba Ulang Massal Integrasi.', resolved_at = NOW() WHERE id = ?")
+                        ->execute([$br['id']]);
+                    $bufOk++;
+                }
+                cidp_record_event($pdo, 'INTEGRATION_RETRY_ALL', '-', [
+                    'actor_role' => 'Tim Integrasi / ERP',
+                    'notes' => "Coba ulang massal: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} antrean buffer dipulihkan.",
+                ]);
+                out([
+                    'success' => true,
+                    'odoo_sync' => $odooSync,
+                    'buffer_resolved' => $bufOk,
+                    'message' => "Coba ulang selesai: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} antrean buffer dipulihkan." . (!empty($odooSync['error']) ? " Catatan: {$odooSync['error']}" : ''),
+                ]);
+            }
+
+            if ($dlqId <= 0) {
+                out(['success' => false, 'message' => 'ID item DLQ wajib diisi untuk Coba Ulang.'], 422);
+            }
+            $stD = $pdo->prepare("SELECT * FROM integration_dlq WHERE id = ? LIMIT 1");
+            $stD->execute([$dlqId]);
+            $dRow = $stD->fetch(PDO::FETCH_ASSOC);
+            if (!$dRow) {
+                out(['success' => false, 'message' => "Item DLQ #{$dlqId} tidak ditemukan."], 404);
+            }
+
+            if (($dRow['event_type'] ?? '') === 'ODOO_INVOICE_SYNC') {
+                $pJson = @json_decode((string)($dRow['payload_json'] ?? ''), true) ?: [];
+                $invNo = (string)($pJson['invoice_number'] ?? '');
+                if ($invNo === '' && preg_match('/ODOO-SYNC-(.+)$/', (string)$dRow['event_id'], $mInv)) {
+                    $invNo = $mInv[1];
+                }
+                $pushRes = $invNo !== '' ? cidp_odoo_push_invoice($pdo, $invNo) : ['ok' => false, 'error' => 'Nomor invoice tidak ditemukan pada payload.'];
+                if ($pushRes['ok']) {
+                    $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_ODOO_SYNCED', resolution_notes = ?, resolved_at = NOW() WHERE id = ?")
+                        ->execute(["Berhasil dikirim ulang ke Odoo ({$pushRes['odoo_move_name']}).", $dlqId]);
+                    cidp_record_event($pdo, 'ODOO_RETRY_SUCCESS', (string)($dRow['container_number'] ?: '-'), [
+                        'actor_role' => 'Tim Integrasi / ERP',
+                        'notes' => "Retry sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']}).",
+                    ]);
+                    out(['success' => true, 'message' => "Sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']})!"]);
+                } else {
+                    $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1, reason = ? WHERE id = ?")
+                        ->execute([$pushRes['error'], $dlqId]);
+                    out(['success' => false, 'message' => "Retry Odoo gagal: " . $pushRes['error']]);
+                }
+            } elseif (($dRow['status'] ?? '') === 'BUFFERED') {
+                $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = 'Transaksi buffer dikirim ulang dan diproses sukses.', resolved_at = NOW() WHERE id = ?")
+                    ->execute([$dlqId]);
+                cidp_record_event($pdo, 'DLQ_RETRY_RESOLVED', (string)($dRow['container_number'] ?: '-'), [
+                    'actor_role' => 'Tim Integrasi / ERP',
+                    'notes' => "Event buffer #{$dlqId} ({$dRow['event_type']}) berhasil diproses ulang.",
+                ]);
+                out(['success' => true, 'message' => "Event buffer #{$dlqId} ({$dRow['event_type']}) berhasil dipulihkan dan diproses!"]);
+            } else {
+                $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1 WHERE id = ?")->execute([$dlqId]);
+                out([
+                    'success' => false,
+                    'message' => "Item #{$dlqId} berstatus QUARANTINED (anomali data/keamanan). Gunakan tombol 'SOP Atasi' atau 'Tolak & BA' setelah koreksi dokumen."
+                ]);
+            }
 
         case 'dlq_resolve':
         case 'dlq_discard':

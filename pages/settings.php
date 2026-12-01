@@ -8,6 +8,7 @@
 // =============================================================================
 
 require_once __DIR__ . '/../connection.php';
+require_once __DIR__ . '/../config/rbac.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) {
     ensure_integration_schema($pdo);
@@ -18,10 +19,12 @@ $sys_th = isset($pdo) ? cidp_get_thresholds($pdo) : [
     'rail_expected_axles' => 126, 'ats_switch_max_sec' => 10.0, 'vgm_zero_offset_kg' => 0.0
 ];
 
-// Ambil info user yang sedang login dari session
+// Ambil info user yang sedang login dari session + katalog RBAC aktif
 $cur_nama  = (!empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') ? $_SESSION['nama'] : 'Zulfikar Jafarudin Fatah';
 $cur_email = $_SESSION['email'] ?? 'admin@cidp.ac.id';
-$cur_role  = 'Lead System Architect (Ketua Tim)';
+$_rbacRoleKey = cidp_current_role();
+$_rbacCatalog = cidp_role_catalog();
+$cur_role  = $_rbacCatalog[$_rbacRoleKey]['label'] ?? strtoupper($_rbacRoleKey);
 
 // Status koneksi basis data & penghitungan metrik tabel
 $db_status = 'Terhubung (Live MySQL PDO)';
@@ -45,8 +48,8 @@ if (isset($pdo)) {
         $stmtUsers = $pdo->query("SELECT * FROM login ORDER BY iduser ASC");
         $login_users = $stmtUsers->fetchAll(PDO::FETCH_ASSOC);
 
-        // Ambil 10 aktivitas log sistem terakhir
-        $stmtLogs = $pdo->query("SELECT * FROM yard_events ORDER BY id DESC LIMIT 10");
+        // Ambil 150 aktivitas log audit sistem terbaru beserta daftar tipe event unik
+        $stmtLogs = $pdo->query("SELECT * FROM yard_events ORDER BY id DESC LIMIT 150");
         $recent_logs = $stmtLogs->fetchAll(PDO::FETCH_ASSOC);
     } catch (Exception $e) {
         $db_status = 'Mode Demo Offline';
@@ -57,11 +60,19 @@ if (isset($pdo)) {
 // Preferensi Bahasa Sistem
 $cur_lang = $_SESSION['lang'] ?? ($_COOKIE['cidp_lang'] ?? 'id');
 
-// Handle Form Aksi POST
+// Handle Form Aksi POST (dengan validasi RBAC nyata)
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     $action = $_POST['action_type'] ?? '';
+    $needUserCap   = ($action === 'add_user') && !cidp_has_capability('manage_users');
+    $needConfigCap = in_array($action, ['save_language', 'save_terminal_params', 'optimize_database', 'save_hardware_calibration'], true) && !cidp_has_capability('system_config');
 
-    if ($action === 'save_language') {
+    if ($needUserCap || $needConfigCap) {
+        $action_alert = [
+            'type'  => 'warning',
+            'title' => 'Akses Ditolak oleh Kebijakan RBAC',
+            'msg'   => "Peran aktif Anda (<strong>" . htmlspecialchars($cur_role) . "</strong>) tidak memiliki izin untuk menjalankan aksi <code>" . htmlspecialchars($action) . "</code>."
+        ];
+    } elseif ($action === 'save_language') {
         $selected_lang = in_array($_POST['system_language'] ?? '', ['id', 'en']) ? $_POST['system_language'] : 'id';
         $_SESSION['lang'] = $selected_lang;
         setcookie('cidp_lang', $selected_lang, time() + (86400 * 30), "/");
@@ -634,11 +645,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                                 <td class="py-3 px-3.5 font-mono text-gray-600"><?= htmlspecialchars($u['email']) ?></td>
                                 <td class="py-3 px-3.5 text-center">
                                     <?php 
-                                        $role_badge = 'bg-gray-100 text-gray-800 border-gray-200';
-                                        if ($u['role'] === 'superadmin') $role_badge = 'bg-purple-100 text-purple-800 border-purple-200';
-                                        elseif ($u['role'] === 'staf') $role_badge = 'bg-blue-100 text-blue-800 border-blue-200';
-                                        elseif ($u['role'] === 'driver') $role_badge = 'bg-amber-100 text-amber-800 border-amber-200';
-                                        elseif ($u['role'] === 'user') $role_badge = 'bg-emerald-100 text-emerald-800 border-emerald-200';
+                                        $uNormRole = function_exists('cidp_normalize_role') ? cidp_normalize_role($u['role'] ?? 'user') : ($u['role'] ?? 'user');
+                                        $uCat = function_exists('cidp_role_catalog') ? cidp_role_catalog() : [];
+                                        $role_badge = $uCat[$uNormRole]['badge'] ?? 'bg-gray-100 text-gray-800 border-gray-200';
                                     ?>
                                     <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold border <?= $role_badge ?>">
                                         <?= strtoupper($u['role']) ?>
@@ -945,15 +954,34 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 <?php endforeach; ?>
             </div>
 
-            <!-- Log Audit Aktivitas Sistem Terakhir (yard_events) -->
+            <!-- Log Audit Aktivitas Sistem Terbaru (yard_events) -->
             <div class="mt-4 pt-3 border-t border-gray-100">
-                <div class="flex items-center justify-between mb-3">
-                    <h4 class="font-bold text-xs uppercase tracking-wider text-gray-700 flex items-center space-x-1.5">
-                        <i class="fa-solid fa-receipt text-blue-600"></i>
-                        <span>10 Aktivitas Log Sistem Terbaru (Tabel yard_events)</span>
-                    </h4>
-                    <div class="flex items-center gap-2">
-                        <span class="text-[11px] font-mono text-gray-400">Audit Trail ISO 27001</span>
+                <div class="flex flex-wrap items-center justify-between gap-2 mb-3">
+                    <div>
+                        <h4 class="font-bold text-xs uppercase tracking-wider text-gray-700 flex items-center space-x-1.5">
+                            <i class="ti ti-history text-[#0170b9] text-sm"></i>
+                            <span>Riwayat Aktivitas &amp; Audit Operasional (<?= count($recent_logs) ?> Entri Terbaru)</span>
+                        </h4>
+                        <p class="text-[11px] text-slate-500 mt-0.5">Mencatat perubahan status kontainer, relokasi, keputusan customs, pelunasan billing, dan aksi operator beserta waktu &amp; pengguna.</p>
+                    </div>
+                    <div class="flex flex-wrap items-center gap-2">
+                        <select id="auditEventFilter" onchange="filterSettingsAuditLogs()" class="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700 cursor-pointer">
+                            <option value="ALL">Semua Aktivitas</option>
+                            <?php
+                            $evTypes = array_values(array_unique(array_filter(array_map(function($l) { return $l['event_type'] ?? ''; }, $recent_logs))));
+                            sort($evTypes);
+                            foreach ($evTypes as $et): ?>
+                                <option value="<?= htmlspecialchars($et) ?>"><?= htmlspecialchars($et) ?></option>
+                            <?php endforeach; ?>
+                        </select>
+                        <button type="button" onclick="exportSettingsAuditCsv()" class="px-3 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer">
+                            <i class="ti ti-file-spreadsheet text-sm"></i>
+                            <span>Ekspor CSV</span>
+                        </button>
+                        <button type="button" onclick="window.print()" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer">
+                            <i class="ti ti-printer text-sm"></i>
+                            <span>Cetak</span>
+                        </button>
                         <select id="settingsLogsLimitSelect" data-limit-target="#settingsLogsTable" class="px-2 py-1 bg-slate-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-700 cursor-pointer">
                             <option value="10" selected>Tampil: 10</option>
                             <option value="25">Tampil: 25</option>
@@ -963,34 +991,71 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 </div>
 
                 <div class="overflow-x-auto">
-                    <table class="w-full text-xs text-left" id="settingsLogsTable" data-cidp-grid="1" data-grid-limit="10">
+                    <table class="w-full text-xs text-left" id="settingsLogsTable" data-cidp-grid="1" data-grid-limit="15">
                         <thead class="bg-gray-50/80 text-[10px] uppercase font-bold text-gray-500 border-b border-gray-100 tracking-wider">
                             <tr>
                                 <th class="p-2.5 text-center w-10">No</th>
-                                <th class="p-2.5">ID</th>
-                                <th class="p-2.5">Tipe Event</th>
-                                <th class="p-2.5">Kontainer / Blok</th>
-                                <th class="p-2.5">Operator / Sensor</th>
-                                <th class="p-2.5">Catatan Teknis</th>
-                                <th class="p-2.5">Waktu</th>
+                                <th class="p-2.5">ID &amp; Waktu</th>
+                                <th class="p-2.5">Aktivitas / Event</th>
+                                <th class="p-2.5">Objek / Kontainer</th>
+                                <th class="p-2.5">Pengguna &amp; Peran</th>
+                                <th class="p-2.5">Rincian Perubahan</th>
                             </tr>
                         </thead>
                         <tbody class="divide-y divide-gray-100 font-mono text-[11px]">
                             <?php foreach ($recent_logs as $l_idx => $log): ?>
-                                <tr class="hover:bg-blue-50/20">
+                                <tr class="hover:bg-blue-50/20 audit-log-row" data-event="<?= htmlspecialchars($log['event_type'] ?? '') ?>">
                                     <td class="p-2.5 text-center text-gray-400" data-row-num><?= $l_idx + 1 ?></td>
-                                    <td class="p-2.5 font-bold text-gray-400">#<?= $log['id'] ?></td>
-                                    <td class="p-2.5 font-bold text-blue-800"><?= $log['event_type'] ?></td>
-                                    <td class="p-2.5 text-gray-900"><?= $log['container_number'] ?? ($log['to_block'] ?? '-') ?></td>
-                                    <td class="p-2.5 text-gray-600"><?= $log['operator_name'] ?? 'System Daemon' ?></td>
-                                    <td class="p-2.5 text-gray-700 max-w-xs truncate"><?= htmlspecialchars($log['notes'] ?? '-') ?></td>
-                                    <td class="p-2.5 text-gray-400 text-[10.5px]"><?= $log['created_at'] ?></td>
+                                    <td class="p-2.5 whitespace-nowrap">
+                                        <span class="font-bold text-slate-400">#<?= $log['id'] ?></span>
+                                        <div class="text-[10.5px] text-slate-600"><?= htmlspecialchars($log['created_at']) ?></div>
+                                    </td>
+                                    <td class="p-2.5 font-bold text-blue-800 whitespace-nowrap"><?= htmlspecialchars($log['event_type']) ?></td>
+                                    <td class="p-2.5 text-gray-900 font-bold"><?= htmlspecialchars($log['container_number'] ?: ($log['to_block'] ?? '-')) ?></td>
+                                    <td class="p-2.5 text-gray-700 font-sans">
+                                        <div class="font-bold text-slate-900 text-[11px]"><?= htmlspecialchars($log['operator_name'] ?: 'Sistem Otomatis TOS') ?></div>
+                                        <?php if (!empty($log['actor_role'])): ?>
+                                            <div class="text-[10px] text-slate-500"><?= htmlspecialchars($log['actor_role']) ?></div>
+                                        <?php endif; ?>
+                                    </td>
+                                    <td class="p-2.5 text-gray-700 font-sans max-w-md"><?= htmlspecialchars($log['notes'] ?? '-') ?></td>
                                 </tr>
                             <?php endforeach; ?>
                         </tbody>
                     </table>
                 </div>
             </div>
+            <script>
+            window.filterSettingsAuditLogs = function() {
+                const ev = document.getElementById('auditEventFilter')?.value || 'ALL';
+                document.querySelectorAll('#settingsLogsTable tbody tr.audit-log-row').forEach(r => {
+                    const match = (ev === 'ALL' || (r.dataset.event || '') === ev);
+                    r.dataset.filteredOut = match ? '0' : '1';
+                });
+                if (window.CIDPTableTools) {
+                    window.CIDPTableTools.apply('#settingsLogsTable');
+                }
+            };
+            window.exportSettingsAuditCsv = function() {
+                const rows = Array.from(document.querySelectorAll('#settingsLogsTable tbody tr.audit-log-row')).filter(r => r.dataset.filteredOut !== '1');
+                if (!rows.length) {
+                    if (window.cidpToast) cidpToast('Kosong', 'Tidak ada data audit untuk diekspor.', 'warning');
+                    return;
+                }
+                let csv = 'ID_Waktu,Event,Objek,Pengguna_Peran,Rincian\n';
+                rows.forEach(tr => {
+                    const tds = Array.from(tr.cells).slice(1).map(td => '"' + String(td.innerText || '').replace(/\s+/g, ' ').trim().replace(/"/g, '""') + '"');
+                    csv += tds.join(',') + '\n';
+                });
+                const blob = new Blob([csv], { type: 'text/csv;charset=utf-8;' });
+                const a = document.createElement('a');
+                a.href = URL.createObjectURL(blob);
+                a.download = 'CIDP_Audit_Aktivitas_' + new Date().toISOString().slice(0,10) + '.csv';
+                document.body.appendChild(a);
+                a.click();
+                document.body.removeChild(a);
+            };
+            </script>
         </div>
     </div>
 
@@ -1173,10 +1238,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             <div>
                 <label class="block font-bold text-gray-700 mb-1">Peran Hak Akses (Role):</label>
                 <select name="user_role" class="w-full p-2.5 bg-slate-50 border border-gray-300 rounded-lg text-xs font-semibold focus:bg-white focus:ring-2 focus:ring-orange-500 focus:border-orange-500 outline-none">
-                    <option value="staf">Operator Alat &amp; Staf Lapangan (staf)</option>
+                    <option value="operator_gate">Operator Gate &amp; Timbangan (operator_gate)</option>
+                    <option value="yard_planner">Yard &amp; Warehouse Planner (yard_planner)</option>
+                    <option value="dispatcher">Dispatcher Armada &amp; Rel (dispatcher)</option>
+                    <option value="billing">Staf Billing &amp; Kasir ERP (billing)</option>
+                    <option value="staf">Operator Lapangan / Staf (staf)</option>
+                    <option value="admin">Admin Operasional (admin)</option>
                     <option value="superadmin">Superadmin &bull; Akses Penuh (superadmin)</option>
-                    <option value="user">Mitra Logistik / Shipper (user)</option>
                     <option value="driver">Sopir Truk Trailer (driver)</option>
+                    <option value="user">Mitra Logistik / Read-Only (user)</option>
                 </select>
             </div>
 

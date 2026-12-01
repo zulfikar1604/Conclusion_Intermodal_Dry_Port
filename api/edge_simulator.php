@@ -11,6 +11,7 @@
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, no-store, must-revalidate');
 
+require_once __DIR__ . '/../config/rbac.php';
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
@@ -706,6 +707,7 @@ switch ($action) {
         break;
 
     case 'reset':
+        cidp_enforce_api_capability('reset_data', 'Reset Data Simulasi');
         $_GET['action'] = 'reset';
         include __DIR__ . '/demo_control.php';
         break;
