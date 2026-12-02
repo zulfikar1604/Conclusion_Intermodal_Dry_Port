@@ -141,11 +141,11 @@ foreach ($containers as $idx => &$c) {
         if ($lifeState === 'CLEANING' || $lifeState === 'REPAIR' || $lifeState === 'DAMAGED_HOLD') {
             $c['stage_label'] = "EMPTY • {$lifeState} (Workshop)";
             $c['stage_cls']   = 'bg-amber-100 text-amber-900 border-amber-300';
-            $c['next_action'] = ['lbl' => 'Selesai Repair', 'url' => 'dashboard.php?page=empty_depot&tab=inspection', 'cls' => 'bg-amber-600 hover:bg-amber-700 text-white'];
+            $c['next_action'] = ['lbl' => 'Selesai Cuci/Repair', 'url' => 'dashboard.php?page=empty_depot#sectionRepair', 'cls' => 'bg-amber-600 hover:bg-amber-700 text-white'];
         } elseif ($lifeState === 'AVAILABLE') {
-            $c['stage_label'] = 'EMPTY • AVAILABLE (Siap Alokasi / Street Turn)';
+            $c['stage_label'] = 'EMPTY • AVAILABLE (Siap Pakai Ekspor)';
             $c['stage_cls']   = 'bg-emerald-50 text-emerald-800 border-emerald-300';
-            $c['next_action'] = ['lbl' => 'Alokasi / Street Turn', 'url' => 'dashboard.php?page=empty_depot&tab=release', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
+            $c['next_action'] = ['lbl' => 'Alokasi Ekspor', 'url' => 'dashboard.php?page=empty_depot#sectionRelease', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
         } elseif ($lifeState === 'RESERVED') {
             $c['stage_label'] = 'EMPTY • RESERVED (Siap Empty Gate-Out)';
             $c['stage_cls']   = 'bg-blue-50 text-[#004b87] border-blue-200';
@@ -210,26 +210,26 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
 <div class="space-y-2.5 animate-fadeIn pb-12">
 
-    <!-- Header Modul: Compact Executive Style (Aligned with Sidebar) -->
+    <!-- Header Modul: Lacak Kontainer (Khusus Pelacakan & Riwayat Perjalanan) -->
     <div class="flex flex-col md:flex-row md:items-center justify-between gap-2 bg-white px-3 py-2 rounded-xl shadow-2xs border border-slate-200/80 mb-2.5">
         <div class="flex items-center space-x-2.5">
             <div class="w-7 h-7 rounded-lg bg-orange-50 border border-orange-200/70 text-orange-600 flex items-center justify-center text-xs shadow-2xs flex-shrink-0">
-                <i class="fa-solid fa-boxes-stacked"></i>
+                <i class="fa-solid fa-route"></i>
             </div>
             <div>
                 <div class="flex items-center space-x-1.5">
-                    <h2 class="text-[13px] font-extrabold text-slate-900 tracking-tight leading-tight">Pelacakan Kontainer &amp; Audit Perjalanan</h2>
+                    <h2 class="text-[13px] font-extrabold text-slate-900 tracking-tight leading-tight">Lacak &amp; Riwayat Kontainer</h2>
                     <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                        <span class="w-1.5 h-1.5 mr-1 rounded-full bg-emerald-500 animate-pulse"></span> Live Sync
+                        <span class="w-1.5 h-1.5 mr-1 rounded-full bg-emerald-500 animate-pulse"></span> Read-Only Live Sync
                     </span>
                 </div>
             </div>
         </div>
         <div class="flex items-center flex-wrap gap-1.5 flex-shrink-0">
-            <button onclick="showAddContainerModal()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-lg text-[11px] font-bold transition flex items-center space-x-1 shadow-xs cursor-pointer" title="Simulasi Terima Manifest Pre-Advice Eksternal (Status expected di luar terminal)">
-                <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>+ Pre-Advice</span>
-            </button>
+            <a href="dashboard.php?page=integration" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg text-[11px] font-bold transition flex items-center space-x-1" title="Registrasi Pre-Advice dilakukan khusus di Tahap 1">
+                <i class="fa-solid fa-file-signature text-[10px]"></i>
+                <span>Tahap 1: Pre-Advice &rarr;</span>
+            </a>
             <a href="dashboard.php?page=twin" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition flex items-center space-x-1" title="Pantau Posisi Kontainer di Digital Twin 3D">
                 <i class="fa-solid fa-cubes text-amber-400 text-[10px]"></i>
                 <span>Digital Twin 3D</span>
@@ -241,40 +241,36 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
             <button onclick="printKontainerRekap()" class="px-2 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold rounded-lg shadow-2xs transition flex items-center cursor-pointer" title="Cetak Laporan Rekapitulasi Kontainer Format Resmi A4">
                 <i class="fa-solid fa-print text-[#0170b9] text-[10px]"></i>
             </button>
-            <a href="dashboard.php?page=trucking" class="px-2.5 py-1 bg-[#004b87] hover:bg-[#0170b9] text-white text-[11px] font-bold rounded-lg shadow-2xs transition flex items-center space-x-1">
-                <i class="fa-solid fa-truck-front text-[10px]"></i>
-                <span>Trucking</span>
-            </a>
         </div>
     </div>
 
-    <!-- DIAGRAM STATE MACHINE KONTAINER ISI & KONTAINER KOSONG (SECTION 5) -->
+    <!-- RINGKASAN ALUR STATUS KONTAINER ISI & KOSONG (PANDUAN PELACAKAN) -->
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5 mb-2.5 text-xs">
         <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
             <div class="font-extrabold text-[#004b87] flex items-center justify-between">
-                <span><i class="fa-solid fa-box mr-1"></i>State Machine Kontainer Isi (Impor &amp; Ekspor)</span>
+                <span><i class="fa-solid fa-box mr-1"></i>Alur Status Kontainer Isi (Impor &amp; Ekspor)</span>
                 <span class="text-[10px] font-mono text-slate-500">HOLD memblokir Gate-Out</span>
             </div>
             <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700">Expected</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700">Pre-Gate</span><span>&rarr;</span>
                 <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800">Gate-In</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">In Yard</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200">Hold &rightleftarrows; Released</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">Gate-Out / Loaded to Rail &rarr; Departed</span>
+                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">Di Yard</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200">Hold &rightleftarrows; Siap Keluar</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">Gate-Out / Kereta</span>
             </div>
         </div>
         <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
             <div class="font-extrabold text-emerald-800 flex items-center justify-between">
-                <span><i class="fa-solid fa-box-open mr-1"></i>State Machine Kontainer Kosong (Empty Management)</span>
-                <a href="dashboard.php?page=empty_depot" class="text-[10.5px] text-[#0170b9] hover:underline">Buka Modul Empty &rarr;</a>
+                <span><i class="fa-solid fa-box-open mr-1"></i>Alur Status Kontainer Kosong (Depo Empty)</span>
+                <a href="dashboard.php?page=empty_depot" class="text-[10.5px] text-[#0170b9] hover:underline">Buka Depo Kosong &rarr;</a>
             </div>
             <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-900">Empty Gate-In</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900">Inspection EIR</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-900">Clean / Repair</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">Available</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-900">Gate-In Empty</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900">Inspeksi EIR</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-900">Cuci / Perbaikan</span><span>&rarr;</span>
+                <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">Tersedia</span><span>&rarr;</span>
                 <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">Reserved</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-purple-50 text-purple-900">Empty Gate-Out / Reposisi</span>
+                <span class="px-2 py-0.5 rounded bg-purple-50 text-purple-900">Gate-Out / Reposisi</span>
             </div>
         </div>
     </div>
@@ -373,46 +369,15 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
     </div>
 
     <?php if (!empty($expected_containers)): ?>
-    <!-- PRE-ADVICE EXTERNAL FEED QUEUE (ZERO-ENTRY: MENUNGGU TRIGGER HARDWARE GATE ANPR/OCR) -->
-    <div class="bg-white rounded-xl shadow-2xs border border-indigo-200/80 overflow-hidden mb-2.5">
-        <div class="px-3 py-2 border-b border-indigo-100 flex flex-wrap items-center justify-between gap-2 bg-indigo-50/60">
-            <div class="flex items-center space-x-2">
-                <span class="w-1.5 h-3.5 bg-indigo-600 rounded-full"></span>
-                <h3 class="font-extrabold text-slate-900 text-[12px] flex items-center gap-1.5">
-                    <i class="fa-solid fa-cloud-arrow-down text-indigo-600 text-[11px]"></i>
-                    <span>Manifest Pre-Advice Eksternal (Status <code class="font-mono text-indigo-700">expected</code> &bull; Di Luar Terminal)</span>
-                </h3>
-                <span class="px-2 py-0.5 rounded-full bg-white text-indigo-700 border border-indigo-200 text-[9.5px] font-bold">
-                    <?= count($expected_containers) ?> Box Siap Di-Trigger
-                </span>
-            </div>
-            <span class="text-[10px] text-slate-600 font-medium">Koordinat Yard diisi otomatis oleh DGPS &amp; Twistlock setelah Gate-In.</span>
+    <!-- RINGKASAN READ-ONLY ANTREAN PRE-GATE EKSTERNAL (TANPA TRIGGER DI HALAMAN PELACAKAN) -->
+    <div class="bg-slate-50 rounded-xl px-3.5 py-2 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs mb-2.5">
+        <div class="flex items-center gap-2 text-slate-700">
+            <i class="fa-solid fa-circle-info text-[#0170b9]"></i>
+            <span>Terdapat <strong><?= count($expected_containers) ?> kontainer</strong> berstatus <code>expected</code> masih menunggu kedatangan di luar terminal. Proses masuk dilakukan khusus di modul Gate-In / Appointment.</span>
         </div>
-        <div class="p-2.5 flex flex-wrap gap-2">
-            <?php foreach (array_slice($expected_containers, 0, 8) as $ec): ?>
-            <div class="flex items-center gap-2.5 px-2.5 py-1.5 rounded-lg border border-slate-200 bg-slate-50/70 text-[11px]">
-                <div>
-                    <div class="flex items-center gap-1.5">
-                        <span class="font-mono font-bold text-indigo-700"><?= htmlspecialchars($ec['container_number']) ?></span>
-                        <?php if (!empty($ec['pre_gate_code'])): ?>
-                            <span class="font-mono text-[9.5px] px-1.5 py-0.2 rounded bg-white border border-slate-200 text-slate-600"><?= htmlspecialchars($ec['pre_gate_code']) ?></span>
-                        <?php endif; ?>
-                        <?php if (!empty($ec['anomaly_code'])): ?>
-                            <span class="text-[9px] px-1.5 py-0.2 rounded bg-rose-100 text-rose-700 font-bold"><?= htmlspecialchars($ec['anomaly_code']) ?></span>
-                        <?php endif; ?>
-                    </div>
-                    <div class="text-[10px] text-slate-500">
-                        Truk: <strong class="font-mono text-slate-700"><?= htmlspecialchars($ec['truck_plate'] ?? '-') ?></strong> &bull; <?= htmlspecialchars($ec['owner_company'] ?? '-') ?>
-                    </div>
-                </div>
-                <?php if (!empty($ec['pre_gate_code'])): ?>
-                <button type="button" onclick="triggerPreAdviceGateIn('<?= htmlspecialchars($ec['pre_gate_code'], ENT_QUOTES) ?>', '<?= htmlspecialchars($ec['container_number'], ENT_QUOTES) ?>')" class="px-2 py-1 bg-indigo-600 hover:bg-indigo-700 text-white rounded-md text-[10px] font-bold transition cursor-pointer flex items-center gap-1 shrink-0" title="Simulasikan kamera ANPR &amp; OCR membaca truk/kontainer ini di Gate-In">
-                    <i class="fa-solid fa-satellite-dish text-[9px]"></i>
-                    <span>Trigger Gate ANPR</span>
-                </button>
-                <?php endif; ?>
-            </div>
-            <?php endforeach; ?>
+        <div class="flex items-center gap-1.5 shrink-0 text-[11px]">
+            <a href="dashboard.php?page=trucking" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-blue-50 text-[#004b87] font-bold">Tahap 2: Appointment Truk</a>
+            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 3: Gate-In &rarr;</a>
         </div>
     </div>
     <?php endif; ?>
@@ -450,7 +415,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         <td colspan="7" class="py-8 px-4 text-center text-slate-500">
                             <i class="fa-solid fa-boxes-stacked text-2xl text-slate-300 mb-2 block"></i>
                             <strong class="text-slate-800 block">Di Dalam Terminal Saat Ini Kosong (0 Kontainer)</strong>
-                            <span class="text-xs text-slate-500">Seluruh <strong><?= count($expected_containers) ?> kontainer Pre-Advice</strong> masih berada di luar gerbang (panel atas). Klik <strong>Trigger Gate ANPR</strong> di atas atau buka <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">Gerbang &amp; Timbang</a> untuk memulai alur masuk.</span>
+                            <span class="text-xs text-slate-500">Seluruh <strong><?= count($expected_containers) ?> kontainer Pre-Advice</strong> masih berada di luar gerbang. Silakan mulai dari <a href="dashboard.php?page=trucking" class="text-[#0170b9] font-bold underline">Tahap 2: Appointment Truk</a> atau <a href="dashboard.php?page=gate#gateTriggerSection" class="text-[#0170b9] font-bold underline">Tahap 3: Gate-In</a>.</span>
                         </td>
                     </tr>
                     <?php endif; ?>
@@ -1089,143 +1054,5 @@ function exportKontainerPDF() {
     const { headers, rows } = getKontainerExportData();
     CIDPExport.toPDF('Laporan Posisi & Pelacakan Kontainer', headers, rows, 'Laporan_Kontainer_CIDP');
 }
-
-function showAddContainerModal() {
-    document.getElementById('addContainerModal').classList.remove('hidden');
-}
-function closeAddContainerModal() {
-    document.getElementById('addContainerModal').classList.add('hidden');
-}
-
-async function submitAddContainer(e) {
-    e.preventDefault();
-    const form = e.target;
-    const ctrNum = (form.querySelector('[name="container_number"]')?.value || '').trim().toUpperCase();
-    if (window.cidpConfirm) {
-        const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Feed Manifest Pre-Advice',
-            target: ctrNum || 'Manifest Baru',
-            message: 'Simulasikan pengiriman manifest eksternal (status expected di luar terminal) agar siap ditangkap sensor Gate ANPR/OCR?',
-            confirmText: 'Ya, Kirim Pre-Advice',
-            cancelText: 'Tidak, Batal',
-            tone: 'primary'
-        });
-        if (!ok) return;
-    }
-
-    const formData = new FormData(form);
-    try {
-        const res = await fetch('api/crud.php?action=add_container', {
-            method: 'POST',
-            body: formData
-        });
-        const data = await res.json();
-        if (data.success) {
-            closeAddContainerModal();
-            form.reset();
-            if (window.cidpSoftRefreshContent) {
-                await window.cidpSoftRefreshContent({
-                    title: 'Pre-Advice Eksternal Terdaftar',
-                    message: data.message || `Kontainer ${ctrNum || ''} menunggu di luar terminal (expected) hingga di-trigger sensor Gate.`,
-                    type: 'success'
-                });
-            }
-        } else {
-            if (window.cidpToast) cidpToast('Gagal Menyimpan Pre-Advice', data.message || 'Terjadi kesalahan', 'error');
-        }
-    } catch (err) {
-        console.error(err);
-        if (window.cidpToast) cidpToast('Terjadi Kesalahan', err.message || 'Koneksi gagal', 'error');
-    }
-}
-
-async function triggerPreAdviceGateIn(preCode, ctrNum) {
-    try {
-        const res = await fetch('api/edge_simulator.php?action=run_step&step_id=1&code=' + encodeURIComponent(preCode), {
-            method: 'POST'
-        });
-        const data = await res.json();
-        if (data && data.success) {
-            const tri = data.tri_flow || {};
-            if (window.cidpSoftRefreshContent) {
-                await window.cidpSoftRefreshContent({
-                    title: 'Trigger ANPR + OCR Berhasil (' + ctrNum + ')',
-                    message: (tri.information || 'Status berubah expected → in_transit di Gate. Silakan lanjut timbang VGM / Stack di Digital Twin.'),
-                    type: 'success'
-                });
-            }
-        } else {
-            if (window.cidpToast) {
-                cidpToast('Interlock Gate ANPR (' + ctrNum + ')', (data && (data.error || data.message)) || 'Payload dialihkan ke karantina DLQ.', 'warning');
-            }
-            if (window.cidpSoftRefreshContent) {
-                await window.cidpSoftRefreshContent();
-            }
-        }
-    } catch (err) {
-        if (window.cidpToast) cidpToast('Gagal Trigger Sensor', err.message, 'error');
-    }
-}
 </script>
-
-<!-- Add Pre-Advice Container Modal (Simulasi Manifest Eksternal - Zero Entry Inside Yard) -->
-<div id="addContainerModal" class="fixed inset-0 z-50 hidden overflow-y-auto bg-gray-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden animate-fadeIn border border-gray-100">
-        <div class="bg-gradient-to-r from-[#0170b9] to-indigo-700 text-white p-4 flex items-center justify-between">
-            <div>
-                <h3 class="font-bold text-base">Simulasi Feed Manifest Eksternal (Pre-Advice)</h3>
-                <p class="text-[11px] text-blue-100">Status awal <code>expected</code> di luar dry port — pergerakan yard hanya via trigger sensor.</p>
-            </div>
-            <button onclick="closeAddContainerModal()" class="text-white hover:text-gray-200"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <form onsubmit="submitAddContainer(event)" class="p-4 space-y-3.5 text-xs">
-            <div class="p-2.5 rounded-xl bg-blue-50 border border-blue-200 text-blue-900 text-[11px] flex items-start gap-2">
-                <i class="fa-solid fa-satellite-dish text-[#0170b9] mt-0.5"></i>
-                <span><strong>Konsep Zero-Entry:</strong> Input ini memodelkan dokumen COPARN / Booking dari pelayaran luar. Koordinat <code>Blok-Bay-Row-Tier</code> sengaja dikosongkan dan baru diisi oleh <strong>DGPS Reach Stacker</strong> setelah melewati sensor Gate.</span>
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
-                <div><label class="block text-xs font-bold mb-1">Nomor Kontainer (ISO 6346)</label><input type="text" name="container_number" required placeholder="MSKU1234567" class="w-full border p-2 rounded text-xs font-mono uppercase"></div>
-                <div><label class="block text-xs font-bold mb-1">Plat Truk Pengangkut</label><input type="text" name="truck_plate" placeholder="B 9182 CID" class="w-full border p-2 rounded text-xs font-mono uppercase"></div>
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
-                <div><label class="block text-xs font-bold mb-1">Ukuran / Tipe</label><select name="size_type" class="w-full border p-2 rounded text-xs">
-                    <option value="20FT STANDARD">20FT STANDARD</option>
-                    <option value="40FT STANDARD">40FT STANDARD</option>
-                    <option value="40FT HIGH CUBE">40FT HIGH CUBE</option>
-                    <option value="20FT REEFER">20FT REEFER</option>
-                    <option value="40FT REEFER HC">40FT REEFER HC</option>
-                </select></div>
-                <div><label class="block text-xs font-bold mb-1">Tipe Kargo</label><select name="cargo_type" class="w-full border p-2 rounded text-xs">
-                    <option value="dry">Dry</option><option value="reefer">Reefer</option><option value="dg">DG</option><option value="empty">Empty</option>
-                </select></div>
-            </div>
-
-            <div class="grid grid-cols-2 gap-3">
-                <div><label class="block text-xs font-bold mb-1">Pemilik / Shipper</label><input type="text" name="owner_company" placeholder="PT Samudera Logistik Prima" class="w-full border p-2 rounded text-xs"></div>
-                <div><label class="block text-xs font-bold mb-1">No. DO / Booking Pelayaran</label><input type="text" name="do_number" placeholder="DO-2026-0091" class="w-full border p-2 rounded text-xs font-mono"></div>
-            </div>
-
-            <div class="grid grid-cols-3 gap-2">
-                <div><label class="block text-xs font-bold mb-1">Deklarasi Berat (kg)</label><input type="number" name="gross_weight_kg" value="25400" class="w-full border p-2 rounded text-xs font-mono"></div>
-                <div><label class="block text-xs font-bold mb-1">No Segel</label><input type="text" name="seal_number" placeholder="SL-88210" class="w-full border p-2 rounded text-xs font-mono"></div>
-                <div>
-                    <label class="block text-xs font-bold mb-1">Uji Anomali Gate</label>
-                    <select name="anomaly_code" class="w-full border p-2 rounded text-xs">
-                        <option value="">Normal (Lolos)</option>
-                        <option value="VGM_OVERWEIGHT">Overweight VGM (&gt;5%)</option>
-                        <option value="SEAL_TAMPERED">Segel Putus</option>
-                        <option value="DOC_DO_EXPIRED">e-DO Kadaluarsa</option>
-                    </select>
-                </div>
-            </div>
-
-            <div class="pt-3 border-t flex justify-end space-x-2">
-                <button type="button" onclick="closeAddContainerModal()" class="px-4 py-2 border rounded text-xs font-bold">Batal</button>
-                <button type="submit" class="px-4 py-2 bg-[#0170b9] text-white rounded text-xs font-bold">Kirim Pre-Advice (Expected)</button>
-            </div>
-        </form>
-    </div>
-</div>
 

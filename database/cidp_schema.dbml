@@ -1,0 +1,825 @@
+// =============================================================================
+// Conclusion Intermodal Dry Port (CIDP) — Database Schema (DBML)
+// Ready to paste into: https://dbdiagram.io/d/6b0eafcd65147998025aec01
+// Verified directly from cidp_yms (32 tables across System, TMS, YMS, WMS, ERP, AI)
+// =============================================================================
+
+Project cidp_yms {
+  database_type: 'MySQL'
+  Note: 'Conclusion Intermodal Dry Port Management System (CIDP 35 Ha) — SSoT Schema (32 Tables)'
+}
+
+// =============================================================================
+// 1. SISTEM, KONFIGURASI & AI AGENT (5 Tabel)
+// =============================================================================
+
+Table login {
+  iduser int [pk, increment]
+  nama varchar(100) [not null]
+  email varchar(100) [unique, not null]
+  password varchar(255) [not null, note: 'BCRYPT hash']
+  role varchar(50) [not null, default: 'admin']
+  created_at datetime [not null, default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Akun pengguna & RBAC portal CIDP'
+}
+
+Table system_thresholds {
+  setting_key varchar(60) [pk]
+  setting_value varchar(160) [not null]
+  description varchar(255)
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Ambang batas operasional (VGM 5%, 35T, ANPR 85%, Reefer +-2C, Termal 85C, 126 As Roda, ATS <10s)'
+}
+
+Table block_operator_assignments {
+  block_code varchar(20) [pk]
+  zone_label varchar(100) [not null]
+  equipment_id varchar(30) [not null]
+  operator_name varchar(100) [not null]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Pemetaan default blok Yard/LCL/Reefer ke unit alat berat & operator'
+}
+
+Table ai_agent_config {
+  id tinyint [pk]
+  provider varchar(20) [not null, default: 'offline_local', note: 'offline_local | gemini | openai | ollama']
+  model_name varchar(80) [not null, default: 'gemini-3-flash-preview']
+  endpoint_url varchar(255) [not null, default: '']
+  api_key varchar(255) [not null, default: '']
+  guardrail_policy varchar(20) [not null, default: 'balanced', note: 'balanced | autonomous | strict_hitl']
+  auto_billing_limit_idr decimal(14,2) [not null, default: 5000000.00]
+  updated_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Konfigurasi provider LLM & batas Guardrail HITL Billing'
+}
+
+Table ai_agent_logs {
+  id int [pk, increment]
+  run_id varchar(40) [unique, not null]
+  session_key varchar(48) [not null, default: 'default']
+  prompt_text text [not null]
+  brain_mode varchar(30) [not null, default: 'offline_local']
+  guardrail_mode varchar(20) [not null, default: 'balanced']
+  status varchar(30) [not null, default: 'AUTO_EXECUTED', note: 'AUTO_EXECUTED | HITL_PENDING | HITL_APPROVED | HITL_REJECTED | INFO_ONLY | GUARDRAIL_BLOCKED | FAILED']
+  summary_text text
+  sense_json mediumtext
+  plan_json mediumtext
+  tool_calls_json mediumtext
+  result_json mediumtext
+  before_after_json mediumtext
+  latency_ms int [not null, default: 0]
+  operator_name varchar(100) [default: 'Control Tower']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  decided_at datetime
+
+  indexes {
+    (status, created_at) [name: 'idx_ai_status_created']
+    (session_key, id) [name: 'idx_ai_session_created']
+  }
+
+  Note: 'Audit trail eksekusi AI Agent & antrean persetujuan HITL Supervisor'
+}
+
+// =============================================================================
+// 2. TMS: PRE-ADVICE, GATE PLAZA, TRUK & KERETA INTERMODAL (9 Tabel)
+// =============================================================================
+
+Table bookings_bl {
+  id int [pk, increment]
+  doc_number varchar(50) [unique, not null, note: 'Nomor B/L Impor atau Booking Ekspor']
+  doc_type varchar(20) [not null, default: 'IMPORT_BL', note: 'IMPORT_BL | EXPORT_BOOKING']
+  shipping_line varchar(80) [not null]
+  shipper_consignee varchar(120) [not null]
+  vessel_name varchar(80)
+  voyage_no varchar(30)
+  pol_pod varchar(80)
+  size_type varchar(30) [not null, default: '40FT HIGH CUBE']
+  cargo_type varchar(15) [not null, default: 'dry', note: 'dry | reefer | dg | lcl']
+  qty_containers int [not null, default: 1]
+  closing_time datetime
+  vgm_verified tinyint(1) [not null, default: 1]
+  peb_status varchar(20) [not null, default: 'NONE', note: 'NONE | DRAFT | PEB_SUBMITTED | NPE_ISSUED']
+  status varchar(20) [not null, default: 'ACTIVE', note: 'OPEN | ACTIVE | COMPLETED | ROLLED | CANCELLED']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    doc_type [name: 'idx_type']
+    shipping_line [name: 'idx_line']
+  }
+}
+
+Table preadvice {
+  id int [pk, increment]
+  pre_gate_code varchar(20) [unique, not null]
+  truck_plate varchar(20) [not null]
+  rfid_tag varchar(50)
+  driver_name varchar(100)
+  company varchar(100)
+  job_type varchar(15) [not null, default: 'drop_off', note: 'drop_off | pick_up']
+  flow_direction varchar(30) [not null, default: 'IMPORT_FULL']
+  load_status varchar(10) [not null, default: 'FULL', note: 'FULL | EMPTY']
+  arrival_mode varchar(10) [not null, default: 'TRUCK', note: 'TRUCK | RAIL']
+  do_number varchar(50)
+  booking_bl_number varchar(50)
+  shipping_line varchar(80) [default: 'Maersk Line']
+  consignee_shipper varchar(120)
+  vessel_voyage varchar(100)
+  closing_time datetime
+  container_number varchar(20) [not null]
+  iso_code varchar(10)
+  size_type varchar(30)
+  cargo_type varchar(15) [not null, default: 'dry', note: 'dry | reefer | dg | lcl | empty']
+  owner_company varchar(100)
+  target_block varchar(15)
+  eta datetime
+  status varchar(20) [not null, default: 'SCHEDULED', note: 'SCHEDULED | ARRIVED | HOLD_ANOMALY | REJECTED | CANCELLED']
+  source varchar(30) [not null, default: 'EDI-940']
+  arrived_at datetime
+  anomaly_code varchar(40)
+  anomaly_title varchar(160)
+  anomaly_stage varchar(30)
+  anomaly_notes text
+  declared_weight_kg decimal(10,2) [default: 26500.00]
+  actual_weight_kg decimal(10,2) [default: 26800.00]
+  seal_number varchar(35)
+  actual_seal_ocr varchar(35)
+  actual_container_ocr varchar(25)
+  resolution_status varchar(30) [not null, default: 'NONE', note: 'NONE | HOLD_AT_GATE | REJECTED_TURNBACK | OVERRIDDEN_APPROVED']
+  resolution_notes varchar(255)
+  ba_number varchar(50)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    truck_plate [name: 'idx_plate']
+    container_number [name: 'idx_container']
+    status [name: 'idx_status']
+  }
+
+  Note: 'Antrean Pre-Advice pra-gate (EDI COPARN/940) + 6 skenario anomali gerbang & Berita Acara SOP'
+}
+
+Table integration_dlq {
+  id int [pk, increment]
+  event_id varchar(60)
+  event_type varchar(40)
+  source_device varchar(60)
+  reason varchar(255) [not null]
+  payload_json mediumtext
+  retry_count int [not null, default: 0]
+  status varchar(20) [not null, default: 'QUARANTINED', note: 'QUARANTINED | BUFFERED | RESOLVED | DISCARDED']
+  anomaly_code varchar(40)
+  pre_gate_code varchar(20) [note: 'SQL actual: varchar(30)']
+  container_number varchar(20) [note: 'SQL actual: varchar(25)']
+  truck_plate varchar(25)
+  resolution_action varchar(40)
+  resolution_notes varchar(255)
+  ba_number varchar(50)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  resolved_at datetime
+
+  Note: 'Dead Letter Queue (401/403/422) & Store-and-Forward Offline Buffer saat lag/timeout'
+}
+
+Table processed_events {
+  event_id varchar(60) [pk]
+  event_type varchar(40)
+  response_json mediumtext
+  processed_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Idempotency store untuk mencegah event API/sensor ganda'
+}
+
+Table truck_appointments {
+  id int [pk, increment]
+  appointment_code varchar(30) [unique, not null]
+  truck_plate varchar(20) [not null]
+  driver_name varchar(100) [not null]
+  trucking_company varchar(120) [not null]
+  appointment_type varchar(20) [not null, note: 'IMPORT_PICKUP | EXPORT_DROP | EMPTY_RETURN | EMPTY_PICKUP']
+  container_number varchar(20)
+  booking_or_ro_number varchar(50)
+  slot_start datetime [not null]
+  slot_end datetime [not null]
+  gate_lane varchar(15)
+  status varchar(20) [not null, default: 'BOOKED', note: 'BOOKED | CHECKED_IN | COMPLETED | NO_SHOW | CANCELLED']
+  checked_in_at datetime
+  completed_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    container_number [name: 'idx_ctr']
+    status [name: 'idx_status']
+  }
+}
+
+Table trucks {
+  id int [pk, increment]
+  license_plate varchar(20) [not null]
+  rfid_tag varchar(50)
+  driver_name varchar(100)
+  company varchar(100)
+  job_type varchar(15) [not null, default: 'drop_off', note: 'drop_off | pick_up']
+  mission_type varchar(50) [default: 'DROP_EXPORT']
+  container_number varchar(20)
+  destination varchar(100) [default: 'Yard Blok A']
+  target_block varchar(15) [default: 'A']
+  do_number varchar(50)
+  weight_gross decimal(10,2) [default: 0.00]
+  weight_tare decimal(10,2) [default: 0.00]
+  status varchar(20) [not null, default: 'queuing', note: 'scheduled | queuing | at_gate | in_yard | loading | gate_out']
+  gate_lane varchar(20) [note: 'IN-01 .. IN-06']
+  gate_out_lane varchar(20) [note: 'OUT-01 .. OUT-04']
+  gate_in_time datetime
+  gate_out_time datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Armada truk aktif 10 lajur gerbang (6-In / 4-Out) & perjalanan di dalam terminal'
+}
+
+Table gate_eir {
+  id int [pk, increment]
+  eir_number varchar(35) [unique, not null]
+  container_number varchar(20) [not null]
+  truck_plate varchar(20) [not null]
+  direction varchar(5) [not null, note: 'IN | OUT']
+  load_status varchar(10) [not null, note: 'FULL | EMPTY']
+  flow_type varchar(30) [not null]
+  shipping_line varchar(80)
+  seal_number varchar(35)
+  vgm_weight_kg decimal(10,2) [not null, default: 0.00]
+  structural_condition varchar(15) [not null, default: 'GOOD', note: 'GOOD | MINOR_WEAR | DAMAGED']
+  cleanliness_condition varchar(25) [not null, default: 'CLEAN', note: 'CLEAN | DIRTY_STAINED | ODOR_CONTAMINATED']
+  door_gasket_ok tinyint(1) [not null, default: 1]
+  classification_result varchar(25) [not null, default: 'FULL_OK', note: 'FULL_OK | CLEAN_AVAILABLE | NEEDS_CLEANING | NEEDS_REPAIR | DAMAGED_HOLD']
+  damage_notes varchar(255)
+  photo_evidence_code varchar(80)
+  estimated_repair_cost decimal(14,2) [not null, default: 0.00]
+  liable_party varchar(20) [not null, default: 'NONE', note: 'NONE | CONSIGNEE | SHIPPER | TRUCKING | SHIPPING_LINE']
+  inspector_name varchar(80) [not null, default: 'Petugas Gate EIR']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    container_number [name: 'idx_ctr']
+  }
+
+  Note: 'Equipment Interchange Receipt (EIR) digital saat Gate-In / Gate-Out & dasar klasifikasi Empty Depot'
+}
+
+Table trains {
+  id int [pk, increment]
+  train_code varchar(30) [not null, note: 'KA 2518 / KA 2519']
+  origin varchar(50)
+  destination varchar(50)
+  total_wagons int [default: 20]
+  loaded_wagons int [default: 0]
+  status varchar(20) [default: 'scheduled', note: 'scheduled | arrived | loading | unloading | departed']
+  arrival_time datetime
+  departure_time datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+}
+
+Table transport_manifests {
+  id int [pk, increment]
+  manifest_number varchar(35) [unique, not null]
+  transport_mode varchar(10) [not null, default: 'RAIL', note: 'RAIL | TRUCK']
+  direction varchar(25) [not null, default: 'DRYPORT_TO_PORT', note: 'PORT_TO_DRYPORT | DRYPORT_TO_PORT']
+  carrier_unit varchar(50) [not null]
+  origin varchar(80) [not null]
+  destination varchar(80) [not null]
+  vessel_closing_cutoff datetime
+  etd datetime
+  eta datetime
+  container_count int [not null, default: 0]
+  containers_csv text
+  status varchar(30) [not null, default: 'PLANNED', note: 'PLANNED | LOADING | IN_TRANSIT_TO_PORT | ARRIVED_AT_PORT | UNLOADED_AT_DRYPORT']
+  departed_at datetime
+  port_confirmed_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    status [name: 'idx_status']
+  }
+}
+
+// =============================================================================
+// 3. YMS: KONTAINER (SSoT), ALAT BERAT, REEFER & DEPO KOSONG (11 Tabel)
+// =============================================================================
+
+Table containers {
+  id int [pk, increment]
+  container_number varchar(20) [unique, not null, note: 'Nomor unik ISO 6346']
+  iso_code varchar(10) [default: '42G1']
+  size_type varchar(30) [default: '40FT HIGH CUBE']
+  cargo_type varchar(15) [not null, default: 'dry', note: 'dry | reefer | dg | lcl | empty']
+  load_status varchar(10) [not null, default: 'FULL', note: 'FULL | EMPTY']
+  flow_direction varchar(25) [not null, default: 'IMPORT_FULL', note: 'IMPORT_FULL | EXPORT_FULL | EMPTY_RETURN | EMPTY_RELEASE | STREET_TURN | REPOSITION']
+  lifecycle_state varchar(40) [not null, default: 'EXPECTED']
+  rfid_tag varchar(50)
+  sscc_code varchar(25)
+  gross_weight_kg decimal(10,2) [default: 0.00]
+  owner_company varchar(100)
+  shipping_line varchar(80) [default: 'Maersk Line']
+  booking_bl_number varchar(50)
+  consignee_shipper varchar(120)
+  vessel_voyage varchar(100)
+  vessel_closing_time datetime
+  seal_number varchar(30)
+  do_number varchar(50)
+  do_status varchar(20) [not null, default: 'PENDING', note: 'NOT_REQUIRED | PENDING | RELEASED | EXPIRED']
+  do_valid_until date
+  customs_doc_type varchar(10) [not null, default: 'PIB', note: 'PIB | PEB | BC23 | NONE']
+  customs_doc_no varchar(50)
+  customs_status varchar(30) [default: 'SPPB_CLEARED']
+  sppb_npe_no varchar(50)
+  customs_lane varchar(10) [not null, default: 'GREEN', note: 'GREEN | YELLOW | RED | NONE']
+  empty_grade varchar(20) [not null, default: 'NONE', note: 'NONE | CLEAN_AVAILABLE | NEEDS_CLEANING | NEEDS_REPAIR | DAMAGED_HOLD']
+  hold_flags varchar(180)
+  free_time_days int [not null, default: 5]
+  detention_start_at datetime
+  detention_stop_at datetime
+  arrival_mode varchar(10) [not null, default: 'TRUCK', note: 'TRUCK | RAIL']
+  departure_mode varchar(10) [note: 'TRUCK | RAIL']
+  port_gate_in_at datetime
+  block varchar(10) [note: 'A..E, REEFER, DG, EMPTY, CFS, RAIL, OUTSIDE']
+  bay varchar(5)
+  row varchar(5)
+  tier varchar(5)
+  gate_in_time datetime
+  gate_out_time datetime
+  status varchar(20) [not null, default: 'expected', note: 'expected | in_transit | in_yard | on_rail | departed | gate_out']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Single Source of Truth (SSoT) seluruh peti kemas di CIDP'
+}
+
+Table equipment {
+  id int [pk, increment]
+  equipment_id varchar(20) [unique, not null, note: 'RS-01..04, RTG-01..05, FL-01..04, CDP-TT-01..02']
+  equipment_type varchar(30) [default: 'REACH_STACKER']
+  brand_model varchar(50) [default: 'Kalmar DRG450-65S5']
+  operator_name varchar(100)
+  operator_id varchar(20)
+  status varchar(20) [default: 'idle', note: 'idle | operating | carrying | maintenance']
+  gps_x decimal(8,2) [default: 0.00]
+  gps_y decimal(8,2) [default: 0.00]
+  current_container varchar(20)
+  last_block varchar(10)
+  fuel_percent int [default: 85]
+  hours_today decimal(4,1) [default: 0.0]
+  last_updated datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Armada 15 unit MHE & telemetri posisi Digital Twin 2D/3D'
+}
+
+Table work_orders {
+  id int [pk, increment]
+  wo_number varchar(35) [unique, not null]
+  container_number varchar(20) [not null]
+  wo_type varchar(30) [not null, note: 'UNLOAD_TRUCK_TO_YARD | UNLOAD_RAIL_TO_YARD | SHIFTING_YARD | MOVE_TO_INSPECTION | MOVE_TO_REPAIR | LOAD_YARD_TO_TRUCK | LOAD_YARD_TO_RAIL']
+  priority varchar(20) [not null, default: 'NORMAL', note: 'NORMAL | HIGH | RED_LANE | URGENT_CLOSING']
+  from_location varchar(40) [not null]
+  to_block varchar(15) [not null]
+  to_bay int
+  to_row int
+  to_tier int
+  equipment_id varchar(20)
+  operator_name varchar(80)
+  status varchar(20) [not null, default: 'QUEUED', note: 'QUEUED | IN_PROGRESS | COMPLETED | CANCELLED']
+  notes varchar(255)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  completed_at datetime
+
+  indexes {
+    status [name: 'idx_status']
+    container_number [name: 'idx_ctr']
+  }
+
+  Note: 'Work Order tunggal VMT operator alat berat (Lift-Off, Lift-On, Behandle, Shifting)'
+}
+
+Table yard_events {
+  id int [pk, increment]
+  event_type varchar(30) [not null, note: 'GATE_IN, LIFT_OFF, LIFT_ON, RELOCATION, RAIL_LOAD, XRAY_SCAN, E_SEAL, dll']
+  flow_type varchar(35)
+  container_number varchar(20)
+  equipment_id varchar(20)
+  from_block varchar(10)
+  from_bay varchar(5)
+  from_row varchar(5)
+  from_tier varchar(5)
+  to_block varchar(10)
+  to_bay varchar(5)
+  to_row varchar(5)
+  to_tier varchar(5)
+  operator_name varchar(100)
+  actor_role varchar(50)
+  billable_amount decimal(12,2) [default: 0.00]
+  notes text
+  metadata_json text
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Log audit terpusat setiap perpindahan fisik, sensor IoT & milestone kontainer'
+}
+
+Table reefer_telemetry {
+  id int [pk, increment]
+  container_number varchar(20) [not null]
+  socket_id varchar(20)
+  set_temp_c decimal(5,1)
+  supply_temp_c decimal(5,1)
+  power_kw decimal(6,2)
+  status varchar(20) [not null, default: 'NORMAL', note: 'NORMAL | ALARM | UNPLUGGED']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    container_number [name: 'idx_cn']
+  }
+
+  Note: 'Telemetri suhu LoRaWAN HW-23 & status colokan 380V (wajib UNPLUGGED sebelum Lift-On)'
+}
+
+Table return_instructions {
+  id int [pk, increment]
+  instruction_no varchar(35) [unique, not null]
+  container_number varchar(20) [not null]
+  bl_number varchar(50)
+  shipping_line varchar(80) [not null]
+  consignee varchar(120) [not null]
+  size_type varchar(30) [not null, default: '40FT HIGH CUBE']
+  allowed_return_location varchar(30) [not null, default: 'CIDP_DRY_PORT', note: 'CIDP_DRY_PORT | EXTERNAL_DEPOT_CAKUNG | SEAPORT_PRIOK']
+  free_detention_days int [not null, default: 5]
+  detention_start_at datetime
+  return_deadline date [not null]
+  status varchar(30) [not null, default: 'ACTIVE', note: 'ACTIVE | RETURNED_AT_CIDP | STREET_TURNED | REJECTED_WRONG_DEPOT']
+  returned_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    container_number [name: 'idx_ctr']
+    status [name: 'idx_status']
+  }
+}
+
+Table release_orders {
+  id int [pk, increment]
+  ro_number varchar(35) [unique, not null]
+  booking_number varchar(50) [not null]
+  shipping_line varchar(80) [not null]
+  shipper varchar(120) [not null]
+  size_type varchar(30) [not null, default: '40FT HIGH CUBE']
+  cargo_type varchar(15) [not null, default: 'dry', note: 'dry | reefer']
+  qty_requested int [not null, default: 1]
+  qty_allocated int [not null, default: 0]
+  allocated_containers_csv varchar(255)
+  allocation_strategy varchar(20) [not null, default: 'FIFO', note: 'FIFO | BEST_CONDITION']
+  pickup_deadline date [not null]
+  status varchar(20) [not null, default: 'OPEN', note: 'OPEN | ALLOCATED | PICKED_UP | EXPIRED']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    status [name: 'idx_status']
+    shipping_line [name: 'idx_line']
+  }
+}
+
+Table repair_orders {
+  id int [pk, increment]
+  order_no varchar(35) [unique, not null]
+  container_number varchar(20) [not null]
+  eir_number varchar(35)
+  shipping_line varchar(80) [not null]
+  service_type varchar(25) [not null, note: 'CLEANING | STRUCTURAL_REPAIR | CLEANING_AND_REPAIR']
+  damage_description varchar(255) [not null]
+  estimated_cost decimal(14,2) [not null, default: 350000.00]
+  liable_party varchar(20) [not null, default: 'CONSIGNEE']
+  dispute_status varchar(15) [not null, default: 'AGREED', note: 'AGREED | DISPUTED | RESOLVED']
+  status varchar(25) [not null, default: 'OPEN', note: 'OPEN | IN_WORKSHOP | COMPLETED_AVAILABLE']
+  started_at datetime [default: `CURRENT_TIMESTAMP`]
+  completed_at datetime
+
+  indexes {
+    status [name: 'idx_status']
+    container_number [name: 'idx_ctr']
+  }
+}
+
+Table street_turns {
+  id int [pk, increment]
+  st_number varchar(35) [unique, not null]
+  container_number varchar(20) [not null]
+  shipping_line varchar(80) [not null]
+  size_type varchar(30) [not null]
+  from_import_bl varchar(50)
+  from_consignee varchar(120) [not null]
+  to_export_booking varchar(50) [not null]
+  to_shipper varchar(120) [not null]
+  distance_km decimal(6,1) [not null, default: 12.5]
+  inspection_passed tinyint(1) [not null, default: 1]
+  line_approval varchar(15) [not null, default: 'PENDING', note: 'PENDING | APPROVED | REJECTED']
+  saved_cost_idr decimal(14,2) [not null, default: 1450000.00]
+  status varchar(25) [not null, default: 'CANDIDATE', note: 'CANDIDATE | APPROVED_RESERVED | DISPATCHED_TO_SHIPPER | REJECTED']
+  approved_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    status [name: 'idx_status']
+    container_number [name: 'idx_ctr']
+  }
+}
+
+Table reposition_orders {
+  id int [pk, increment]
+  repo_number varchar(35) [unique, not null]
+  shipping_line varchar(80) [not null]
+  direction varchar(25) [not null, note: 'SURPLUS_OUT_TO_PORT | DEFICIT_IN_FROM_PORT']
+  transport_mode varchar(10) [not null, default: 'RAIL', note: 'RAIL | TRUCK']
+  origin varchar(80) [not null]
+  destination varchar(80) [not null]
+  size_type varchar(30) [not null, default: '40FT HIGH CUBE']
+  qty_containers int [not null, default: 2]
+  containers_csv varchar(255)
+  manifest_number varchar(35)
+  reason varchar(180)
+  status varchar(20) [not null, default: 'REQUESTED', note: 'REQUESTED | IN_TRANSIT | COMPLETED']
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+  completed_at datetime
+
+  indexes {
+    status [name: 'idx_status']
+  }
+}
+
+Table empty_stock_quotas {
+  id int [pk, increment]
+  shipping_line varchar(80) [not null]
+  size_group varchar(15) [not null, default: '40FT', note: '20FT | 40FT | REEFER']
+  min_stock int [not null, default: 2]
+  max_stock int [not null, default: 8]
+
+  indexes {
+    (shipping_line, size_group) [unique, name: 'uniq_line_sz']
+  }
+}
+
+// =============================================================================
+// 4. WMS: GUDANG LCL / CFS & SCANNER SSCC (3 Tabel)
+// =============================================================================
+
+Table cfs_jobs {
+  id int [pk, increment]
+  job_number varchar(30) [unique, not null]
+  job_type varchar(15) [not null, note: 'STRIPPING (Bongkar LCL) | STUFFING (Ambil LCL) | CROSS_DOCK']
+  container_number varchar(20) [not null]
+  dock_ramp varchar(10) [not null, note: 'D1 .. D5 (Sensor HW-06)']
+  shipper_consignee varchar(150)
+  bl_number varchar(50)
+  total_packages int [default: 0]
+  total_weight_kg decimal(10,2) [default: 0.00]
+  total_cbm decimal(8,2) [default: 0.00]
+  customs_status varchar(30) [default: 'SPPB_CLEARED']
+  status varchar(20) [default: 'IN_PROGRESS', note: 'PENDING | IN_PROGRESS | COMPLETED | HOLD']
+  operator_name varchar(100) [default: 'Eko Prasetyo']
+  start_time datetime
+  completed_time datetime
+  tally_notes text
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Aktivitas Rampa D1-D5 Gudang LCL (Bongkar LCL / Ambil LCL)'
+}
+
+Table cfs_pallets {
+  id int [pk, increment]
+  job_id int
+  pallet_sscc varchar(35) [unique, not null]
+  container_origin varchar(20)
+  commodity_name varchar(150) [not null]
+  consignee varchar(150) [not null]
+  category varchar(20) [default: 'general']
+  carton_count int [default: 1]
+  gross_weight_kg decimal(10,2) [default: 0.00]
+  cbm decimal(8,2) [default: 0.00]
+  rack_location varchar(25) [not null, note: 'Area staging LCL (mis: LCL-D1)']
+  customs_doc varchar(50) [default: 'SPPB-CEISA']
+  customs_status varchar(20) [default: 'CLEARED', note: 'CLEARED | HOLD | RED_LANE']
+  status varchar(20) [default: 'IN_RACK', note: 'IN_RACK (Siap Diambil) | STAGING_OUT | DISPATCHED (Sudah Diambil) | HOLD']
+  entry_date datetime [default: `CURRENT_TIMESTAMP`]
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Daftar muatan/kargo LCL di gudang (Siap Diambil / Sudah Diambil) & Barcode SSCC'
+}
+
+Table master_lokasi {
+  id int [pk, increment]
+  blok varchar(10) [not null]
+  bagian varchar(20) [not null]
+  rak int [not null]
+  status varchar(20) [not null, default: 'kosong']
+  pallet_sscc varchar(35)
+  commodity_name varchar(150)
+  updated_at timestamp [not null, default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (blok, bagian, rak) [name: 'idx_blok_bagian_rak']
+  }
+
+  Note: 'Data slot dasar gudang (tersinkron dengan cfs_pallets)'
+}
+
+// =============================================================================
+// 5. ERP: BEA CUKAI CEISA 4.0, D/O & BILLING ODOO (4 Tabel)
+// =============================================================================
+
+Table customs_docs {
+  id int [pk, increment]
+  container_number varchar(20) [not null]
+  doc_type varchar(10) [not null, default: 'PIB', note: 'PIB | PEB | BC23']
+  doc_number varchar(50) [not null]
+  booking_bl_number varchar(50)
+  consignee_shipper varchar(120)
+  lane varchar(10) [not null, default: 'GREEN', note: 'GREEN | YELLOW | RED']
+  tax_amount decimal(14,2) [not null, default: 0.00]
+  tax_paid tinyint(1) [not null, default: 0]
+  inspection_required tinyint(1) [not null, default: 0]
+  inspection_notes varchar(255)
+  clearance_type varchar(10) [not null, default: 'NONE', note: 'SPPB | NPE | NONE']
+  clearance_number varchar(50)
+  status varchar(20) [not null, default: 'SUBMITTED', note: 'SUBMITTED | INSPECTION_HOLD | TAX_PENDING | CLEARED | REJECTED']
+  cleared_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    (container_number, doc_type) [unique, name: 'uniq_ctr_doc']
+    status [name: 'idx_status']
+  }
+
+  Note: 'Dokumen pabean CEISA 4.0, Jalur Merah (NHI P2), LHP Behandle & SPPB/NPE'
+}
+
+Table delivery_orders {
+  id int [pk, increment]
+  do_number varchar(50) [unique, not null]
+  bl_number varchar(50) [not null]
+  container_number varchar(20) [not null]
+  shipping_line varchar(80) [not null]
+  consignee varchar(120) [not null]
+  valid_until date [not null]
+  demurrage_settled tinyint(1) [not null, default: 1]
+  status varchar(20) [not null, default: 'PENDING', note: 'PENDING | RELEASED | EXPIRED | REVOKED']
+  released_at datetime
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  indexes {
+    container_number [name: 'idx_ctr']
+    status [name: 'idx_status']
+  }
+
+  Note: 'Electronic Delivery Order (e-DO) pelayaran sebagai syarat Gate-Out impor'
+}
+
+Table billing_tariffs {
+  tariff_code varchar(35) [pk]
+  service_name varchar(100) [not null]
+  category varchar(25) [not null, note: 'HANDLING | STORAGE | DEMURRAGE | DETENTION | CLEANING_REPAIR | RAIL_HAULAGE']
+  unit_label varchar(30) [not null, default: 'per kontainer']
+  free_days int [not null, default: 0]
+  rate_20ft decimal(14,2) [not null, default: 0.00]
+  rate_40ft decimal(14,2) [not null, default: 0.00]
+
+  Note: 'Master tarif layanan Dry Port (Rule-Driven Accrual Billing)'
+}
+
+Table billing_invoices {
+  id int [pk, increment]
+  invoice_number varchar(30) [unique, not null]
+  container_number varchar(20) [not null]
+  customer_name varchar(150) [not null]
+  service_type varchar(120) [not null, default: 'Layanan Terminal CIDP']
+  dwell_days int [default: 1]
+  free_time_days int [not null, default: 5]
+  chargeable_days int [not null, default: 0]
+  lolo_amount decimal(14,2) [not null, default: 0.00]
+  storage_amount decimal(14,2) [not null, default: 0.00]
+  cfs_amount decimal(14,2) [not null, default: 0.00]
+  reefer_power_amount decimal(14,2) [not null, default: 0.00]
+  reefer_amount decimal(14,2) [not null, default: 0.00]
+  demurrage_amount decimal(14,2) [not null, default: 0.00]
+  detention_amount decimal(14,2) [not null, default: 0.00]
+  cleaning_repair_amount decimal(14,2) [not null, default: 0.00]
+  subtotal decimal(14,2) [not null, default: 0.00]
+  tax_ppn decimal(14,2) [not null, default: 0.00]
+  total_amount decimal(12,2) [not null]
+  payment_status varchar(15) [default: 'PENDING', note: 'PAID | PENDING | OVERDUE']
+  payment_method varchar(50) [default: 'VA Mandiri / BNI']
+  billable_party varchar(120)
+  invoice_category varchar(40) [not null, default: 'TERMINAL_HANDLING']
+  issued_at datetime
+  paid_at datetime
+  odoo_move_id int
+  odoo_move_name varchar(80)
+  odoo_sync_status varchar(30) [not null, default: 'PENDING_SYNC']
+  odoo_last_sync_at datetime
+  odoo_last_error varchar(255)
+  created_at datetime [default: `CURRENT_TIMESTAMP`]
+
+  Note: 'Smart Invoice auto-accrual (termasuk Auto-Paid [SRV-GATE-IN]) & sinkronisasi 2-arah Cloud ERP Odoo'
+}
+
+// =============================================================================
+// 6. RELASI ANTAR TABEL (REFERENCES — LOGICAL SSoT FOREIGN KEYS)
+// =============================================================================
+
+// Inti Kontainer -> Operasional Gerbang, Truk, Alat, Telemetri & Audit
+Ref: preadvice.container_number > containers.container_number
+Ref: preadvice.booking_bl_number > bookings_bl.doc_number
+Ref: integration_dlq.pre_gate_code > preadvice.pre_gate_code
+Ref: integration_dlq.container_number > containers.container_number
+Ref: truck_appointments.container_number > containers.container_number
+Ref: trucks.container_number > containers.container_number
+Ref: gate_eir.container_number > containers.container_number
+
+// Yard, Alat Berat, Event & Reefer
+Ref: equipment.current_container > containers.container_number
+Ref: work_orders.container_number > containers.container_number
+Ref: work_orders.equipment_id > equipment.equipment_id
+Ref: yard_events.container_number > containers.container_number
+Ref: yard_events.equipment_id > equipment.equipment_id
+Ref: reefer_telemetry.container_number > containers.container_number
+
+// Empty Depot Lifecycle
+Ref: return_instructions.container_number > containers.container_number
+Ref: return_instructions.bl_number > bookings_bl.doc_number
+Ref: repair_orders.container_number > containers.container_number
+Ref: repair_orders.eir_number > gate_eir.eir_number
+Ref: street_turns.container_number > containers.container_number
+Ref: street_turns.from_import_bl > bookings_bl.doc_number
+Ref: street_turns.to_export_booking > bookings_bl.doc_number
+Ref: release_orders.booking_number > bookings_bl.doc_number
+Ref: reposition_orders.manifest_number > transport_manifests.manifest_number
+
+// Gudang LCL / CFS
+Ref: cfs_jobs.container_number > containers.container_number
+Ref: cfs_jobs.bl_number > bookings_bl.doc_number
+Ref: cfs_pallets.job_id > cfs_jobs.id
+Ref: cfs_pallets.container_origin > containers.container_number
+Ref: master_lokasi.pallet_sscc > cfs_pallets.pallet_sscc
+
+// Bea Cukai, D/O & Billing Odoo
+Ref: customs_docs.container_number > containers.container_number
+Ref: customs_docs.booking_bl_number > bookings_bl.doc_number
+Ref: delivery_orders.container_number > containers.container_number
+Ref: delivery_orders.bl_number > bookings_bl.doc_number
+Ref: billing_invoices.container_number > containers.container_number
+
+// =============================================================================
+// 7. KELOMPOK VISUAL DIAGRAM (TABLE GROUPS)
+// =============================================================================
+
+TableGroup "0_Sistem_dan_AI_Agent" [color: #475569] {
+  login
+  system_thresholds
+  block_operator_assignments
+  ai_agent_config
+  ai_agent_logs
+}
+
+TableGroup "1_TMS_PreAdvice_Gate_Rel" [color: #0170B9] {
+  bookings_bl
+  preadvice
+  integration_dlq
+  processed_events
+  truck_appointments
+  trucks
+  gate_eir
+  trains
+  transport_manifests
+}
+
+TableGroup "2_YMS_Yard_Alat_Reefer_Empty" [color: #059669] {
+  containers
+  equipment
+  work_orders
+  yard_events
+  reefer_telemetry
+  return_instructions
+  release_orders
+  repair_orders
+  street_turns
+  reposition_orders
+  empty_stock_quotas
+}
+
+TableGroup "3_WMS_Gudang_CFS_LCL" [color: #D97706] {
+  cfs_jobs
+  cfs_pallets
+  master_lokasi
+}
+
+TableGroup "4_ERP_BeaCukai_DO_Billing" [color: #DC2626] {
+  customs_docs
+  delivery_orders
+  billing_tariffs
+  billing_invoices
+}

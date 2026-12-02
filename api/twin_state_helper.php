@@ -206,7 +206,9 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
                     'set_c' => (float)$rfInfo['set_temp_c'],
                     'supply_c' => (float)$rfInfo['supply_temp_c'],
                     'power_kw' => (float)$rfInfo['power_kw'],
-                    'alarm' => ($rfInfo['status'] === 'ALARM')
+                    'status' => strtoupper((string)($rfInfo['status'] ?? 'NORMAL')),
+                    'plugged' => (strtoupper((string)($rfInfo['status'] ?? 'NORMAL')) !== 'UNPLUGGED'),
+                    'alarm' => (strtoupper((string)($rfInfo['status'] ?? '')) === 'ALARM')
                 ] : null
             ];
 
@@ -249,20 +251,41 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         ]
     ];
     try {
-        $cfs_q = $pdo->query("SELECT id, job_number, job_type, container_number, dock_ramp, shipper_consignee, customs_status, status, total_packages, total_weight_kg, total_cbm FROM cfs_jobs ORDER BY id DESC LIMIT 12");
+        $cfsTruckByCtr = [];
+        foreach ($trucks as $trRow) {
+            $tc = strtoupper(trim((string)($trRow['container_number'] ?? '')));
+            if ($tc !== '' && !empty($trRow['license_plate'])) {
+                $cfsTruckByCtr[$tc] = strtoupper((string)$trRow['license_plate']);
+            }
+        }
+
+        $cfs_q = $pdo->query("SELECT id, job_number, job_type, container_number, dock_ramp, shipper_consignee, customs_status, status, total_packages, total_weight_kg, total_cbm, tally_notes FROM cfs_jobs ORDER BY id DESC LIMIT 15");
         $cfs_jobs = $cfs_q->fetchAll(PDO::FETCH_ASSOC);
         foreach ($cfs_jobs as $cj) {
             $rmp = strtoupper(trim($cj['dock_ramp'] ?? 'D1'));
+            $jType = strtoupper(trim((string)($cj['job_type'] ?? 'STRIPPING')));
+            $modeLbl = ($jType === 'STUFFING') ? 'AMBIL LCL' : 'BONGKAR LCL';
+            $tPlate = '';
+            if (preg_match('/\[PLAT:([^\]]+)\]/i', (string)($cj['tally_notes'] ?? ''), $pm)) {
+                $tPlate = strtoupper(trim($pm[1]));
+            }
+            if ($tPlate === '' && !empty($cj['container_number'])) {
+                $tPlate = $cfsTruckByCtr[strtoupper((string)$cj['container_number'])] ?? '';
+            }
             if ($cj['status'] === 'IN_PROGRESS' || $cj['status'] === 'HOLD') {
                 $cfs_summary['active_jobs']++;
-                if (isset($cfs_summary['ramps'][$rmp])) {
+                if (isset($cfs_summary['ramps'][$rmp]) && $cfs_summary['ramps'][$rmp]['status'] === 'STANDBY') {
                     $cfs_summary['ramps'][$rmp] = [
                         'ramp' => $rmp,
                         'status' => $cj['status'],
                         'container' => $cj['container_number'],
+                        'truck_plate' => $tPlate ?: 'Truk LCL',
                         'job_number' => $cj['job_number'],
-                        'job_type' => $cj['job_type'],
-                        'packages' => (int)($cj['total_packages'] ?? 0)
+                        'job_type' => $jType,
+                        'mode_label' => $modeLbl,
+                        'party' => $cj['shipper_consignee'] ?: 'Customer LCL',
+                        'packages' => (int)($cj['total_packages'] ?? 0),
+                        'weight_kg' => (float)($cj['total_weight_kg'] ?? 0),
                     ];
                 }
             } elseif ($cj['status'] === 'COMPLETED') {
@@ -281,7 +304,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
                 $cfs_summary['total_cbm'] += (float)($cp['cbm'] ?? 0);
             }
             $sscc = (string)($cp['pallet_sscc'] ?? '');
-            $cp['pallet_code'] = 'PAL-' . substr($sscc, -4);
+            $cp['pallet_code'] = 'LCL-' . substr($sscc, -4);
             $cp['sscc_barcode'] = $sscc;
             $cp['container_number'] = $cp['container_origin'] ?? '-';
             $cp['cargo_description'] = $cp['commodity_name'] ?? 'Kargo LCL';
@@ -292,17 +315,31 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         $cfs_summary['total_weight_kg'] = round($cfs_summary['total_weight_kg'], 1);
         $cfs_summary['total_cbm'] = round($cfs_summary['total_cbm'], 2);
 
+        $seenRamps = [];
         foreach ($cfs_jobs as $cj) {
             if ($cj['status'] !== 'COMPLETED') {
+                $rNo = strtoupper(trim((string)($cj['dock_ramp'] ?: 'D1')));
+                if (isset($seenRamps[$rNo])) continue;
+                $seenRamps[$rNo] = true;
+                $jType = strtoupper(trim((string)($cj['job_type'] ?: 'STRIPPING')));
+                $tPlate = '';
+                if (preg_match('/\[PLAT:([^\]]+)\]/i', (string)($cj['tally_notes'] ?? ''), $pm)) {
+                    $tPlate = strtoupper(trim($pm[1]));
+                }
+                if ($tPlate === '' && !empty($cj['container_number'])) {
+                    $tPlate = $cfsTruckByCtr[strtoupper((string)$cj['container_number'])] ?? 'Truk LCL';
+                }
                 $cfs_containers[] = [
                     'container_number' => $cj['container_number'],
-                    'ramp_no' => $cj['dock_ramp'] ?: 'D1',
-                    'operation_type' => $cj['job_type'] ?: 'STRIPPING',
+                    'truck_plate' => $tPlate ?: 'Truk LCL',
+                    'ramp_no' => $rNo,
+                    'operation_type' => $jType,
+                    'mode_label' => ($jType === 'STUFFING') ? 'AMBIL LCL' : 'BONGKAR LCL',
                     'status' => $cj['status'],
-                    'processed_pallets' => max(1, (int)round(((float)($cj['total_packages'] ?? 30)) / 30)),
-                    'total_pallets' => 8,
-                    'bl_number' => 'HBL-CIDP-' . substr(preg_replace('/\D/', '', $cj['job_number']), -4),
-                    'consignee' => $cj['shipper_consignee'] ?: 'PT Konsolidasi LCL'
+                    'processed_pallets' => max(1, (int)($cj['total_packages'] ?? 24)),
+                    'weight_kg' => (float)($cj['total_weight_kg'] ?? 0),
+                    'bl_number' => 'LCL-' . substr(preg_replace('/\D/', '', $cj['job_number']), -4),
+                    'consignee' => $cj['shipper_consignee'] ?: 'Customer Gudang LCL'
                 ];
             }
         }

@@ -420,7 +420,8 @@ function cidp_ensure_dryport_intermodal_schema(PDO $pdo): void {
     }
 
     $tariffs = [
-        ['LOLO_HANDLING',    'Lift-On / Lift-Off & Gate VGM',             'HANDLING',        'per gerakan',      0, 275000,  375000],
+        ['GATE_IN_PASS',     'Jasa Gate-In Terminal (Auto-Paid Inbound)', 'HANDLING',        'per truk masuk',   0,  50000,   50000],
+        ['LOLO_HANDLING',    'Lift-On / Lift-Off Peti Kemas',             'HANDLING',        'per gerakan',      0, 275000,  425000],
         ['YARD_STORAGE',     'Penumpukan Yard (Masa I s/d Masa II)',      'STORAGE',         'per hari (>Free)', 5,  45000,   75000],
         ['DEMURRAGE_IMPORT', 'Demurrage Kontainer Isi Melewati Free Time','DEMURRAGE',       'per hari (>5 hr)', 5, 350000,  550000],
         ['DETENTION_BOX',    'Detention Kontainer di Luar Melewati Free', 'DETENTION',       'per hari (>5 hr)', 5, 300000,  475000],
@@ -428,10 +429,15 @@ function cidp_ensure_dryport_intermodal_schema(PDO $pdo): void {
         ['EMPTY_REPAIR_MIN', 'Perbaikan Struktur Ringan/Sedang (EOR)',    'CLEANING_REPAIR', 'per estimasi EOR', 0, 650000,  950000],
         ['RAIL_INTERMODAL',  'Angkutan Kereta Intermodal CIDP <-> Priok', 'RAIL_HAULAGE',    'per trip',         0,1250000, 1850000],
     ];
-    $insT = $pdo->prepare("INSERT IGNORE INTO billing_tariffs (tariff_code, service_name, category, unit_label, free_days, rate_20ft, rate_40ft) VALUES (?,?,?,?,?,?,?)");
+    $insT = $pdo->prepare("INSERT INTO billing_tariffs (tariff_code, service_name, category, unit_label, free_days, rate_20ft, rate_40ft)
+        VALUES (?,?,?,?,?,?,?)
+        ON DUPLICATE KEY UPDATE service_name = VALUES(service_name), unit_label = VALUES(unit_label), rate_20ft = VALUES(rate_20ft), rate_40ft = VALUES(rate_40ft)");
     foreach ($tariffs as $tf) {
         $insT->execute($tf);
     }
+    try {
+        $pdo->exec("DELETE FROM billing_tariffs WHERE tariff_code LIKE '%VGM%' OR service_name LIKE '%Timbang%'");
+    } catch (Throwable $e) {}
 
     // Inisialisasi skenario 135 Kontainer (Pre-Gate >100 + Stok Empty Depot)
     try {
@@ -542,6 +548,58 @@ function cidp_accrue_smart_invoice(PDO $pdo, string $containerNumber, array $cha
         cidp_odoo_push_invoice($pdo, $invNo);
     }
     return $invNo;
+}
+
+/**
+ * Tagih otomatis & langsung tandai LUNAS (Auto-Paid) produk Odoo [SRV-GATE-IN] Jasa Gate-In Terminal
+ * hanya pada saat truk melewati Gate-In (Gate-Out tidak dikenakan biaya / Rp 0, dan Timbangan tidak ditagihkan).
+ */
+function cidp_charge_gate_in_auto_paid(PDO $pdo, string $containerNumber, array $opts = []): array {
+    $cn        = strtoupper(trim($containerNumber));
+    $plate     = strtoupper(trim((string)($opts['truck_plate'] ?? '')));
+    $gateLane  = strtoupper(trim((string)($opts['gate_lane'] ?? 'IN-01')));
+    $party     = trim((string)($opts['billable_party'] ?? ''));
+    $baseRate  = max(1000.0, (float)($opts['amount'] ?? 50000.0));
+    $refCtr    = $cn !== '' ? $cn : ($plate !== '' ? ('TRK-' . preg_replace('/[^A-Z0-9]/', '', $plate)) : 'GATE-IN');
+
+    if ($party === '' && $cn !== '') {
+        $stC = $pdo->prepare("SELECT COALESCE(NULLIF(consignee_shipper,''), NULLIF(owner_company,''), 'Mitra Ekspedisi Gate-In') FROM containers WHERE container_number = ? LIMIT 1");
+        $stC->execute([$cn]);
+        $party = (string)($stC->fetchColumn() ?: 'Mitra Ekspedisi Gate-In');
+    }
+    if ($party === '') {
+        $party = $plate !== '' ? ("Armada Truk {$plate}") : 'Mitra Ekspedisi Gate-In';
+    }
+
+    $invNo = 'INV-GIN-' . date('ymd') . '-' . strtoupper(substr(md5($refCtr . '|' . $plate . '|' . microtime(true)), 0, 5));
+    $sub   = round($baseRate, 2);
+    $ppn   = round($sub * 0.11, 2);
+    $tot   = round($sub + $ppn, 2);
+    $svcLabel = 'Jasa Gate-In Terminal [SRV-GATE-IN] (' . $gateLane . ($plate !== '' ? ' • ' . $plate : '') . ')';
+
+    $pdo->prepare("INSERT INTO billing_invoices
+        (invoice_number, container_number, customer_name, billable_party, service_type, invoice_category, lolo_amount, free_time_days, chargeable_days, subtotal, tax_ppn, total_amount, payment_status, payment_method, paid_at, issued_at, created_at)
+        VALUES (?, ?, ?, ?, ?, 'GATE_IN_PASS', ?, 0, 0, ?, ?, ?, 'PAID', 'Auto-Debit Gate-In (e-Pass Inbound)', NOW(), NOW(), NOW())")
+        ->execute([$invNo, $refCtr, $party, $party, $svcLabel, $sub, $sub, $ppn, $tot]);
+
+    $odooRes = ['ok' => false];
+    if (empty($opts['skip_odoo_sync']) && function_exists('cidp_odoo_push_invoice')) {
+        $odooRes = cidp_odoo_push_invoice($pdo, $invNo);
+    }
+
+    cidp_record_event($pdo, 'BILLING_GATE_IN_AUTO_PAID', $refCtr, [
+        'equipment_id'    => $gateLane,
+        'billable_amount' => $tot,
+        'actor_role'      => 'Odoo Auto-Billing Gate-In',
+        'notes'           => "[{$gateLane}] Auto-Charge & Auto-Paid Produk Odoo [SRV-GATE-IN] Jasa Gate-In Terminal ({$invNo}: Rp " . number_format($tot, 0, ',', '.') . " LUNAS). Gate-Out bebas biaya.",
+    ]);
+
+    return [
+        'invoice_number' => $invNo,
+        'total_amount'   => $tot,
+        'odoo_synced'    => !empty($odooRes['ok']),
+        'odoo_move_name' => $odooRes['odoo_move_name'] ?? '',
+    ];
 }
 
 /**
@@ -1586,9 +1644,14 @@ function cidp_seed_intermodal_5flows(PDO $pdo, bool $withActiveOperations = true
 
     // 1. Kereta Intermodal terjadwal di Siding KA
     $pdo->prepare("INSERT INTO trains (train_code, origin, destination, total_wagons, loaded_wagons, status, arrival_time, departure_time) VALUES
-        ('KA 2518', 'Pelabuhan Tanjung Priok (Pasoso)', 'CIDP Cikarang Dry Port', 30, ?, 'arrived', NOW() - INTERVAL 3 HOUR, NULL),
-        ('KA 2519', 'CIDP Cikarang Dry Port', 'Pelabuhan Tanjung Priok (Pasoso)', 30, ?, 'loading', NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 5 HOUR)")
-        ->execute([$withActiveOperations ? 6 : 0, $withActiveOperations ? 4 : 0]);
+        ('KA 2518', 'Pelabuhan Tanjung Priok (Pasoso)', 'CIDP Cikarang Dry Port', 30, ?, ?, NOW() - INTERVAL 3 HOUR, NULL),
+        ('KA 2519', 'CIDP Cikarang Dry Port', 'Pelabuhan Tanjung Priok (Pasoso)', 30, ?, ?, NOW() - INTERVAL 1 HOUR, NOW() + INTERVAL 5 HOUR)")
+        ->execute([
+            $withActiveOperations ? 6 : 0,
+            $withActiveOperations ? 'arrived' : 'scheduled',
+            $withActiveOperations ? 4 : 0,
+            $withActiveOperations ? 'loading' : 'scheduled',
+        ]);
 
     $linesList = [
         ['Maersk Line',           'MAEU', [1, 2]],

@@ -43,19 +43,6 @@
             if (element) element.textContent = replacement;
         }
 
-        function hideStateFlowDiagrams() {
-            const start = leavesWithText('State Machine Kontainer Isi')[0];
-            if (!start) return;
-            let parent = start.parentElement;
-            while (parent && parent !== main) {
-                if (parent.textContent.includes('State Machine Kontainer Kosong')) {
-                    parent.classList.add('hidden');
-                    return;
-                }
-                parent = parent.parentElement;
-            }
-        }
-
         switch (page) {
             case 'beranda': {
                 const flowTitle = findHeading('h2', '5 Alur Operasional Dry Port Intermodal');
@@ -117,11 +104,7 @@
             }
 
             case 'kontainer':
-                rename('Pelacakan Kontainer & Audit Perjalanan', 'Pelacakan Kontainer', 'h1, h2');
-                hideStateFlowDiagrams();
-                hideCopy('Koordinat Yard diisi otomatis oleh DGPS');
-                hideCopy('Seluruh subsistem');
-                hideCopy('Konsep Zero-Entry:');
+                rename('Lacak & Riwayat Kontainer', 'Lacak Kontainer', 'h1, h2');
                 hideCopy('Audit jejak tersertifikasi oleh CIDP YMS Audit Engine.');
                 rename('Kronologi 5 Milestone Perjalanan Kontainer', 'Riwayat Perjalanan', 'h4');
                 break;

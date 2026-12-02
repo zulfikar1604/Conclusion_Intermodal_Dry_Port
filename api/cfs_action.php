@@ -176,79 +176,56 @@ try {
             'message' => "Palet {$sscc} berhasil ditempatkan di {$rackCode} oleh {$cfsEqId} ({$cfsOpNm}) — Master Lokasi & 3D Twin tersinkron.",
             'state' => $state
         ]);
+    } elseif ($action === 'auto_detect_ramp_truck') {
+        $ctr = strtoupper(trim((string)($in['container_number'] ?? '')));
+        if ($ctr === '') {
+            cfs_json_out(['success' => false, 'message' => 'Pilih atau pindai kontainer LCL terlebih dahulu.'], 400);
+        }
+        $resRamp = cidp_cfs_assign_free_ramp_auto($pdo, [
+            'container_number'  => $ctr,
+            'dock_ramp'         => $in['dock_ramp'] ?? null,
+            'truck_plate'       => $in['truck_plate'] ?? '',
+            'job_type'          => $in['job_type'] ?? 'STRIPPING',
+            'shipper_consignee' => $in['shipper_consignee'] ?? '',
+            'bl_number'         => $in['bl_number'] ?? '',
+            'source'            => 'HW-06 Sensor Ultrasonik Rampa',
+        ]);
+        $state = get_live_twin_state($pdo, true);
+        cfs_json_out([
+            'success' => true,
+            'data'    => $resRamp,
+            'message' => "HW-06 Deteksi Rampa {$resRamp['dock_ramp']}: Kontainer {$resRamp['container_number']} (" . ($resRamp['truck_plate'] ?: 'Gate-In') . ") otomatis aktif ({$resRamp['job_number']}) oleh {$resRamp['equipment_id']}!",
+            'state'   => $state,
+        ]);
     } elseif ($action === 'create_cfs_job') {
         $ctr = strtoupper(trim((string)($in['container_number'] ?? '')));
-        $opType = strtoupper(trim((string)($in['operation_type'] ?? $in['job_type'] ?? 'STRIPPING')));
-        if (!in_array($opType, ['STRIPPING', 'STUFFING', 'CROSS_DOCK'], true)) {
-            $opType = 'STRIPPING';
-        }
-        $rawRamp = strtoupper(trim((string)($in['dock_ramp'] ?? $in['dock_bay'] ?? 'D1')));
-        $bay = preg_match('/^D([1-5])$/', $rawRamp) ? $rawRamp : ('D' . max(1, min(5, (int)preg_replace('/\D/', '', $rawRamp) ?: 1)));
         if ($ctr === '') {
             cfs_json_out(['success' => false, 'message' => 'Pilih nomor kontainer LCL terlebih dahulu.'], 400);
         }
-
-        $jobNumber = 'JO-' . ($opType === 'STRIPPING' ? 'STP' : ($opType === 'STUFFING' ? 'STF' : 'CRD')) . '-' . date('ymd') . '-' . mt_rand(100, 999);
-        $party = trim((string)($in['shipper_consignee'] ?? 'Customer Konsolidasi LCL'));
-        $blNo  = trim((string)($in['bl_number'] ?? ('BL-CFS-' . date('His'))));
-        $pdo->prepare("INSERT INTO cfs_jobs (job_number, job_type, container_number, dock_ramp, shipper_consignee, bl_number, total_packages, total_weight_kg, total_cbm, customs_status, status, operator_name, start_time, tally_notes)
-                       VALUES (?, ?, ?, ?, ?, ?, 0, 0, 0, 'SPPB_CLEARED', 'IN_PROGRESS', ?, NOW(), 'Job order dibuka via API CFS.')")
-            ->execute([$jobNumber, $opType, $ctr, $bay, $party, $blNo, $cfsOpNm]);
-        $pdo->prepare("UPDATE containers SET block = 'CFS', status = 'in_yard', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
-            ->execute([$ctr]);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, billable_amount, created_at)
-                       VALUES ('CFS_JOB_START', ?, ?, 'CFS', ?, ?, 150000, NOW())")
-            ->execute([$ctr, $cfsEqId, $cfsOpNm, "Mulai {$opType} LCL {$jobNumber} di Rampa {$bay} oleh {$cfsEqId} ({$cfsOpNm})"]);
-        accrue_billing($pdo, $ctr, "Jasa {$opType} Gudang CFS ({$jobNumber})", 'cfs_amount', 150000);
+        $resJob = cidp_cfs_assign_free_ramp_auto($pdo, [
+            'container_number'  => $ctr,
+            'dock_ramp'         => $in['dock_ramp'] ?? $in['dock_bay'] ?? null,
+            'job_type'          => $in['operation_type'] ?? $in['job_type'] ?? 'STRIPPING',
+            'shipper_consignee' => $in['shipper_consignee'] ?? '',
+            'bl_number'         => $in['bl_number'] ?? '',
+            'source'            => 'Rampa CFS',
+        ]);
         $state = get_live_twin_state($pdo, true);
 
         cfs_json_out([
-            'success' => true,
-            'job_number' => $jobNumber,
-            'message' => "Job {$opType} {$jobNumber} untuk kontainer {$ctr} aktif di Rampa {$bay} ({$cfsEqId} • {$cfsOpNm}).",
-            'state' => $state
+            'success'    => true,
+            'job_number' => $resJob['job_number'],
+            'message'    => "Job {$resJob['job_type']} {$resJob['job_number']} untuk kontainer {$ctr} aktif di Rampa {$resJob['dock_ramp']} ({$resJob['equipment_id']} • {$resJob['operator_name']}).",
+            'state'      => $state
         ]);
     } elseif ($action === 'complete_cfs_job') {
         $jobId = (int)($in['job_id'] ?? 0);
-        $jb = $pdo->prepare("SELECT * FROM cfs_jobs WHERE id = ? LIMIT 1");
-        $jb->execute([$jobId]);
-        $row = $jb->fetch(PDO::FETCH_ASSOC);
-        if (!$row) {
-            cfs_json_out(['success' => false, 'message' => 'Job CFS tidak ditemukan.'], 404);
-        }
-        $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_time = NOW() WHERE id = ?")->execute([$jobId]);
-
-        $destDesc = '';
-        // Jika STRIPPING selesai, kontainer LCL otomatis menjadi EMPTY AVAILABLE di Blok EMPTY Depo Kosong!
-        if (strtoupper((string)$row['job_type']) === 'STRIPPING' && !empty($row['container_number'])) {
-            $cnBox = $row['container_number'];
-            $cMeta = $pdo->prepare("SELECT shipping_line, size_type FROM containers WHERE container_number = ? LIMIT 1");
-            $cMeta->execute([$cnBox]);
-            $cm = $cMeta->fetch(PDO::FETCH_ASSOC) ?: [];
-            $recEmp = function_exists('cidp_recommend_smart_slot')
-                ? cidp_recommend_smart_slot($pdo, [
-                    'load_status'    => 'EMPTY',
-                    'cargo_type'     => 'empty',
-                    'flow_direction' => 'EMPTY_RETURN',
-                    'shipping_line'  => $cm['shipping_line'] ?? 'Maersk Line',
-                    'size_type'      => $cm['size_type'] ?? '40FT HIGH CUBE',
-                ])
-                : ['block' => 'EMPTY', 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => 'EMPTY-B01-R01-T01'];
-            $eBay  = (int)($recEmp['bay'] ?? 1);
-            $eRow  = (int)($recEmp['row'] ?? 1);
-            $eTier = (int)($recEmp['tier'] ?? 1);
-            $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', cargo_type = 'empty', status = 'in_yard', block = 'EMPTY', bay = ?, `row` = ?, tier = ?, customs_status = 'SPPB_CLEARED', do_status = 'NOT_REQUIRED' WHERE container_number = ?")
-                ->execute([$eBay, $eRow, $eTier, $cnBox]);
-            $destDesc = " Kontainer {$cnBox} kini kosong & masuk stok Blok EMPTY ({$recEmp['code']}).";
-        }
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, billable_amount, created_at)
-                       VALUES ('CFS_JOB_DONE', ?, ?, ?, ?, ?, 0, NOW())")
-            ->execute([$row['container_number'] ?: '-', $cfsEqId, (strtoupper((string)$row['job_type']) === 'STRIPPING' ? 'EMPTY' : 'CFS'), $cfsOpNm, "Selesai {$row['job_type']} {$row['job_number']} di Rampa {$row['dock_ramp']}.{$destDesc}"]);
+        $resDone = cidp_cfs_complete_job_unified($pdo, $jobId);
         $state = get_live_twin_state($pdo, true);
 
         cfs_json_out([
             'success' => true,
-            'message' => "Job {$row['job_number']} selesai." . ($destDesc !== '' ? $destDesc : " Stuffing kontainer {$row['container_number']} siap diberangkatkan."),
+            'message' => "Job {$resDone['job_number']} selesai." . ($resDone['extra_desc'] !== '' ? $resDone['extra_desc'] : " Stuffing kontainer {$resDone['container_number']} siap diberangkatkan."),
             'state' => $state
         ]);
     } else {

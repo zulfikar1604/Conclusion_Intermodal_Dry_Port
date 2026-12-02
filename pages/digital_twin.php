@@ -231,25 +231,25 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <option value="RTG-04">RTG-04 (E-RTG Blok C)</option>
                         <option value="RTG-05">RTG-05 (E-RTG Blok D)</option>
                     </optgroup>
-                    <optgroup label="Forklift Gudang CFS &amp; Behandle (4 Unit)">
-                        <option value="FL-01">FL-01 (Forklift 3.5T Timbangan CFS)</option>
-                        <option value="FL-03">FL-03 (Forklift 3.5T Rampa D1-D5)</option>
-                        <option value="FL-04">FL-04 (Reach Truck Rak Aisle A-F)</option>
+                    <optgroup label="Forklift Gudang LCL &amp; Behandle (4 Unit)">
+                        <option value="FL-01">FL-01 (Forklift 3.5T Rampa D1-D5)</option>
+                        <option value="FL-03">FL-03 (Forklift 3.5T Timbangan HW-21)</option>
+                        <option value="FL-04">FL-04 (Forklift Zona Staging LCL)</option>
                         <option value="FL-02">FL-02 (Forklift 5T Behandle Blok E)</option>
                     </optgroup>
                     <optgroup label="Shuttle Terminal Tractor (2 Unit)">
-                        <option value="CDP-TT-01">CDP-TT-01 (Shuttle CFS &harr; Rail)</option>
+                        <option value="CDP-TT-01">CDP-TT-01 (Shuttle LCL &harr; Rail)</option>
                         <option value="CDP-TT-02">CDP-TT-02 (Shuttle Customs &harr; Blok E)</option>
                     </optgroup>
                 </select>
             </div>
 
-            <!-- Tombol Target Zona Cepat (Termasuk Gudang CFS & Behandle) -->
+            <!-- Tombol Target Zona Cepat (Termasuk Gudang LCL & Behandle) -->
             <button type="button" onclick="dispatchEquipmentMoveZone('CFS_DOCK', 145, 308)" class="px-2.5 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-700 font-bold border border-emerald-200 transition cursor-pointer flex items-center gap-1">
-                <i class="fa-solid fa-warehouse text-[10px]"></i><span>Ke Gudang CFS</span>
+                <i class="fa-solid fa-warehouse text-[10px]"></i><span>Ke Rampa LCL</span>
             </button>
             <button type="button" onclick="dispatchEquipmentMoveZone('CFS_RACK', 92, 345)" class="px-2.5 py-1.5 rounded-xl bg-teal-50 hover:bg-teal-100 text-teal-700 font-bold border border-teal-200 transition cursor-pointer flex items-center gap-1">
-                <i class="fa-solid fa-boxes-Packing text-[10px]"></i><span>Ke Rak Palet</span>
+                <i class="fa-solid fa-boxes-packing text-[10px]"></i><span>Ke Staging LCL</span>
             </button>
             <button type="button" onclick="dispatchEquipmentMoveZone('BLOK_A', 270, 220)" class="px-2.5 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-blue-700 font-bold border border-blue-200 transition cursor-pointer flex items-center gap-1">
                 <i class="fa-solid fa-location-dot text-[10px]"></i><span>Blok A</span>
@@ -293,7 +293,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                 <!-- 3D Camera Preset & Theme Controls -->
                 <div id="toolbar3DCameras" class="flex items-center gap-1 flex-wrap">
                     <button type="button" onclick="setTwin3DCamera('overview')" class="px-2 py-1 rounded-lg bg-[#0170b9] text-white text-[10.5px] font-bold transition cursor-pointer" id="camBtn-overview" title="Sudut Drone 35 Hektar">Drone</button>
-                    <button type="button" onclick="setTwin3DCamera('cfs')" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-cfs" title="Zoom Interior Gudang CFS, Forklift FL-01..04 &amp; Rak Palet SSCC">CFS</button>
+                    <button type="button" onclick="setTwin3DCamera('cfs')" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-cfs" title="Zoom Interior Gudang LCL, Rampa D1-D5 (Truk Bongkar &amp; Ambil) &amp; Staging Kargo">LCL</button>
                     <button type="button" onclick="setTwin3DCamera('gate')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-gate" title="Plaza Gate 6-In / 4-Out &amp; Koridor Jarak Yard">Gate</button>
                     <button type="button" onclick="setTwin3DCamera('yard')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-yard" title="Container Yard Blok A-D &amp; E-RTG">Yard</button>
                     <button type="button" onclick="setTwin3DCamera('reefer')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-reefer" title="Reefer Cold Chain &amp; Behandle Blok E">Reefer</button>
@@ -375,7 +375,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'REEFER')" class="px-2 py-0.5 rounded-md bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 transition cursor-pointer"><i class="fa-solid fa-snowflake mr-0.5"></i>Reefer</button>
                         <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'E')" class="px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 transition cursor-pointer">Blok E/DG</button>
                         <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'EMPTY')" class="px-2 py-0.5 rounded-md bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-300 transition cursor-pointer">Empty</button>
-                        <button type="button" onclick="openTwinZoneBlueprint('CFS', 'CFS')" class="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition cursor-pointer"><i class="fa-solid fa-warehouse mr-0.5"></i>Gudang CFS</button>
+                        <button type="button" onclick="openTwinZoneBlueprint('CFS', 'CFS')" class="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition cursor-pointer"><i class="fa-solid fa-warehouse mr-0.5"></i>Gudang LCL</button>
                         <button type="button" onclick="openTwinZoneBlueprint('GATE', 'GATE')" class="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"><i class="fa-solid fa-torii-gate mr-0.5"></i>Gate 10 Lajur</button>
                         <button type="button" onclick="openTwinZoneBlueprint('RAIL', 'RAIL')" class="px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 transition cursor-pointer"><i class="fa-solid fa-train mr-0.5"></i>Rel KA</button>
                     </div>
@@ -595,43 +595,43 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
             </div>
         </div>
 
-        <!-- KARTU 2: GUDANG CFS SSCC-18, CEISA 4.0 & REEFER IOT -->
+        <!-- KARTU 2: GUDANG LCL (BONGKAR & AMBIL), CEISA 4.0 & REEFER IOT -->
         <div class="lg:col-span-4 bg-white rounded-2xl p-4 shadow-xs border border-slate-200/90 flex flex-col justify-between gap-3">
             <div class="flex items-center justify-between border-b border-slate-100 pb-2">
                 <h3 class="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                     <i class="fa-solid fa-warehouse text-emerald-600"></i>
-                    <span>CFS SSCC-18, CEISA &amp; Reefer</span>
+                    <span>Gudang LCL, CEISA &amp; Reefer</span>
                 </h3>
                 <span class="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold">PILAR 2B</span>
             </div>
 
             <div class="space-y-2.5 text-xs flex-1">
-                <!-- Gudang CFS & LCL Pallet Racking Live Telemetry Card -->
+                <!-- Gudang LCL (Rampa Bongkar & Ambil) Live Telemetry Card -->
                 <div class="p-3 rounded-xl bg-emerald-50/50 border border-emerald-200 flex flex-col gap-1.5">
                     <div class="flex items-center justify-between text-[11px] font-mono">
                         <span class="font-bold text-emerald-900 flex items-center gap-1.5">
                             <i class="fa-solid fa-warehouse text-emerald-600"></i>
-                            GUDANG CFS &amp; PALET SSCC-18
+                            GUDANG LCL (BONGKAR &amp; AMBIL)
                         </span>
                         <span id="cfsActiveJobsBadge" class="px-2 py-0.2 rounded text-[9.5px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-300">
-                            <?= (int)($twin_initial['physical']['cfs_summary']['active_jobs'] ?? 0) ?> JOB AKTIF
+                            <?= (int)($twin_initial['physical']['cfs_summary']['active_jobs'] ?? 0) ?> RAMPA AKTIF
                         </span>
                     </div>
                     <div class="flex items-center justify-between text-[11px] font-mono">
-                        <span class="text-slate-600">Palet di Rak (Aisle A-F):</span>
+                        <span class="text-slate-600">Kargo LCL di Gudang:</span>
                         <span id="cfsPalletsInRackText" class="font-bold text-emerald-700">
-                            <?= (int)($twin_initial['physical']['cfs_summary']['pallets_in_rack'] ?? 0) ?> Palet (<?= (int)($twin_initial['physical']['cfs_summary']['pallets_dispatched'] ?? 0) ?> Out)
+                            <?= (int)($twin_initial['physical']['cfs_summary']['pallets_in_rack'] ?? 0) ?> Siap Ambil (<?= (int)($twin_initial['physical']['cfs_summary']['pallets_dispatched'] ?? 0) ?> Diambil)
                         </span>
                     </div>
                     <div class="flex items-center justify-between text-[11px] font-mono">
-                        <span class="text-slate-600">Timbangan Lantai 3T / Vol:</span>
+                        <span class="text-slate-600">Timbangan HW-21 / Vol:</span>
                         <span id="cfsTotalWeightCbmText" class="font-bold text-slate-800">
                             <?= number_format((float)($twin_initial['physical']['cfs_summary']['total_weight_kg'] ?? 0), 0, ',', '.') ?> kg &bull; <?= number_format((float)($twin_initial['physical']['cfs_summary']['total_cbm'] ?? 0), 1, ',', '.') ?> CBM
                         </span>
                     </div>
                     <div class="flex items-center justify-between text-[10.5px] font-mono">
-                        <span class="text-slate-600">Ramp &amp; Forklift Aktif:</span>
-                        <span id="cfsActiveRampsText" class="font-bold text-emerald-800">FL-01, FL-03, FL-04 &bull; Ramp D1-D5</span>
+                        <span class="text-slate-600">Status Pintu D1–D5:</span>
+                        <span id="cfsActiveRampsText" class="font-bold text-emerald-800">Rampa D1–D5 Siaga (Auto HW-06)</span>
                     </div>
                 </div>
 
@@ -1579,21 +1579,20 @@ function buildTwin3DTerminalEnvironment() {
     hqGroup.add(hqBody, hqGlass, hqAccent);
     twinScene.add(hqGroup);
 
-    // 2. GUDANG CFS KONSOLIDASI LCL 4.000 m² — CUTAWAY 3D INTERIOR (Barat: SVG 103, 308)
-    // Mencakup: Lantai Epoxy, Atap & Dinding Kaca Transparan Cutaway, 6 Rak Palet (Aisle A-F),
-    // Timbangan Lantai 3 Ton, dan 5 Loading Dock Ramps (D1-D5)
-    const cfsPos = svgTo3D(103, 308);
+    // 2. GUDANG LCL 4.000 m² — CUTAWAY 3D INTERIOR (Barat: SVG 94, 308)
+    // Mencakup: Lantai Staging Terbuka (tanpa rak bertingkat), Timbangan Lantai 3 Ton, & 5 Rampa D1-D5 (Bongkar/Ambil)
+    const cfsPos = svgTo3D(94, 308);
     const cfsGroup = new THREE.Group();
     cfsGroup.position.set(cfsPos.x, 0, cfsPos.z);
 
-    // Lantai Epoxy Hijau Tua Gudang CFS (30m x 64m) + Marka Jalur Forklift Kuning
+    // Lantai Epoxy Hijau Tua Gudang LCL (30m x 64m) + Marka Jalur Forklift Kuning
     const cfsFloor = new THREE.Mesh(
         new THREE.BoxGeometry(30, 0.28, 64),
         new THREE.MeshStandardMaterial({ color: 0x06382e, roughness: 0.52, metalness: 0.18 })
     );
     cfsFloor.position.y = 0.14;
     cfsFloor.receiveShadow = true;
-    cfsFloor.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang Konsolidasi CFS (Rak Palet & Rampa D1-D5)' };
+    cfsFloor.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang LCL (Rampa Bongkar/Ambil D1-D5 & Lantai Staging)' };
     twinZoneHitMeshes.push(cfsFloor);
     cfsGroup.add(cfsFloor);
 
@@ -1626,13 +1625,13 @@ function buildTwin3DTerminalEnvironment() {
         cfsGroup.add(roofBeam);
     }
 
-    // Atap Skylight & Dinding Kaca Cutaway (Transparan 18% agar seluruh Rak & Forklift terlihat + bisa diklik)
+    // Atap Skylight & Dinding Kaca Cutaway (Transparan 16% agar Lantai Staging & Forklift terlihat + bisa diklik)
     const cfsCutawayWall = new THREE.Mesh(
         new THREE.BoxGeometry(29.6, 8.8, 63.6),
         new THREE.MeshStandardMaterial({ color: 0x0f172a, transparent: true, opacity: 0.16, roughness: 0.18, depthWrite: false })
     );
     cfsCutawayWall.position.y = 4.6;
-    cfsCutawayWall.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang Konsolidasi CFS (Rak Palet & Rampa D1-D5)' };
+    cfsCutawayWall.userData = { zoneType: 'CFS', zoneId: 'CFS', zoneLabel: 'Gudang LCL (Rampa Bongkar/Ambil D1-D5 & Lantai Staging)' };
     twinZoneHitMeshes.push(cfsCutawayWall);
     cfsGroup.add(cfsCutawayWall);
 
@@ -1643,7 +1642,7 @@ function buildTwin3DTerminalEnvironment() {
     cfsWireShell.position.y = 4.6;
     cfsGroup.add(cfsWireShell);
 
-    // Timbangan Lantai 3.0 Ton (Floor Scale) di Dalam Gudang CFS (Dekat Ramp D1-D2)
+    // Timbangan Lantai 3.0 Ton (Floor Scale HW-21) di Dalam Gudang LCL (Dekat Ramp D1-D2)
     const scalePad = new THREE.Mesh(
         new THREE.BoxGeometry(4.5, 0.18, 5.2),
         new THREE.MeshStandardMaterial({ color: 0xfbbf24, metalness: 0.5, roughness: 0.3 })
@@ -1651,7 +1650,7 @@ function buildTwin3DTerminalEnvironment() {
     scalePad.position.set(6.5, 0.32, -21);
     cfsGroup.add(scalePad);
 
-    // 5 Pintu Loading Dock Ramps (D1..D5) di Sisi Timur Gudang CFS (Menghadap Yard)
+    // 5 Pintu Loading Dock Ramps (D1..D5) di Sisi Timur Gudang LCL (Menghadap Yard untuk Truk Bongkar / Ambil)
     const rampMat = new THREE.MeshStandardMaterial({ color: 0x1e293b, metalness: 0.4, roughness: 0.6 });
     const bumperMat = new THREE.MeshStandardMaterial({ color: 0xfacc15 });
     for (let di = 0; di < 5; di++) {
@@ -1663,32 +1662,29 @@ function buildTwin3DTerminalEnvironment() {
         cfsGroup.add(dockPad, dockPortal);
     }
 
-    // 6 Baris Rak Penyimpanan Palet Bertingkat (Multi-Tier Racks: AISLE-A s/d AISLE-F)
-    const rackPostMat = new THREE.MeshStandardMaterial({ color: 0x0284c7, metalness: 0.5, roughness: 0.4 });
-    const rackShelfMat = new THREE.MeshStandardMaterial({ color: 0xf97316, roughness: 0.5 });
-    for (let ai = 0; ai < 6; ai++) {
-        const az = -22 + ai * 8.8;
-        const rackGroup = new THREE.Group();
-        rackGroup.position.set(-5.2, 0, az);
+    // Lantai Terbuka Zona Staging Muatan LCL (Tanpa Rak Bertingkat: Zona Bongkar & Zona Siap Ambil)
+    const stagingZoneConfigs = [
+        { z: -12.5, lenZ: 22.0, fill: 0xf59e0b, border: 0xfbbf24 }, // Utara: Zona Bongkar Masuk
+        { z: 13.5,  lenZ: 24.0, fill: 0x10b981, border: 0x34d399 }  // Selatan: Zona Kargo Siap Diambil
+    ];
+    stagingZoneConfigs.forEach(sz => {
+        const pad = new THREE.Mesh(
+            new THREE.PlaneGeometry(16.5, sz.lenZ),
+            new THREE.MeshBasicMaterial({ color: sz.fill, transparent: true, opacity: 0.14, depthWrite: false })
+        );
+        pad.rotation.x = -Math.PI / 2;
+        pad.position.set(-4.2, 0.31, sz.z);
+        cfsGroup.add(pad);
 
-        [-6.5, -2.2, 2.2, 6.5].forEach(rx => {
-            [-1.1, 1.1].forEach(rz => {
-                const post = new THREE.Mesh(new THREE.BoxGeometry(0.22, 5.4, 0.22), rackPostMat);
-                post.position.set(rx, 2.7, rz);
-                rackGroup.add(post);
-            });
-        });
+        const line = new THREE.LineSegments(
+            new THREE.EdgesGeometry(new THREE.BoxGeometry(16.5, 0.08, sz.lenZ)),
+            new THREE.LineBasicMaterial({ color: sz.border })
+        );
+        line.position.set(-4.2, 0.35, sz.z);
+        cfsGroup.add(line);
+    });
 
-        [0.45, 2.15, 3.85].forEach(ry => {
-            const shelf = new THREE.Mesh(new THREE.BoxGeometry(13.4, 0.14, 2.3), rackShelfMat);
-            shelf.position.set(0, ry, 0);
-            rackGroup.add(shelf);
-        });
-
-        cfsGroup.add(rackGroup);
-    }
-
-    // Grup Dinamis untuk Palet SSCC-18 di Rak & Kontainer di Loading Dock Ramp D1-D5
+    // Grup Dinamis untuk Kargo LCL di Lantai Staging & Truk Sandar di Rampa D1-D5
     twinCfsPalletsGroup = new THREE.Group();
     cfsGroup.add(twinCfsPalletsGroup);
 
@@ -2824,32 +2820,23 @@ function render3DTransitAndRail(physical) {
     }
 }
 
-// Render Palet GS1 SSCC-18 di Rak Aisle A-F & Kontainer di Loading Dock Ramp D1-D5 (3D & 2D)
+// Render Kargo LCL Siap Ambil di Lantai Staging & Truk Bongkar/Ambil di Rampa D1-D5 (3D & 2D)
 function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
-    // 1. Render 3D Pallets inside Cutaway CFS Warehouse Racks
+    // 1. Render Kargo LCL 1-Lapis di Lantai Terbuka Gudang (Tanpa Rak Bertingkat)
     if (twinCfsPalletsGroup) {
         while (twinCfsPalletsGroup.children.length > 0) {
             twinCfsPalletsGroup.remove(twinCfsPalletsGroup.children[0]);
         }
 
-        const aisleIndexMap = { 'A': 0, 'B': 1, 'C': 2, 'D': 3, 'E': 4, 'F': 5 };
-        const inRackPallets = (pallets || []).filter(p => p.status !== 'DISPATCHED');
+        const readyCargo = (pallets || []).filter(p => p.status !== 'DISPATCHED').slice(0, 32);
+        readyCargo.forEach((p, idx) => {
+            const col = idx % 4; // 4 kolom di lantai staging
+            const row = Math.floor(idx / 4); // hingga 8 baris memanjang utara-selatan
+            const rx = -9.8 + col * 3.7;
+            const az = -20.5 + row * 5.8;
+            const ry = 0.32; // rata di lantai gudang (1 level)
 
-        inRackPallets.forEach((p, idx) => {
-            const loc = (p.rack_location || 'AISLE-A-01').toUpperCase();
-            let aisleChar = 'A';
-            const m = loc.match(/AISLE-([A-F])/);
-            if (m && m[1]) aisleChar = m[1];
-            else aisleChar = String.fromCharCode(65 + (idx % 6));
-
-            const ai = aisleIndexMap[aisleChar] !== undefined ? aisleIndexMap[aisleChar] : (idx % 6);
-            const az = -22 + ai * 8.8;
-            const slotInAisle = idx % 6;
-            const rx = -5.2 + ((slotInAisle % 3) - 1) * 3.8;
-            const tierIdx = Math.floor(slotInAisle / 3) % 3;
-            const ry = [0.52, 2.22, 3.92][tierIdx];
-
-            const cargoColors = [0xd97706, 0x10b981, 0x0284c7, 0xf59e0b, 0x8b5cf6];
+            const cargoColors = [0x10b981, 0xd97706, 0x0284c7, 0xf59e0b, 0x059669];
             const palObj = createTwin3DPalletMesh(cargoColors[idx % cargoColors.length]);
             palObj.group.position.set(rx, ry, az);
             palObj.carton.userData = { palletData: p };
@@ -2858,54 +2845,67 @@ function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
         });
     }
 
-    // 2. Render 3D Containers Docked at CFS Loading Ramps D1-D5
+    // 2. Render Truk LCL + Kontainer/Box Kargo Sandar Mundur di Pintu Rampa D1-D5
     if (twinCfsDockBoxesGroup) {
         while (twinCfsDockBoxesGroup.children.length > 0) {
             twinCfsDockBoxesGroup.remove(twinCfsDockBoxesGroup.children[0]);
         }
+        const rampsMap = (cfsSummary && cfsSummary.ramps) ? cfsSummary.ramps : {};
         const activeCfsBoxes = (cfsContainers || []).filter(c => c.status !== 'COMPLETED').slice(0, 5);
         activeCfsBoxes.forEach((c, idx) => {
             const rampNum = parseInt(String(c.ramp_no || '').replace(/\D/g, ''), 10) || (idx + 1);
             const di = Math.max(0, Math.min(4, rampNum - 1));
+            const rCode = `D${di + 1}`;
             const dz = -18 + di * 9.5;
-            const isStuffing = (c.operation_type === 'STUFFING');
-            const boxMesh = createTwin3DContainerBox(10.5, 2.5, 2.4, isStuffing ? 0x0284c7 : 0x059669, true, false);
-            boxMesh.position.set(21.5, 1.45, dz);
-            boxMesh.children.forEach(ch => {
-                ch.userData = { cfsContainerData: c };
-                twinDynamicSlotMeshes.push(ch);
+            const isPickup = (c.operation_type === 'STUFFING');
+            const rInfo = rampsMap[rCode] || {};
+            const enriched = Object.assign({}, c, {
+                ramp_no: rCode,
+                truck_plate: c.truck_plate || rInfo.truck_plate || '-',
+                mode_label: c.mode_label || rInfo.mode_label || (isPickup ? 'AMBIL LCL' : 'BONGKAR LCL')
             });
-            twinCfsDockBoxesGroup.add(boxMesh);
+
+            // Truk mundur menempel ke Rampa D1-D5 (kabin menghadap Timur ke arah Yard, skala rapi di apron)
+            const cabColor = isPickup ? 0x0284c7 : 0xd97706;
+            const boxColor = isPickup ? 0x0ea5e9 : 0xf59e0b;
+            const truckGrp = createCompactRealisticTruck3D(cabColor);
+            truckGrp.position.set(19.2, 0, dz);
+            truckGrp.rotation.y = 0;
+            truckGrp.scale.set(0.76, 0.90, 0.90);
+
+            const boxMesh = createTwin3DContainerBox(12.0, 2.5, 2.38, boxColor, true, false, false);
+            boxMesh.position.set(-0.8, 2.55, 0);
+            truckGrp.add(boxMesh);
+
+            truckGrp.traverse(ch => {
+                if (ch.isMesh) {
+                    ch.userData = { cfsContainerData: enriched };
+                    twinDynamicSlotMeshes.push(ch);
+                }
+            });
+            twinCfsDockBoxesGroup.add(truckGrp);
         });
     }
 
-    // 3. Render 2D SVG Pallets inside #slotsCfsPallets
+    // 3. Render Kargo Staging 2D SVG di #slotsCfsPallets
     const svgCfsGroup = document.getElementById('slotsCfsPallets');
     if (svgCfsGroup) {
         svgCfsGroup.innerHTML = '';
-        const aisleIndexMap = { 'A': 0, 'B': 1, 'C': 2, 'D': 3, 'E': 4, 'F': 5 };
-        const inRack = (pallets || []).filter(p => p.status !== 'DISPATCHED').slice(0, 24);
-        const aisleCounts = { 0: 0, 1: 0, 2: 0, 3: 0, 4: 0, 5: 0 };
-
-        inRack.forEach((p, idx) => {
-            const loc = (p.rack_location || 'AISLE-A-01').toUpperCase();
-            const m = loc.match(/AISLE-([A-F])/);
-            const aisleChar = (m && m[1]) ? m[1] : String.fromCharCode(65 + (idx % 6));
-            const ai = aisleIndexMap[aisleChar] !== undefined ? aisleIndexMap[aisleChar] : (idx % 6);
-            const colInAisle = aisleCounts[ai] % 4;
-            aisleCounts[ai]++;
-
-            const px = 18 + colInAisle * 9.5;
-            const py = (ai * 28) + 10;
+        const ready2D = (pallets || []).filter(p => p.status !== 'DISPATCHED').slice(0, 24);
+        ready2D.forEach((p, idx) => {
+            const col = idx % 4;
+            const row = Math.floor(idx / 4);
+            const px = 16 + col * 10;
+            const py = 12 + row * 26;
 
             const rect = document.createElementNS('http://www.w3.org/2000/svg', 'rect');
             rect.setAttribute('x', px);
             rect.setAttribute('y', py);
-            rect.setAttribute('width', '7.5');
-            rect.setAttribute('height', '9');
+            rect.setAttribute('width', '8');
+            rect.setAttribute('height', '10');
             rect.setAttribute('rx', '1.5');
-            rect.setAttribute('fill', '#f59e0b');
-            rect.setAttribute('stroke', '#fde047');
+            rect.setAttribute('fill', '#10b981');
+            rect.setAttribute('stroke', '#a7f3d0');
             rect.setAttribute('stroke-width', '0.8');
             rect.style.cursor = 'pointer';
             rect.onmouseover = (e) => showCfsPalletTooltip(e, p);
@@ -3443,16 +3443,19 @@ function applyTwinStateUpdate(state, isInitial = false) {
         const wtText = document.getElementById('cfsTotalWeightCbmText');
         const rampText = document.getElementById('cfsActiveRampsText');
 
-        if (jobBadge) jobBadge.textContent = `${cfsSum.active_jobs || 0} JOB AKTIF`;
-        if (palText) palText.textContent = `${cfsSum.pallets_in_rack || 0} Palet (${cfsSum.pallets_dispatched || 0} Out)`;
+        if (jobBadge) jobBadge.textContent = `${cfsSum.active_jobs || 0} RAMPA AKTIF`;
+        if (palText) palText.textContent = `${cfsSum.pallets_in_rack || 0} Siap Ambil (${cfsSum.pallets_dispatched || 0} Diambil)`;
         if (wtText) {
             wtText.textContent = `${Number(cfsSum.total_weight_kg || 0).toLocaleString('id-ID')} kg • ${Number(cfsSum.total_cbm || 0).toFixed(1)} CBM`;
         }
         if (rampText && cfsSum.ramps) {
             const busyRamps = Object.entries(cfsSum.ramps)
                 .filter(([, r]) => r && r.status && r.status !== 'IDLE' && r.status !== 'STANDBY')
-                .map(([rk, r]) => `${rk}:${(r.job_type || r.status) === 'STRIPPING' ? 'STRIP' : 'STUFF'}`);
-            rampText.textContent = busyRamps.length > 0 ? busyRamps.join(' • ') : 'FL-01, FL-03, FL-04 • Ramp D1-D5 Siaga';
+                .map(([rk, r]) => {
+                    const mLbl = (r.job_type || r.status) === 'STRIPPING' ? 'BONGKAR' : 'AMBIL';
+                    return `${rk}:${mLbl}${r.truck_plate ? ' (' + r.truck_plate + ')' : ''}`;
+                });
+            rampText.textContent = busyRamps.length > 0 ? busyRamps.join(' • ') : 'Rampa D1–D5 Siaga Truk Bongkar / Ambil LCL';
         }
     }
 
@@ -4062,11 +4065,12 @@ function rebuildTwinRailBatchQueue(forceReplay = false) {
     if (t2Active && Array.isArray(t2.wagons)) {
         const expPool = activeSlots.filter(s => String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL');
         const emptyWagons = t2.wagons.filter(w => !w.hasDbBox);
-        const maxLoads = Math.min(emptyWagons.length, Math.max(expPool.length, 2), 3);
+        const maxLoads = (expPool.length === 0) ? 0 : Math.min(emptyWagons.length, expPool.length, 3);
         for (let i = 0; i < maxLoads; i++) {
             const w = emptyWagons[i];
             const cand = expPool[i] || null;
-            const cBlk = cand ? String(cand.block || '').toUpperCase() : 'A';
+            if (!cand) continue;
+            const cBlk = String(cand.block || '').toUpperCase();
             const sourceSlot = ['A', 'B', 'C', 'D'].includes(cBlk)
                 ? { block: cBlk, bay: parseInt(cand.bay || '1', 10) || 1, row: parseInt(cand.row || '1', 10) || 1, tier: parseInt(cand.tier || '1', 10) || 1 }
                 : { block: 'A', bay: (i % 3) + 1, row: (i % 4) + 1, tier: 1 };
@@ -4076,7 +4080,7 @@ function rebuildTwinRailBatchQueue(forceReplay = false) {
                 trainCode: 'KA 2519',
                 wagonIdx: w.idx,
                 wagonNo: w.idx + 1,
-                containerNo: cand ? cand.container_number : `EXP-KA2519-0${w.idx + 1}`,
+                containerNo: cand.container_number,
                 targetSvgX: getTwinWagonSvgX(t2, w.idx),
                 sourceSlot
             });
@@ -4755,6 +4759,10 @@ function render3DGateQueueTrucks(extraTrucks, lanesMap) {
     if (!Array.isArray(extraTrucks) || extraTrucks.length === 0) return;
 
     extraTrucks.forEach((t, idx) => {
+        // Truk yang sedang sandar di Rampa Gudang LCL (in_yard + target CFS) dirender langsung di Rampa D1-D5
+        if (t.status === 'in_yard' && String(t.target_block || '').toUpperCase() === 'CFS') {
+            return;
+        }
         const defCode = `IN-0${(idx % 5) + 2}`;
         const laneMeta = TWIN_GATE_LANE_MAP[t.gate_lane] || TWIN_GATE_LANE_MAP[defCode] || TWIN_GATE_LANES[1];
         let svgX = laneMeta.svg_x;
@@ -4858,11 +4866,12 @@ function inspectTwinSlotOrPallet(userData) {
 
     if (userData.palletData) {
         const p = userData.palletData;
-        title.textContent = `PALET CFS • ${p.pallet_code}`;
+        const stLbl = (p.status === 'DISPATCHED') ? 'SUDAH DIAMBIL' : 'SIAP DIAMBIL';
+        title.textContent = `KARGO LCL • ${p.pallet_code}`;
         body.innerHTML = `
+            <div>Status Gudang: <strong class="text-emerald-400">${stLbl}</strong></div>
             <div>GS1 SSCC-18: <strong class="text-amber-300">${p.sscc_barcode || '-'}</strong></div>
-            <div>Kontainer Asal: <strong class="text-white">${p.container_number}</strong></div>
-            <div>Lokasi Rak: <strong class="text-emerald-400">${p.rack_location}</strong></div>
+            <div>Asal / Ref: <strong class="text-white">${p.container_number}</strong></div>
             <div>Kargo: <strong class="text-slate-200">${p.cargo_description}</strong></div>
             <div>Berat / Vol: <strong class="text-cyan-300">${Number(p.weight_kg || 0).toLocaleString('id-ID')} kg • ${p.volume_cbm} CBM</strong></div>
             <div>Pemilik: <strong class="text-white">${p.consignee}</strong></div>
@@ -4870,12 +4879,14 @@ function inspectTwinSlotOrPallet(userData) {
         card.classList.remove('hidden');
     } else if (userData.cfsContainerData) {
         const c = userData.cfsContainerData;
-        title.textContent = `CFS DOCK ${c.ramp_no} • ${c.container_number}`;
+        const mLbl = c.mode_label || (c.operation_type === 'STUFFING' ? 'AMBIL LCL' : 'BONGKAR LCL');
+        title.textContent = `RAMPA ${c.ramp_no} • ${mLbl}`;
         body.innerHTML = `
-            <div>Operasi: <strong class="text-emerald-400">${c.operation_type} (${c.status})</strong></div>
-            <div>Progres Palet: <strong class="text-amber-300">${c.processed_pallets} / ${c.total_pallets} Palet</strong></div>
-            <div>House B/L: <strong class="text-white">${c.bl_number}</strong></div>
-            <div>Consignee: <strong class="text-slate-200">${c.consignee}</strong></div>
+            <div>Truk Sandar: <strong class="text-amber-300">${c.truck_plate || 'Truk LCL'}</strong></div>
+            <div>Kontainer / Ref: <strong class="text-white">${c.container_number}</strong></div>
+            <div>Status Rampa: <strong class="text-emerald-400">${mLbl} (${c.status})</strong></div>
+            <div>Dokumen: <strong class="text-cyan-300">${c.bl_number || '-'}</strong></div>
+            <div>Pemilik Barang: <strong class="text-slate-200">${c.consignee}</strong></div>
         `;
         card.classList.remove('hidden');
     } else if (userData.slotData) {
@@ -4979,7 +4990,9 @@ function onTwinCanvasHover(e) {
                 if (ud.slotData) {
                     hoverEl.textContent = `Kontainer ${ud.slotData.container_number} (Blok ${ud.slotData.block}-${ud.slotData.bay}-${ud.slotData.row}-T${ud.slotData.tier}) • Klik Desain`;
                 } else if (ud.palletData) {
-                    hoverEl.textContent = `Palet ${ud.palletData.pallet_code} (${ud.palletData.rack_location}) • Klik Desain Gudang`;
+                    hoverEl.textContent = `Kargo LCL ${ud.palletData.pallet_code} (Siap Diambil) • Klik Detail Gudang`;
+                } else if (ud.cfsContainerData) {
+                    hoverEl.textContent = `Rampa ${ud.cfsContainerData.ramp_no}: ${ud.cfsContainerData.mode_label || 'LCL'} (${ud.cfsContainerData.truck_plate || ud.cfsContainerData.container_number}) • Klik Detail`;
                 } else if (ud.emptySlotAddr) {
                     hoverEl.textContent = `${ud.emptySlotAddr} • Klik Desain Slot`;
                 } else if (ud.zoneLabel) {
@@ -5202,11 +5215,12 @@ function showCanvasTooltip(e, slot) {
 function showCfsPalletTooltip(e, p) {
     const tooltip = document.getElementById('canvasTooltip');
     if (!tooltip) return;
+    const stLbl = (p.status === 'DISPATCHED') ? 'SUDAH DIAMBIL' : 'SIAP DIAMBIL';
     tooltip.innerHTML = `
-        <div class="font-bold text-emerald-400">${p.pallet_code} • ${p.rack_location}</div>
-        <div class="text-[10px] text-amber-300">SSCC-18: ${p.sscc_barcode || '-'}</div>
-        <div class="text-[10px] text-slate-300">${p.cargo_description} (${Number(p.weight_kg || 0).toLocaleString('id-ID')} kg • ${p.volume_cbm} CBM)</div>
-        <div class="text-[10px] text-slate-400">Kontainer: ${p.container_number} • ${p.consignee}</div>
+        <div class="font-bold text-emerald-400">${escapeHtmlTwin(p.pallet_code || 'LCL')} • ${stLbl}</div>
+        <div class="text-[10px] text-amber-300">SSCC-18: ${escapeHtmlTwin(p.sscc_barcode || '-')}</div>
+        <div class="text-[10px] text-slate-300">${escapeHtmlTwin(p.cargo_description || 'Kargo LCL')} (${Number(p.weight_kg || 0).toLocaleString('id-ID')} kg • ${p.volume_cbm || 0} CBM)</div>
+        <div class="text-[10px] text-slate-400">Asal/Ref: ${escapeHtmlTwin(p.container_number || '-')} • ${escapeHtmlTwin(p.consignee || '-')}</div>
     `;
     tooltip.classList.remove('hidden');
     tooltip.style.left = (e.pageX + 15) + 'px';
@@ -5809,11 +5823,12 @@ function buildBlueprintDetailBannerHtml(payload) {
         const desc = p.commodity_name || p.cargo_description || 'Kargo LCL';
         const wt = p.weight_kg || p.gross_weight_kg || 0;
         const cbm = p.cbm || p.volume_cbm || 0;
+        const isDispatched = (p.status === 'DISPATCHED');
         return `
             <div class="space-y-0.5">
                 <div class="flex items-center gap-2 flex-wrap">
-                    <span class="px-1.5 py-0.2 rounded bg-emerald-400 text-slate-950 font-black text-[9.5px]">RAK TERISI</span>
-                    <strong class="text-amber-300">${escapeHtmlTwin(p.code || p.rack_location || 'RAK CFS')}</strong>
+                    <span class="px-1.5 py-0.2 rounded ${isDispatched ? 'bg-slate-400 text-slate-950' : 'bg-emerald-400 text-slate-950'} font-black text-[9.5px]">${isDispatched ? 'SUDAH DIAMBIL' : 'SIAP DIAMBIL'}</span>
+                    <strong class="text-amber-300">${escapeHtmlTwin(p.pallet_code || p.code || 'STAGING-LCL')}</strong>
                     <span class="text-white font-bold">SSCC: ${escapeHtmlTwin(sscc)}</span>
                 </div>
                 <div class="text-slate-300 text-[10px]">Komoditas: <strong class="text-white">${escapeHtmlTwin(desc)}</strong> • Asal: <strong class="text-cyan-300">${escapeHtmlTwin(p.container_origin || p.container_number || '-')}</strong> • <strong class="text-emerald-300">${Number(wt).toLocaleString('id-ID')} kg (${cbm} CBM)</strong></div>
@@ -5822,13 +5837,14 @@ function buildBlueprintDetailBannerHtml(payload) {
     }
     if (payload.kind === 'CFS_DOCK_OCCUPIED' && payload.data) {
         const d = payload.data;
+        const mLbl = d.mode_label || ((d.job_type || d.operation_type) === 'STUFFING' ? 'AMBIL LCL' : 'BONGKAR LCL');
         return `
             <div class="space-y-0.5">
                 <div class="flex items-center gap-2 flex-wrap">
-                    <span class="px-1.5 py-0.2 rounded bg-orange-400 text-slate-950 font-black text-[9.5px]">RAMPA AKTIF</span>
-                    <strong class="text-white">Dock ${escapeHtmlTwin(d.ramp || d.ramp_no || 'D1')} • ${escapeHtmlTwin(d.container || d.container_number || '-')}</strong>
+                    <span class="px-1.5 py-0.2 rounded ${(d.job_type || d.operation_type) === 'STUFFING' ? 'bg-sky-400 text-slate-950' : 'bg-amber-400 text-slate-950'} font-black text-[9.5px]">${escapeHtmlTwin(mLbl)}</span>
+                    <strong class="text-white">Rampa ${escapeHtmlTwin(d.ramp || d.ramp_no || 'D1')} • Truk: ${escapeHtmlTwin(d.truck_plate || 'Sandar')}</strong>
                 </div>
-                <div class="text-slate-300 text-[10px]">Operasi: <strong class="text-emerald-300">${escapeHtmlTwin(d.job_type || d.operation_type || 'STRIPPING')}</strong> • Job: <strong class="text-amber-300">${escapeHtmlTwin(d.job_number || d.bl_number || '-')}</strong></div>
+                <div class="text-slate-300 text-[10px]">Kontainer/Ref: <strong class="text-emerald-300">${escapeHtmlTwin(d.container || d.container_number || '-')}</strong> • Pemilik: <strong class="text-cyan-300">${escapeHtmlTwin(d.party || d.consignee || '-')}</strong> • Job: <strong class="text-amber-300">${escapeHtmlTwin(d.job_number || d.bl_number || '-')}</strong></div>
             </div>
         `;
     }
@@ -5861,7 +5877,7 @@ function renderZoneSwitcherTabs() {
         { type: 'YARD_BLOCK', id: 'E', label: 'Blok E' },
         { type: 'YARD_BLOCK', id: 'DG', label: 'DG' },
         { type: 'YARD_BLOCK', id: 'EMPTY', label: 'Empty' },
-        { type: 'CFS', id: 'CFS', label: 'Gudang CFS' },
+        { type: 'CFS', id: 'CFS', label: 'Gudang LCL' },
         { type: 'GATE', id: 'GATE', label: 'Gate 10 Lajur' },
         { type: 'RAIL', id: 'RAIL', label: 'Rel KA' }
     ];
@@ -6137,87 +6153,39 @@ function renderYardBlockBlueprint(physical, blkKey) {
     }
 }
 
-// 14B. DESAIN ARSITEKTUR GUDANG CFS LCL (5 LOADING RAMPS D1-D5 + RAK PALET AISLE A-F KOSONG VS TERISI)
+// 14B. DESAIN OPERASIONAL GUDANG LCL (5 PINTU RAMPA D1-D5 BONGKAR/AMBIL + ZONA STAGING KARGO TANPA LAYOUT RAK)
 function renderCfsWarehouseBlueprint(physical) {
     const iconEl = document.getElementById('zbHeaderIcon');
     const titleEl = document.getElementById('zbHeaderTitle');
     const subEl = document.getElementById('zbHeaderSubtitle');
     if (iconEl) {
         iconEl.className = 'w-8 h-8 rounded-xl bg-emerald-600 text-white flex items-center justify-center text-sm shrink-0 shadow-2xs';
-        iconEl.innerHTML = '<i class="fa-solid fa-warehouse"></i>';
+        iconEl.innerHTML = '<i class="fa-solid fa-truck-ramp-box"></i>';
     }
-    if (titleEl) titleEl.textContent = 'Desain Interior Gudang Konsolidasi CFS (4.000 m²)';
-    if (subEl) subEl.textContent = 'Pemetaan Live 5 Pintu Loading Dock (D1-D5) & Rak Palet SSCC-18 (Kosong vs Terisi)';
+    if (titleEl) titleEl.textContent = 'Operasional Gudang LCL — Bongkar & Ambil (4.000 m²)';
+    if (subEl) subEl.textContent = '5 Pintu Rampa D1–D5 (Truk Sandar Langsung) & Daftar Kargo LCL di Lantai Staging';
 
     const cfsSum = physical.cfs_summary || {};
     const rampsMap = cfsSum.ramps || {};
-    const inRackPallets = (physical.cfs_pallets || []).filter(p => p.status !== 'DISPATCHED');
-    const rackGrid = physical.cfs_rack_grid || {};
+    const allPallets = Array.isArray(physical.cfs_pallets) ? physical.cfs_pallets : [];
+    const readyPallets = allPallets.filter(p => p.status !== 'DISPATCHED');
+    const takenPallets = allPallets.filter(p => p.status === 'DISPATCHED');
 
-    // Flatten or synthesize architectural rack cells across 6 Blocks / Aisles (A..F)
-    const rackBlocks = [];
-    const aisleLetters = ['A', 'B', 'C', 'D', 'E', 'F'];
-    const hasMasterLokasi = Object.keys(rackGrid).length > 0;
-
-    // Map pallets by rack_location for fallback overlay
-    const palletByLoc = {};
-    inRackPallets.forEach(p => {
-        if (p.rack_location) palletByLoc[String(p.rack_location).toUpperCase()] = p;
+    let bongkarCount = 0;
+    let ambilCount = 0;
+    ['D1', 'D2', 'D3', 'D4', 'D5'].forEach(rk => {
+        const r = rampsMap[rk];
+        if (r && r.status && r.status !== 'STANDBY' && r.status !== 'IDLE') {
+            if ((r.job_type || '') === 'STUFFING') ambilCount++;
+            else bongkarCount++;
+        }
     });
 
-    let totalRackSlots = 0;
-    let filledRackSlots = 0;
-
-    if (hasMasterLokasi) {
-        Object.keys(rackGrid).sort((a, b) => Number(a) - Number(b)).forEach((blkNum, idx) => {
-            const aisleChar = aisleLetters[idx % 6] || blkNum;
-            const secMap = rackGrid[blkNum] || {};
-            const cells = [];
-            Object.keys(secMap).forEach(sec => {
-                Object.keys(secMap[sec]).sort((a, b) => Number(a) - Number(b)).forEach(rk => {
-                    const cell = Object.assign({}, secMap[sec][rk]);
-                    cell.shortLabel = `B${blkNum}-${sec}-R${rk}`;
-                    totalRackSlots++;
-                    if (cell.filled) filledRackSlots++;
-                    cells.push(cell);
-                });
-            });
-            rackBlocks.push({ id: String(blkNum), title: `BLOK RAK ${blkNum} (AISLE ${aisleChar})`, cells });
-        });
-    } else {
-        for (let ai = 0; ai < 6; ai++) {
-            const ch = aisleLetters[ai];
-            const cells = [];
-            for (let sl = 1; sl <= 6; sl++) {
-                const code = `AISLE-${ch}-0${sl}`;
-                const matched = palletByLoc[code] || null;
-                totalRackSlots++;
-                if (matched) filledRackSlots++;
-                cells.push({
-                    rak: sl,
-                    code: code,
-                    shortLabel: `${ch}-0${sl}`,
-                    filled: Boolean(matched),
-                    pallet_sscc: matched ? (matched.pallet_sscc || matched.sscc_barcode) : null,
-                    commodity_name: matched ? (matched.commodity_name || matched.cargo_description) : null,
-                    container_origin: matched ? (matched.container_origin || matched.container_number) : null,
-                    weight_kg: matched ? (matched.weight_kg || matched.gross_weight_kg || 0) : 0,
-                    cbm: matched ? (matched.cbm || matched.volume_cbm || 0) : 0
-                });
-            }
-            rackBlocks.push({ id: String(ai + 1), title: `AISLE ${ch} (RAK LCL)`, cells });
-        }
-    }
-
-    // If cfs_pallets has items not yet reflected in filledRackSlots count, overlay into earliest empty display slots if needed
-    const emptyRackSlots = Math.max(0, totalRackSlots - filledRackSlots);
-    const activeRampCount = ['D1', 'D2', 'D3', 'D4', 'D5'].filter(rk => rampsMap[rk] && rampsMap[rk].status && rampsMap[rk].status !== 'STANDBY' && rampsMap[rk].status !== 'IDLE').length;
-
     renderBlueprintKpis([
-        { label: 'Total Slot Rak', value: `${totalRackSlots} Rak`, cls: 'bg-slate-50 border-slate-200 text-slate-800' },
-        { label: 'Rak Terisi', value: `${filledRackSlots} Palet`, cls: 'bg-amber-50 border-amber-300 text-amber-900' },
-        { label: 'Rak Kosong', value: `${emptyRackSlots} Kosong`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
-        { label: 'Rampa Dock', value: `${activeRampCount}/5 Aktif`, cls: 'bg-sky-50 border-sky-200 text-sky-800' }
+        { label: 'Rampa Bongkar', value: `${bongkarCount} Pintu`, cls: 'bg-amber-50 border-amber-300 text-amber-900' },
+        { label: 'Rampa Ambil', value: `${ambilCount} Pintu`, cls: 'bg-sky-50 border-sky-300 text-sky-900' },
+        { label: 'Siap Diambil', value: `${readyPallets.length} Kargo`, cls: 'bg-emerald-50 border-emerald-300 text-emerald-800' },
+        { label: 'Sudah Diambil', value: `${takenPallets.length} Kargo`, cls: 'bg-slate-50 border-slate-200 text-slate-700' }
     ]);
 
     // Section 1: 5 Loading Dock Ramps (D1-D5)
@@ -6225,104 +6193,102 @@ function renderCfsWarehouseBlueprint(physical) {
         const rInfo = rampsMap[rCode] || { ramp: rCode, status: 'STANDBY', container: null };
         const isBusy = rInfo.container && rInfo.status !== 'STANDBY' && rInfo.status !== 'IDLE';
         if (isBusy) {
+            const isPickup = (rInfo.job_type === 'STUFFING');
+            const modeBadge = rInfo.mode_label || (isPickup ? 'AMBIL LCL' : 'BONGKAR LCL');
+            const boxBorder = isPickup ? 'border-sky-500 bg-sky-50 hover:bg-sky-100' : 'border-amber-500 bg-amber-50 hover:bg-amber-100';
+            const badgeCls = isPickup ? 'bg-sky-600 text-white' : 'bg-amber-500 text-slate-950';
             const cid = registerZbCellPayload({ kind: 'CFS_DOCK_OCCUPIED', data: rInfo });
             return `
                 <button type="button" onclick="selectBlueprintCellById('${cid}')"
-                    class="p-2 rounded-xl border-2 border-orange-500 bg-orange-50 hover:bg-orange-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[64px]">
+                    class="p-2 rounded-xl border-2 ${boxBorder} text-left transition cursor-pointer flex flex-col justify-between min-h-[76px]">
                     <div class="flex items-center justify-between gap-1">
-                        <span class="font-mono font-black text-[10px] text-orange-900">DOCK ${rCode}</span>
-                        <span class="px-1 py-0.2 rounded bg-orange-500 text-white text-[8px] font-extrabold">${escapeHtmlTwin(rInfo.job_type || 'AKTIF')}</span>
+                        <span class="font-mono font-black text-[10px] text-slate-900">RAMPA ${rCode}</span>
+                        <span class="px-1.5 py-0.2 rounded ${badgeCls} text-[7.5px] font-black">${escapeHtmlTwin(modeBadge)}</span>
                     </div>
-                    <div class="font-mono font-extrabold text-[10px] text-slate-900 truncate mt-1">${escapeHtmlTwin(rInfo.container)}</div>
-                    <div class="text-[8.5px] font-mono text-orange-800">TERISI • ${escapeHtmlTwin(rInfo.status)}</div>
+                    <div class="font-mono font-extrabold text-[10px] text-slate-900 truncate mt-1"><i class="fa-solid fa-truck text-slate-600 mr-1"></i>${escapeHtmlTwin(rInfo.truck_plate || 'Truk Sandar')}</div>
+                    <div class="text-[8.5px] font-mono text-slate-600 truncate">${escapeHtmlTwin(rInfo.container)}</div>
                 </button>
             `;
         }
         const cid = registerZbCellPayload({
             kind: 'SLOT_EMPTY',
-            addr: `Pintu Loading Dock Gudang CFS ${rCode} (KOSONG)`,
-            note: 'Rampa dock kosong & hidrolik leveler standby — siap sandar kontainer Stripping / Stuffing.'
+            addr: `Pintu Rampa Gudang LCL ${rCode} (SIAGA)`,
+            note: 'Rampa dock kosong & sensor ultrasonik HW-06 siaga — siap menerima truk Bongkar LCL atau Ambil LCL langsung dari Gate-In.'
         });
         return `
             <button type="button" onclick="selectBlueprintCellById('${cid}')"
-                class="p-2 rounded-xl border border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[64px]">
-                <span class="font-mono font-black text-[10px] text-slate-700">DOCK ${rCode}</span>
-                <span class="text-[9px] font-extrabold text-emerald-700 mt-0.5">KOSONG</span>
-                <span class="text-[8px] font-mono text-slate-400">Standby</span>
+                class="p-2 rounded-xl border border-dashed border-emerald-400 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[76px]">
+                <span class="font-mono font-black text-[10px] text-slate-700">RAMPA ${rCode}</span>
+                <span class="text-[9px] font-extrabold text-emerald-700 mt-0.5">SIAGA</span>
+                <span class="text-[8px] font-mono text-slate-400">Siap Sandar Truk</span>
             </button>
         `;
     }).join('');
 
-    // Filter tabs for CFS Rack Blocks
-    const selBlk = activeZoneBlueprintState.selectedCfsBlock || 'ALL';
-    const filterPills = [{ id: 'ALL', label: 'Semua Blok' }]
-        .concat(rackBlocks.map(b => ({ id: b.id, label: `Blok ${b.id}` })))
-        .map(f => `<button type="button" onclick="selectBlueprintCfsBlock('${f.id}')" class="px-2 py-0.5 rounded-md text-[9.5px] font-mono font-bold border cursor-pointer ${selBlk === f.id ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">${f.label}</button>`)
-        .join('');
+    // Section 2: Lantai Staging Kargo LCL (Siap Diambil vs Sudah Diambil)
+    const selMode = activeZoneBlueprintState.selectedCfsBlock || 'READY';
+    const filterPills = [
+        { id: 'READY', label: `Siap Diambil (${readyPallets.length})` },
+        { id: 'TAKEN', label: `Sudah Diambil (${takenPallets.length})` },
+        { id: 'ALL',   label: `Semua (${allPallets.length})` }
+    ].map(f => `<button type="button" onclick="selectBlueprintCfsBlock('${f.id}')" class="px-2 py-0.5 rounded-md text-[9.5px] font-mono font-bold border cursor-pointer ${selMode === f.id ? 'bg-emerald-600 text-white border-emerald-600' : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'}">${f.label}</button>`).join('');
 
-    const visibleRackBlocks = rackBlocks.filter(b => selBlk === 'ALL' || b.id === selBlk);
-    const racksHtml = visibleRackBlocks.map(blk => {
-        const blkFilled = blk.cells.filter(c => c.filled).length;
-        const blkEmpty = blk.cells.length - blkFilled;
-        const cellsHtml = blk.cells.map(cell => {
-            const flash = (cell.pallet_sscc && recentChangedKeys.has(`PAL:${cell.pallet_sscc}`)) || recentChangedKeys.has(`RACK:${String(cell.code || '').toUpperCase()}`);
+    const shownCargo = selMode === 'TAKEN'
+        ? takenPallets
+        : (selMode === 'ALL' ? allPallets : readyPallets);
+
+    let cargoCardsHtml = '';
+    if (shownCargo.length === 0) {
+        cargoCardsHtml = `
+            <div class="col-span-full py-6 text-center text-[10.5px] text-slate-500 bg-slate-50 rounded-xl border border-dashed border-slate-300">
+                Belum ada muatan LCL pada kategori ini. Truk yang selesai <strong>Bongkar LCL</strong> di Rampa D1–D5 otomatis menghasilkan kargo <strong>Siap Diambil</strong>.
+            </div>
+        `;
+    } else {
+        cargoCardsHtml = shownCargo.slice(0, 24).map(p => {
+            const isDone = (p.status === 'DISPATCHED');
+            const sscc = p.sscc_barcode || p.pallet_sscc || '';
+            const flash = (sscc && recentChangedKeys.has(`PAL:${sscc}`));
             const flashCls = flash ? 'twin-slot-live-flash ring-2 ring-cyan-400' : '';
-            if (cell.filled) {
-                const cid = registerZbCellPayload({ kind: 'CFS_PALLET_OCCUPIED', data: cell });
-                return `
-                    <button type="button" onclick="selectBlueprintCellById('${cid}')"
-                        class="p-1.5 rounded-lg border-2 border-amber-500 bg-amber-50 hover:bg-amber-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[48px] ${flashCls}">
-                        <div class="flex items-center justify-between gap-1">
-                            <span class="text-[8.5px] font-mono font-black text-amber-950">${escapeHtmlTwin(cell.shortLabel)}</span>
-                            <span class="px-1 rounded bg-amber-500 text-slate-950 text-[7.5px] font-black">TERISI</span>
-                        </div>
-                        <div class="text-[9px] font-mono font-bold text-slate-800 truncate mt-0.5">${escapeHtmlTwin(cell.commodity_name || 'Palet SSCC')}</div>
-                        <div class="text-[8px] font-mono text-slate-500 truncate">${cell.pallet_sscc ? 'SSCC ..' + String(cell.pallet_sscc).slice(-6) : ''}</div>
-                    </button>
-                `;
-            }
-            const cid = registerZbCellPayload({
-                kind: 'SLOT_EMPTY',
-                addr: `Rak Gudang CFS ${cell.code || cell.shortLabel} (KOSONG)`,
-                note: 'Slot rak palet kosong — siap penyimpanan palet LCL berlabel GS1 SSCC-18 oleh Forklift FL-04.'
-            });
+            const cid = registerZbCellPayload({ kind: 'CFS_PALLET_OCCUPIED', data: p });
             return `
                 <button type="button" onclick="selectBlueprintCellById('${cid}')"
-                    class="p-1.5 rounded-lg border border-dashed border-emerald-400/90 bg-white hover:bg-emerald-50 text-center transition cursor-pointer flex flex-col items-center justify-center min-h-[48px] ${flashCls}">
-                    <span class="text-[8.5px] font-mono font-bold text-slate-600">${escapeHtmlTwin(cell.shortLabel)}</span>
-                    <span class="text-[9px] font-black text-emerald-700">KOSONG</span>
+                    class="p-2 rounded-xl border ${isDone ? 'border-slate-200 bg-slate-50 text-slate-500' : 'border-2 border-emerald-500 bg-emerald-50/70 hover:bg-emerald-100 text-slate-900'} text-left transition cursor-pointer flex flex-col justify-between min-h-[64px] ${flashCls}">
+                    <div class="flex items-center justify-between gap-1">
+                        <span class="text-[9px] font-mono font-black">${escapeHtmlTwin(p.pallet_code || 'LCL')}</span>
+                        <span class="px-1.5 py-0.2 rounded ${isDone ? 'bg-slate-300 text-slate-700' : 'bg-emerald-600 text-white'} text-[7.5px] font-black">${isDone ? 'DIAMBIL' : 'SIAP AMBIL'}</span>
+                    </div>
+                    <div class="text-[9.5px] font-bold truncate mt-0.5">${escapeHtmlTwin(p.cargo_description || 'Muatan LCL')}</div>
+                    <div class="flex items-center justify-between text-[8px] font-mono text-slate-500 mt-0.5">
+                        <span class="truncate">${escapeHtmlTwin(p.container_number || '-')}</span>
+                        <span>${Number(p.weight_kg || 0).toLocaleString('id-ID')} kg</span>
+                    </div>
                 </button>
             `;
         }).join('');
-
-        return `
-            <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
-                <div class="flex items-center justify-between text-[10px] font-mono">
-                    <strong class="text-slate-800">${escapeHtmlTwin(blk.title)}</strong>
-                    <span><strong class="text-amber-700">${blkFilled} Terisi</strong> &bull; <strong class="text-emerald-700">${blkEmpty} Kosong</strong></span>
-                </div>
-                <div class="grid grid-cols-3 sm:grid-cols-4 gap-1.5">${cellsHtml}</div>
-            </div>
-        `;
-    }).join('');
+    }
 
     const vp = document.getElementById('zbBlueprintViewport');
     if (vp) {
         vp.innerHTML = `
             <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-1.5">
                 <div class="flex items-center justify-between">
-                    <span class="text-[10.5px] font-extrabold uppercase text-slate-800"><i class="fa-solid fa-truck-ramp-box text-orange-600 mr-1"></i>1. Pintu Rampa Loading Dock (D1 s/d D5)</span>
-                    <span class="text-[9.5px] font-mono text-slate-500">Sisi Timur Gudang</span>
+                    <span class="text-[10.5px] font-extrabold uppercase text-slate-800"><i class="fa-solid fa-truck-ramp-box text-amber-600 mr-1"></i>1. Pintu Rampa Gudang LCL (D1 s/d D5 — Bongkar & Ambil)</span>
+                    <span class="text-[9.5px] font-mono text-slate-500">Auto-Detect HW-06</span>
                 </div>
                 <div class="grid grid-cols-2 sm:grid-cols-5 gap-1.5">${rampsHtml}</div>
             </div>
 
-            <div class="space-y-2">
-                <div class="flex items-center justify-between gap-2 flex-wrap px-0.5">
-                    <span class="text-[10.5px] font-extrabold uppercase text-emerald-900"><i class="fa-solid fa-boxes-stacked text-emerald-600 mr-1"></i>2. Denah Slot Rak Palet Multi-Tier (Kosong vs Terisi)</span>
+            <div class="bg-white/95 rounded-xl p-2.5 border border-slate-200 space-y-2">
+                <div class="flex items-center justify-between gap-2 flex-wrap">
+                    <span class="text-[10.5px] font-extrabold uppercase text-emerald-900"><i class="fa-solid fa-boxes-packing text-emerald-600 mr-1"></i>2. Zona Staging Muatan LCL di Lantai Gudang</span>
                     <div class="flex items-center gap-1 flex-wrap">${filterPills}</div>
                 </div>
-                <div class="space-y-2">${racksHtml}</div>
+                <div class="grid grid-cols-2 sm:grid-cols-3 gap-1.5">${cargoCardsHtml}</div>
+                <div class="pt-1 border-t border-slate-100 flex items-center justify-between text-[9.5px] text-slate-500">
+                    <span>Alur: <strong>Gate-In Truk LCL</strong> &rarr; <strong>Rampa D1–D5 (Bongkar / Ambil)</strong> &rarr; <strong>Gate-Out</strong></span>
+                    <a href="dashboard.php?page=cfs" class="font-bold text-[#004b87] hover:underline">Buka Halaman Gudang LCL &rarr;</a>
+                </div>
             </div>
         `;
     }
@@ -6620,7 +6586,11 @@ function initTwinDeepLinking() {
 // Start 3D WebGL Digital Twin & SSE Stream on DOM Ready
 document.addEventListener('DOMContentLoaded', function() {
     initTwinWebGL();
-    applyTwinStateUpdate(currentTwinState, true);
+    try {
+        applyTwinStateUpdate(currentTwinState, true);
+    } catch (err) {
+        console.error('[Twin Initial Update]', err);
+    }
     initTwinStream();
     runTwinMasterRenderLoop();
     initTwinDeepLinking();

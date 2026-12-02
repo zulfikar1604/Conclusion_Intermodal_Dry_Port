@@ -288,6 +288,104 @@ if (!function_exists('cidp_odoo_find_or_create_partner')) {
     }
 }
 
+if (!function_exists('cidp_odoo_ensure_gate_in_product')) {
+    /**
+     * Pastikan katalog produk di Odoo memiliki 'Jasa Gate-In Terminal' (SRV-GATE-IN)
+     * dan produk lama 'Timbangan VGM' diganti menjadi 'Jasa Gate-In Terminal'.
+     */
+    function cidp_odoo_ensure_gate_in_product(): ?int {
+        static $cachedGateInProdId = null;
+        if ($cachedGateInProdId !== null) {
+            return $cachedGateInProdId > 0 ? $cachedGateInProdId : null;
+        }
+
+        // 1. Jika masih ada product.template bertuliskan Timbangan / VGM, ganti langsung jadi Jasa Gate-In Terminal
+        $legacy = cidp_odoo_call_kw('product.template', 'search_read', [
+            ['|', ['name', 'ilike', 'Timbangan'], ['name', 'ilike', 'VGM']]
+        ], ['fields' => ['id', 'name'], 'limit' => 5, 'context' => ['active_test' => false]]);
+        if ($legacy['ok'] && !empty($legacy['result'])) {
+            foreach ($legacy['result'] as $lt) {
+                cidp_odoo_call_kw('product.template', 'write', [[(int)$lt['id']], [
+                    'name'             => 'Jasa Gate-In Terminal',
+                    'default_code'     => 'SRV-GATE-IN',
+                    'list_price'       => 50000.0,
+                    'type'             => 'service',
+                    'active'           => true,
+                    'description_sale' => 'Biaya akses masuk gerbang otomatis (e-Gate Pass Inbound CIDP) — langsung ter-charge & lunas saat Gate-In (Gate-Out Rp 0).',
+                ]]);
+            }
+        }
+
+        // 2. Cari product.product SRV-GATE-IN / Jasa Gate-In Terminal
+        $sr = cidp_odoo_call_kw('product.product', 'search_read', [
+            ['|', ['default_code', '=', 'SRV-GATE-IN'], ['name', 'ilike', 'Gate-In']]
+        ], ['fields' => ['id', 'name', 'default_code'], 'limit' => 1]);
+        if ($sr['ok'] && !empty($sr['result'][0]['id'])) {
+            $cachedGateInProdId = (int)$sr['result'][0]['id'];
+            return $cachedGateInProdId;
+        }
+
+        // 3. Jika belum ada sama sekali, buat product.product baru di Odoo
+        $cr = cidp_odoo_call_kw('product.product', 'create', [[
+            'name'             => 'Jasa Gate-In Terminal',
+            'default_code'     => 'SRV-GATE-IN',
+            'list_price'       => 50000.0,
+            'type'             => 'service',
+            'description_sale' => 'Biaya akses masuk gerbang otomatis (e-Gate Pass Inbound CIDP) — langsung ter-charge & lunas saat Gate-In (Gate-Out Rp 0).',
+        ]]);
+        if ($cr['ok']) {
+            $newPid = is_array($cr['result']) ? (int)($cr['result'][0] ?? 0) : (int)$cr['result'];
+            if ($newPid > 0) {
+                $cachedGateInProdId = $newPid;
+                return $cachedGateInProdId;
+            }
+        }
+
+        $cachedGateInProdId = 0;
+        return null;
+    }
+}
+
+if (!function_exists('cidp_odoo_resolve_product_id')) {
+    /**
+     * Petakan kategori tagihan YMS ke ID product.product di Odoo Cloud
+     */
+    function cidp_odoo_resolve_product_id(string $invoiceCategory, string $serviceDesc = ''): ?int {
+        static $prodMap = null;
+        $cat = strtoupper(trim($invoiceCategory));
+        $descLow = strtolower($serviceDesc);
+
+        if ($cat === 'GATE_IN_PASS' || strpos($descLow, 'gate-in') !== false || strpos($descLow, 'gate in') !== false) {
+            return cidp_odoo_ensure_gate_in_product();
+        }
+
+        if ($prodMap === null) {
+            $prodMap = [];
+            $sr = cidp_odoo_call_kw('product.product', 'search_read', [
+                [['active', '=', true]]
+            ], ['fields' => ['id', 'name', 'default_code', 'list_price', 'type'], 'limit' => 30]);
+            if ($sr['ok'] && is_array($sr['result'])) {
+                foreach ($sr['result'] as $pr) {
+                    if (($pr['type'] ?? '') !== 'service' && (float)($pr['list_price'] ?? 0) <= 0) continue;
+                    $nm = strtolower((string)($pr['name'] ?? '') . ' ' . (string)($pr['default_code'] ?? ''));
+                    $pid = (int)($pr['id'] ?? 0);
+                    if ($pid <= 0) continue;
+                    if (strpos($nm, 'gate-in') !== false || strpos($nm, 'srv-gate-in') !== false) $prodMap['GATE_IN'] = $pid;
+                    elseif (strpos($nm, '20ft') !== false) $prodMap['LOLO_20'] = $pid;
+                    elseif (strpos($nm, '40ft') !== false && (float)($pr['list_price'] ?? 0) > 0) $prodMap['LOLO_40'] = $pid;
+                    elseif (strpos($nm, 'reefer') !== false) $prodMap['REEFER'] = $pid;
+                    elseif (strpos($nm, 'storage') !== false) $prodMap['STORAGE'] = $pid;
+                }
+            }
+        }
+
+        if ($cat === 'REEFER_MONITORING') return $prodMap['REEFER'] ?? null;
+        if ($cat === 'DEMURRAGE_STORAGE') return $prodMap['STORAGE'] ?? null;
+        if (strpos($descLow, '20') !== false && isset($prodMap['LOLO_20'])) return $prodMap['LOLO_20'];
+        return $prodMap['LOLO_40'] ?? ($prodMap['LOLO_20'] ?? null);
+    }
+}
+
 if (!function_exists('cidp_odoo_queue_dlq_failure')) {
     function cidp_odoo_queue_dlq_failure(PDO $pdo, string $invoiceNumber, string $containerNo, string $reason): void {
         try {
@@ -368,18 +466,24 @@ if (!function_exists('cidp_odoo_push_invoice')) {
                 $invDate = substr((string)($inv['issued_at'] ?? ($inv['created_at'] ?? date('Y-m-d'))), 0, 10);
                 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invDate)) $invDate = date('Y-m-d');
 
+                $odooProdId = cidp_odoo_resolve_product_id((string)($inv['invoice_category'] ?? ''), $serviceDesc);
+                $lineVals = [
+                    'name'       => "[{$containerNo}] {$serviceDesc}",
+                    'quantity'   => 1.0,
+                    'price_unit' => $totalAmt,
+                    'tax_ids'    => [[6, 0, []]],
+                ];
+                if ($odooProdId && $odooProdId > 0) {
+                    $lineVals['product_id'] = $odooProdId;
+                }
+
                 $createVals = [
                     'move_type'        => 'out_invoice',
                     'partner_id'       => $partnerId,
                     'ref'              => $invoiceNumber,
                     'invoice_origin'   => 'CIDP-YMS:' . $containerNo,
                     'invoice_date'     => $invDate,
-                    'invoice_line_ids' => [[0, 0, [
-                        'name'       => "[{$containerNo}] {$serviceDesc} (Termasuk PPN/Tarif CIDP)",
-                        'quantity'   => 1.0,
-                        'price_unit' => $totalAmt,
-                        'tax_ids'    => [[6, 0, []]],
-                    ]]],
+                    'invoice_line_ids' => [[0, 0, $lineVals]],
                 ];
 
                 $cr = cidp_odoo_call_kw('account.move', 'create', [[$createVals]]);

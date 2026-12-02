@@ -1044,6 +1044,51 @@ function cidp_recommend_yard_slot(PDO $pdo, array $container, ?string $preferred
 }
 
 /**
+ * Cari satu slot kosong tervalidasi pada blok CY target untuk alokasi otomatis (Behandle Blok E, Reefer, Buffer D, dll.).
+ */
+function yard_find_open_slot(PDO $pdo, string $block = 'A', ?string $excludeContainer = null): array {
+    $blkKey = yard_normalize_block_key($block);
+    $rec = cidp_recommend_yard_slot($pdo, [
+        'container_number' => (string)$excludeContainer,
+        'gross_weight_kg'  => 20000,
+    ], $blkKey);
+    if (!empty($rec['ok'])) {
+        return $rec;
+    }
+
+    $cat = yard_block_catalog();
+    $cfg = $cat[$blkKey] ?? $cat['A'];
+    for ($t = 1; $t <= max(3, (int)$cfg['tiers']); $t++) {
+        for ($b = 1; $b <= max(4, (int)$cfg['bays']); $b++) {
+            for ($r = 1; $r <= max(2, (int)$cfg['rows']); $r++) {
+                $val = yard_validate_slot($pdo, $blkKey, $b, $r, $t, $excludeContainer);
+                if (!empty($val['ok'])) {
+                    return [
+                        'ok'     => true,
+                        'block'  => $val['block'],
+                        'bay'    => $val['bay'],
+                        'row'    => $val['row'],
+                        'tier'   => $val['tier'],
+                        'code'   => $val['code'],
+                        'reason' => "Slot alternatif tersedia pada {$val['code']}.",
+                    ];
+                }
+            }
+        }
+    }
+
+    return [
+        'ok'     => false,
+        'block'  => $blkKey,
+        'bay'    => '01',
+        'row'    => '01',
+        'tier'   => '01',
+        'code'   => "{$blkKey}-B01-R01-T01",
+        'reason' => "Fallback koordinat dasar Blok {$blkKey}.",
+    ];
+}
+
+/**
  * Mengembalikan peta koordinat slot yang terisi / sudah dipesan serta daftar slot kosong murni per blok
  * sehingga dropdown slotting hanya menampilkan slot yang benar-benar tersedia.
  */
@@ -1415,5 +1460,361 @@ function cidp_resolve_block_operator(PDO $pdo, string $blockCode, ?string $expli
         'operator_name' => $opNm,
         'rule_eq'       => $rule['equipment_id'],
         'rule_op'       => $rule['operator_name'],
+    ];
+}
+
+// =============================================================================
+// OTOMASI RAMPA GUDANG CFS (HW-06 ULTRASONIK & FL-01..04) - END TO END
+// =============================================================================
+function cidp_cfs_find_free_ramp(PDO $pdo, ?string $preferredRamp = null): string {
+    $allRamps = ['D1', 'D2', 'D3', 'D4', 'D5'];
+    $busy = [];
+    try {
+        $rows = $pdo->query("SELECT DISTINCT UPPER(TRIM(dock_ramp)) FROM cfs_jobs WHERE status IN ('IN_PROGRESS','PENDING','HOLD') AND COALESCE(dock_ramp,'') <> ''")->fetchAll(PDO::FETCH_COLUMN);
+        foreach ($rows as $r) {
+            if ($r !== '') $busy[$r] = true;
+        }
+    } catch (Throwable $e) {}
+
+    $pref = strtoupper(trim((string)$preferredRamp));
+    if (in_array($pref, $allRamps, true) && !isset($busy[$pref])) {
+        return $pref;
+    }
+    foreach ($allRamps as $d) {
+        if (!isset($busy[$d])) return $d;
+    }
+    return in_array($pref, $allRamps, true) ? $pref : 'D1';
+}
+
+function cidp_cfs_assign_free_ramp_auto(PDO $pdo, array $ctx): array {
+    $ctr = strtoupper(trim((string)($ctx['container_number'] ?? '')));
+    if ($ctr === '') {
+        $ctr = 'LCL-' . date('His') . '-' . rand(10, 99);
+    }
+
+    $cfsRule = cidp_resolve_block_operator($pdo, 'CFS');
+    $cfsEqId = $cfsRule['equipment_id'] ?: 'FL-01';
+    $cfsOpNm = $cfsRule['operator_name'] ?: 'Ahmad Fauzi';
+
+    $cStmt = $pdo->prepare("SELECT booking_bl_number, consignee_shipper, owner_company, gross_weight_kg FROM containers WHERE container_number = ? LIMIT 1");
+    $cStmt->execute([$ctr]);
+    $cRow = $cStmt->fetch(PDO::FETCH_ASSOC) ?: [];
+
+    $plate = strtoupper(trim((string)($ctx['truck_plate'] ?? '')));
+    if ($plate === '') {
+        $tStmt = $pdo->prepare("SELECT license_plate FROM trucks WHERE container_number = ? AND status <> 'gate_out' ORDER BY id DESC LIMIT 1");
+        $tStmt->execute([$ctr]);
+        $plate = strtoupper(trim((string)($tStmt->fetchColumn() ?: '')));
+    }
+    if ($plate === '') {
+        $pStmt = $pdo->prepare("SELECT truck_plate FROM preadvice WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+        $pStmt->execute([$ctr]);
+        $plate = strtoupper(trim((string)($pStmt->fetchColumn() ?: '')));
+    }
+
+    $rawJobType = strtoupper(trim((string)($ctx['job_type'] ?? 'STRIPPING')));
+    if ($rawJobType === 'PICKUP' || $rawJobType === 'AMBIL' || $rawJobType === 'OUTBOUND') {
+        $jobType = 'STUFFING';
+    } elseif (!in_array($rawJobType, ['STRIPPING', 'STUFFING', 'CROSS_DOCK'], true)) {
+        $jobType = 'STRIPPING';
+    } else {
+        $jobType = $rawJobType;
+    }
+    $isPickupMode = ($jobType === 'STUFFING');
+
+    $party  = trim((string)($ctx['shipper_consignee'] ?? $cRow['consignee_shipper'] ?? $cRow['owner_company'] ?? 'Customer Gudang LCL'));
+    $blNo   = trim((string)($ctx['bl_number'] ?? $cRow['booking_bl_number'] ?? ('LCL-' . substr($ctr, 0, 8))));
+    $pkgs   = max(1, (int)($ctx['total_packages'] ?? 24));
+    $wtKg   = (float)($ctx['total_weight_kg'] ?? ($cRow['gross_weight_kg'] ?: 8500));
+    $cbm    = (float)($ctx['total_cbm'] ?? round(max(1.2, $wtKg / 350), 2));
+    $source = trim((string)($ctx['source'] ?? 'HW-06 Sensor Ultrasonik Rampa'));
+    $modeLbl = $isPickupMode ? 'AMBIL LCL' : 'BONGKAR LCL';
+    $plateTag = $plate !== '' ? "[PLAT:{$plate}] " : '';
+
+    // Cek apakah kontainer/kode kargo sudah memiliki job CFS terbuka
+    $chkEx = $pdo->prepare("SELECT * FROM cfs_jobs WHERE container_number = ? AND status IN ('PENDING','IN_PROGRESS') ORDER BY id DESC LIMIT 1");
+    $chkEx->execute([$ctr]);
+    $exJob = $chkEx->fetch(PDO::FETCH_ASSOC);
+
+    if ($exJob) {
+        $ramp = (!empty($ctx['dock_ramp']) && preg_match('/^D[1-5]$/i', (string)$ctx['dock_ramp']))
+            ? strtoupper((string)$ctx['dock_ramp'])
+            : (preg_match('/^D[1-5]$/i', (string)$exJob['dock_ramp']) ? strtoupper((string)$exJob['dock_ramp']) : cidp_cfs_find_free_ramp($pdo));
+        $jobNo = (string)$exJob['job_number'];
+        $jobId = (int)$exJob['id'];
+        $pdo->prepare("UPDATE cfs_jobs SET job_type = ?, status = 'IN_PROGRESS', dock_ramp = ?, operator_name = ?, start_time = COALESCE(start_time, NOW()), tally_notes = CONCAT(IFNULL(tally_notes,''), '\n', ?) WHERE id = ?")
+            ->execute([$jobType, $ramp, $cfsOpNm, "{$plateTag}{$modeLbl} di Rampa {$ramp} via {$source}.", $jobId]);
+    } else {
+        $ramp  = cidp_cfs_find_free_ramp($pdo, $ctx['dock_ramp'] ?? null);
+        $jobNo = 'JO-' . ($isPickupMode ? 'AMB' : 'BKR') . '-' . date('ymd') . '-' . rand(100, 999);
+        $pdo->prepare("INSERT INTO cfs_jobs (job_number, job_type, container_number, dock_ramp, shipper_consignee, bl_number, total_packages, total_weight_kg, total_cbm, customs_status, status, operator_name, start_time, tally_notes)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, 'SPPB_CLEARED', 'IN_PROGRESS', ?, NOW(), ?)")
+            ->execute([$jobNo, $jobType, $ctr, $ramp, $party, $blNo, $pkgs, $wtKg, $cbm, $cfsOpNm, "{$plateTag}{$modeLbl} di Rampa {$ramp} dari {$source}."]);
+        $jobId = (int)$pdo->lastInsertId();
+    }
+
+    $bayNo = max(1, min(5, (int)preg_replace('/\D/', '', $ramp) ?: 1));
+    if (!empty($cRow)) {
+        $pdo->prepare("UPDATE containers SET block = 'CFS', bay = ?, status = 'in_yard', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+            ->execute([str_pad((string)$bayNo, 2, '0', STR_PAD_LEFT), $ctr]);
+    }
+    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = COALESCE(arrived_at, NOW()) WHERE container_number = ?")
+        ->execute([$ctr]);
+
+    if ($plate !== '') {
+        $tEx = $pdo->prepare("SELECT id FROM trucks WHERE license_plate = ? AND status <> 'gate_out' ORDER BY id DESC LIMIT 1");
+        $tEx->execute([$plate]);
+        $tid = $tEx->fetchColumn();
+        $tJob = $isPickupMode ? 'pick_up' : 'drop_off';
+        $tMis = $isPickupMode ? 'lcl_pickup' : 'drop_import';
+        $tDst = "Rampa {$ramp} ({$modeLbl} • {$cfsEqId})";
+        if ($tid) {
+            $pdo->prepare("UPDATE trucks SET status = 'in_yard', job_type = ?, mission_type = ?, target_block = 'CFS', container_number = ?, destination = ? WHERE id = ?")
+                ->execute([$tJob, $tMis, $ctr, $tDst, $tid]);
+        } else {
+            $pdo->prepare("INSERT INTO trucks (license_plate, driver_name, company, job_type, mission_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time)
+                VALUES (?, 'Driver Gudang LCL', ?, ?, ?, ?, 'CFS', ?, ?, 8000, 'IN-02', 'in_yard', NOW())")
+                ->execute([$plate, $party ?: 'PT Ekspedisi LCL', $tJob, $tMis, $ctr, $tDst, $isPickupMode ? 8000 : (8000 + $wtKg)]);
+        }
+    }
+
+    $dockY = 232.0 + ($bayNo - 1) * 38.0;
+    $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, operator_name = ?, last_block = 'CFS', gps_x = 148.0, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+        ->execute([$ctr, $cfsOpNm, $dockY, $cfsEqId]);
+
+    $invCfs = function_exists('accrue_billing')
+        ? accrue_billing($pdo, $ctr, "Gudang LCL {$modeLbl} Rampa {$ramp} ({$jobNo})", 'cfs_amount', 650000)
+        : '-';
+    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at)
+        VALUES ('CFS_DOCK_IN', ?, ?, 'CFS', ?, 650000, ?, NOW())")
+        ->execute([$ctr, $cfsEqId, $cfsOpNm, "{$source}: {$modeLbl} {$ctr} (" . ($plate ?: 'Gate-In') . ") aktif di Rampa {$ramp} ({$jobNo}) oleh {$cfsEqId} ({$cfsOpNm})."]);
+
+    return [
+        'job_id'           => $jobId,
+        'job_number'       => $jobNo,
+        'job_type'         => $jobType,
+        'mode_label'       => $modeLbl,
+        'dock_ramp'        => $ramp,
+        'container_number' => $ctr,
+        'truck_plate'      => $plate,
+        'equipment_id'     => $cfsEqId,
+        'operator_name'    => $cfsOpNm,
+        'invoice_number'   => $invCfs,
+    ];
+}
+
+function cidp_cfs_complete_job_unified(PDO $pdo, int $jobId = 0, ?string $dockRamp = null, string $actorLabel = ''): array {
+    $cfsRule = cidp_resolve_block_operator($pdo, 'CFS');
+    $cfsEqId = $cfsRule['equipment_id'] ?: 'FL-01';
+    $cfsOpNm = $actorLabel !== '' ? $actorLabel : ($cfsRule['operator_name'] ?: 'Ahmad Fauzi');
+
+    if ($jobId > 0) {
+        $jbStmt = $pdo->prepare("SELECT * FROM cfs_jobs WHERE id = ? LIMIT 1");
+        $jbStmt->execute([$jobId]);
+    } elseif ($dockRamp !== null && $dockRamp !== '') {
+        $jbStmt = $pdo->prepare("SELECT * FROM cfs_jobs WHERE dock_ramp = ? AND status IN ('IN_PROGRESS','PENDING','HOLD') ORDER BY id DESC LIMIT 1");
+        $jbStmt->execute([strtoupper(trim($dockRamp))]);
+    } else {
+        throw new Exception('Job ID atau Rampa Gudang LCL wajib dipilih.');
+    }
+
+    $row = $jbStmt->fetch(PDO::FETCH_ASSOC);
+    if (!$row) {
+        throw new Exception('Job aktif di Rampa Gudang LCL tidak ditemukan.');
+    }
+
+    $pdo->prepare("UPDATE cfs_jobs SET status = 'COMPLETED', completed_time = NOW() WHERE id = ?")
+        ->execute([$row['id']]);
+
+    $extraDesc = '';
+    $cnBox = strtoupper(trim((string)($row['container_number'] ?? '')));
+    $jType = strtoupper((string)($row['job_type'] ?? 'STRIPPING'));
+    $savedPlate = '';
+    if (preg_match('/\[PLAT:([^\]]+)\]/i', (string)($row['tally_notes'] ?? ''), $pm)) {
+        $savedPlate = strtoupper(trim($pm[1]));
+    }
+
+    if ($jType === 'STRIPPING') {
+        // 1. Pastikan muatan LCL hasil bongkar tercatat sebagai SIAP DIAMBIL di gudang (staging sederhana tanpa layout rak)
+        if ($cnBox !== '') {
+            $chkPal = $pdo->prepare("SELECT COUNT(*) FROM cfs_pallets WHERE container_origin = ?");
+            $chkPal->execute([$cnBox]);
+            if ((int)$chkPal->fetchColumn() === 0) {
+                $newSscc = '001899' . date('His') . rand(100000, 999999);
+                $ptyName = trim((string)($row['shipper_consignee'] ?: 'Customer LCL CIDP'));
+                $pkgCnt  = max(1, (int)($row['total_packages'] ?: 24));
+                $wtVal   = max(150.0, (float)($row['total_weight_kg'] ?: 8500.0));
+                $cbmVal  = max(1.2, (float)($row['total_cbm'] ?: round($wtVal / 350, 2)));
+                $pdo->prepare("INSERT INTO cfs_pallets (job_id, pallet_sscc, container_origin, commodity_name, consignee, category, carton_count, gross_weight_kg, cbm, rack_location, customs_doc, customs_status, status, entry_date)
+                    VALUES (?, ?, ?, ?, ?, 'general', ?, ?, ?, 'STAGING-LCL', ?, 'CLEARED', 'IN_RACK', NOW())")
+                    ->execute([(int)$row['id'], $newSscc, $cnBox, "Kargo LCL Ex-{$cnBox}", $ptyName, $pkgCnt, $wtVal, $cbmVal, $row['bl_number'] ?: 'SPPB-LCL']);
+            }
+        }
+
+        // 2. Jika ada kontainer fisik ISO di tabel containers, ubah jadi EMPTY ke Blok EMPTY
+        if ($cnBox !== '') {
+            $cMeta = $pdo->prepare("SELECT id, shipping_line, size_type FROM containers WHERE container_number = ? LIMIT 1");
+            $cMeta->execute([$cnBox]);
+            $cm = $cMeta->fetch(PDO::FETCH_ASSOC);
+            if ($cm) {
+                $recEmp = function_exists('cidp_recommend_smart_slot')
+                    ? cidp_recommend_smart_slot($pdo, [
+                        'load_status'    => 'EMPTY',
+                        'cargo_type'     => 'empty',
+                        'flow_direction' => 'EMPTY_RETURN',
+                        'shipping_line'  => $cm['shipping_line'] ?? 'Maersk Line',
+                        'size_type'      => $cm['size_type'] ?? '40FT HIGH CUBE',
+                    ])
+                    : ['block' => 'EMPTY', 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => 'EMPTY-B01-R01-T01'];
+                $pdo->prepare("UPDATE containers SET load_status = 'EMPTY', flow_direction = 'EMPTY_RETURN', lifecycle_state = 'AVAILABLE', empty_grade = 'CLEAN_AVAILABLE', cargo_type = 'empty', status = 'in_yard', block = 'EMPTY', bay = ?, `row` = ?, tier = ?, customs_status = 'SPPB_CLEARED', do_status = 'NOT_REQUIRED' WHERE container_number = ?")
+                    ->execute([(int)($recEmp['bay'] ?? 1), (int)($recEmp['row'] ?? 1), (int)($recEmp['tier'] ?? 1), $cnBox]);
+                $extraDesc .= " Kontainer {$cnBox} kosong masuk Blok EMPTY ({$recEmp['code']}).";
+            }
+        }
+
+        // 3. Truk pengantar selesai bongkar -> arahkan ke Trigger Gate-Out
+        if ($cnBox !== '') {
+            $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 8000), destination = ?, container_number = NULL WHERE container_number = ? AND status <> 'gate_out'")
+                ->execute(["Menunggu Trigger Gate-Out (Selesai Bongkar LCL {$cnBox})", $cnBox]);
+            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = NOW() WHERE container_number = ? AND wo_type = 'UNLOAD_TRUCK_TO_YARD' AND status <> 'COMPLETED'")
+                ->execute([$cnBox]);
+        }
+        if ($savedPlate !== '') {
+            $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 8000), destination = ?, container_number = NULL WHERE license_plate = ? AND status <> 'gate_out'")
+                ->execute(["Menunggu Trigger Gate-Out (Selesai Bongkar LCL)", $savedPlate]);
+        }
+        $extraDesc .= " Muatan LCL kini berstatus Siap Diambil di gudang & truk pengantar siap Trigger Gate-Out.";
+    } else {
+        // Selesai AMBIL LCL (Outbound): tandai kargo LCL sudah diambil (DISPATCHED) & arahkan truk pengambil ke Trigger Gate-Out!
+        $dispCnt = 0;
+        if ($cnBox !== '') {
+            $uPal = $pdo->prepare("UPDATE cfs_pallets SET status = 'DISPATCHED', rack_location = 'OUTBOUND' WHERE (pallet_sscc = ? OR container_origin = ?) AND status <> 'DISPATCHED'");
+            $uPal->execute([$cnBox, $cnBox]);
+            $dispCnt = $uPal->rowCount();
+        }
+        if ($dispCnt === 0) {
+            $oldPalId = $pdo->query("SELECT id FROM cfs_pallets WHERE status <> 'DISPATCHED' ORDER BY id ASC LIMIT 1")->fetchColumn();
+            if ($oldPalId) {
+                $pdo->prepare("UPDATE cfs_pallets SET status = 'DISPATCHED', rack_location = 'OUTBOUND' WHERE id = ?")->execute([$oldPalId]);
+            }
+        }
+        $wtLoad = max(500.0, (float)($row['total_weight_kg'] ?: 4500.0));
+        if ($savedPlate !== '') {
+            $pdo->prepare("UPDATE trucks SET status = 'at_gate', job_type = 'pick_up', mission_type = 'lcl_pickup', target_block = 'CFS', weight_gross = COALESCE(NULLIF(weight_tare,0), 8000) + ?, destination = ? WHERE license_plate = ? AND status <> 'gate_out'")
+                ->execute([$wtLoad, "Menunggu Trigger Gate-Out (Bawa Kargo LCL {$cnBox})", $savedPlate]);
+        } elseif ($cnBox !== '') {
+            $pdo->prepare("UPDATE trucks SET status = 'at_gate', job_type = 'pick_up', mission_type = 'lcl_pickup', target_block = 'CFS', weight_gross = COALESCE(NULLIF(weight_tare,0), 8000) + ?, destination = ? WHERE container_number = ? AND status <> 'gate_out'")
+                ->execute([$wtLoad, "Menunggu Trigger Gate-Out (Bawa Kargo LCL {$cnBox})", $cnBox]);
+        }
+        $extraDesc .= " Kargo LCL resmi diambil (Outbound) & truk pengambil siap Trigger Gate-Out.";
+    }
+
+    $pdo->prepare("UPDATE equipment SET status = 'active', current_container = NULL, last_block = 'CFS', last_updated = NOW() WHERE equipment_id = ?")
+        ->execute([$cfsEqId]);
+    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
+        VALUES ('CFS_JOB_DONE', ?, ?, ?, ?, ?, NOW())")
+        ->execute([
+            $cnBox ?: '-',
+            $cfsEqId,
+            ($jType === 'STRIPPING' ? 'EMPTY' : 'CFS'),
+            $cfsOpNm,
+            "Selesai " . ($jType === 'STRIPPING' ? 'BONGKAR LCL' : 'AMBIL LCL') . " {$row['job_number']} di Rampa {$row['dock_ramp']}.{$extraDesc}",
+        ]);
+
+    return [
+        'job_id'           => (int)$row['id'],
+        'job_number'       => (string)$row['job_number'],
+        'job_type'         => $jType,
+        'dock_ramp'        => (string)$row['dock_ramp'],
+        'container_number' => $cnBox,
+        'extra_desc'       => $extraDesc,
+    ];
+}
+
+// =============================================================================
+// OTOMASI STEKER REEFER 380V (HW-23 LORAWAN SMART PLUG) - END TO END & PARALEL
+// =============================================================================
+function cidp_reefer_find_free_socket(PDO $pdo, ?string $preferredSocket = null): string {
+    $occupied = [];
+    try {
+        $rows = $pdo->query("SELECT rt.socket_id, rt.status
+            FROM reefer_telemetry rt
+            INNER JOIN (SELECT container_number, MAX(id) AS mid FROM reefer_telemetry GROUP BY container_number) l
+                ON l.mid = rt.id
+            WHERE UPPER(rt.status) <> 'UNPLUGGED'")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            $sk = strtoupper(trim((string)($r['socket_id'] ?? '')));
+            if ($sk !== '') $occupied[$sk] = true;
+        }
+    } catch (Throwable $e) {}
+
+    $pref = strtoupper(trim((string)$preferredSocket));
+    if (preg_match('/^R\d{2}-S\d{2}$/', $pref) && !isset($occupied[$pref])) {
+        return $pref;
+    }
+    for ($rk = 1; $rk <= 10; $rk++) {
+        for ($sk = 1; $sk <= 30; $sk++) {
+            $code = sprintf('R%02d-S%02d', $rk, $sk);
+            if (!isset($occupied[$code])) {
+                return $code;
+            }
+        }
+    }
+    return 'R01-S01';
+}
+
+function cidp_reefer_auto_plugin(PDO $pdo, string $ctrNo, array $opts = []): array {
+    $cn = strtoupper(trim($ctrNo));
+    if ($cn === '') return ['ok' => false];
+
+    $rfRule = cidp_resolve_block_operator($pdo, 'REEFER');
+    $eqRf   = $rfRule['equipment_id'] ?: 'RS-03';
+    $opRf   = $rfRule['operator_name'] ?: 'Rudi Hermawan';
+
+    // Cek apakah sudah tercolok (bukan UNPLUGGED) dan bukan force re-plug
+    if (empty($opts['force'])) {
+        $stCur = $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c, status FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+        $stCur->execute([$cn]);
+        $last = $stCur->fetch(PDO::FETCH_ASSOC);
+        if ($last && strtoupper((string)$last['status']) !== 'UNPLUGGED') {
+            return [
+                'ok'           => true,
+                'already'      => true,
+                'socket_id'    => (string)$last['socket_id'],
+                'set_temp_c'   => (float)$last['set_temp_c'],
+                'equipment_id' => $eqRf,
+                'operator_name'=> $opRf,
+            ];
+        }
+    }
+
+    $socketId = cidp_reefer_find_free_socket($pdo, $opts['socket_id'] ?? null);
+    $setTemp  = isset($opts['setpoint_temp']) ? (float)$opts['setpoint_temp'] : -18.0;
+    $supTemp  = isset($opts['supply_temp_c']) ? (float)$opts['supply_temp_c'] : round($setTemp - 0.2, 1);
+
+    $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at)
+        VALUES (?, ?, ?, ?, 6.10, 'NORMAL', NOW())")
+        ->execute([$cn, $socketId, $setTemp, $supTemp]);
+
+    $invPlug = function_exists('accrue_billing')
+        ? accrue_billing($pdo, $cn, "Reefer Plug-In & Monitoring ({$socketId})", 'reefer_power_amount', 350000)
+        : '-';
+    $srcTxt = trim((string)($opts['source'] ?? 'Auto Lift-Off RS-03 & HW-23 Smart Plug'));
+    $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, to_block, operator_name, billable_amount, notes, created_at)
+        VALUES ('REEFER_PLUG_IN', ?, ?, 'REEFER', ?, 350000, ?, NOW())")
+        ->execute([$eqRf, $cn, $opRf, "{$srcTxt}: Soket 380V {$socketId} otomatis aktif ({$setTemp}°C) & LoRaWAN HW-23 mulai memantau. Invoice: {$invPlug}."]);
+
+    if (function_exists('cidp_recompute_container_holds')) {
+        cidp_recompute_container_holds($pdo, $cn);
+    }
+
+    return [
+        'ok'             => true,
+        'already'        => false,
+        'socket_id'      => $socketId,
+        'set_temp_c'     => $setTemp,
+        'equipment_id'   => $eqRf,
+        'operator_name'  => $opRf,
+        'invoice_number' => $invPlug,
     ];
 }

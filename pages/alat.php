@@ -157,49 +157,63 @@ try {
     $recent_events = [];
 }
 
-// Ambil daftar kontainer aktif & Work Order Alat Berat (Tahap 4 Lift-Off & Tahap 7A Lift-On)
+// Ambil daftar kontainer aktif & sinkronkan Work Order Alat Berat secara tunggal (SSoT work_orders)
 $active_containers = [];
-$wo_liftoff_rows   = [];
 $wo_need_slot_cnt  = 0;
-$wo_lifton_rows    = [];
 try {
     $stmtC = $pdo->query("SELECT container_number, iso_code, size_type, status, block, bay, `row`, tier, cargo_type, gross_weight_kg, owner_company, customs_status FROM containers WHERE status IN ('in_yard', 'in_transit', 'on_rail') ORDER BY id DESC");
     $active_containers = $stmtC->fetchAll(PDO::FETCH_ASSOC);
 
-    $stmtLo = $pdo->query("
-        SELECT c.*,
-               COALESCE((SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number ORDER BY t.id DESC LIMIT 1),
-                        (SELECT p.truck_plate FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
-                        'Truk / Siding KA') AS carrier_ref
-        FROM containers c
-        WHERE c.status IN ('in_transit', 'on_rail')
-        ORDER BY c.id DESC
-    ");
+    $stmtLo = $pdo->query("SELECT container_number, status, block, bay, `row`, tier FROM containers WHERE status IN ('in_transit', 'on_rail') AND COALESCE(block,'') NOT IN ('GATE','OUTSIDE','CFS')");
     foreach ($stmtLo->fetchAll(PDO::FETCH_ASSOC) as $loRow) {
         if (empty($loRow['bay'])) {
             $wo_need_slot_cnt++;
-        } else {
-            $wo_liftoff_rows[] = $loRow;
+            continue;
+        }
+        $chkLoWo = $pdo->prepare("SELECT COUNT(*) FROM work_orders WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') AND status IN ('QUEUED','IN_PROGRESS')");
+        $chkLoWo->execute([$loRow['container_number']]);
+        if ((int)$chkLoWo->fetchColumn() === 0) {
+            $blkLo = strtoupper(trim((string)($loRow['block'] ?: 'A')));
+            $rOp   = $block_op_rules[$blkLo] ?? $block_op_rules['A'];
+            $wType = ($loRow['status'] === 'on_rail') ? 'UNLOAD_RAIL_TO_YARD' : 'UNLOAD_TRUCK_TO_YARD';
+            $wNo   = 'WO-IN-' . substr(md5($loRow['container_number']), 0, 5) . '-' . rand(10, 99);
+            $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
+                VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
+                ->execute([
+                    $wNo, $loRow['container_number'], $wType,
+                    ($loRow['status'] === 'on_rail') ? 'SIDING_KA' : 'GATE_IN',
+                    $blkLo, (int)$loRow['bay'], (int)$loRow['row'], (int)$loRow['tier'],
+                    $rOp['equipment_id'], $rOp['operator_name'],
+                    "Lift-Off otomatis ke {$blkLo}-B" . str_pad((string)$loRow['bay'], 2, '0', STR_PAD_LEFT) . "-R" . str_pad((string)$loRow['row'], 2, '0', STR_PAD_LEFT) . "-T" . str_pad((string)$loRow['tier'], 2, '0', STR_PAD_LEFT),
+                ]);
         }
     }
 
     $stmtLn = $pdo->query("
-        SELECT c.*,
-               (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
-               (SELECT COUNT(*) FROM yard_events ye WHERE ye.container_number = c.container_number AND ye.event_type IN ('LIFT_ON_OUTBOUND','PICKING_OUTBOUND')) AS lifton_done
+        SELECT c.container_number, c.block, c.bay, c.`row`, c.tier, c.load_status, c.size_type,
+               (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status IN ('in_yard','loading') ORDER BY t.id DESC LIMIT 1) AS pu_plate
         FROM containers c
         WHERE c.status = 'in_yard'
           AND c.block NOT IN ('GATE','OUTSIDE','CFS')
           AND COALESCE(c.flow_direction,'IMPORT_FULL') <> 'EXPORT_FULL'
-          AND EXISTS (SELECT 1 FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out')
-        ORDER BY (c.customs_status = 'SPPB_CLEARED') DESC, c.id DESC
+          AND EXISTS (SELECT 1 FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status IN ('in_yard','loading'))
+          AND NOT EXISTS (SELECT 1 FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status IN ('QUEUED','IN_PROGRESS','COMPLETED'))
+          AND NOT EXISTS (SELECT 1 FROM yard_events y WHERE y.container_number = c.container_number AND y.event_type IN ('LIFT_ON_OUTBOUND','PICKING_OUTBOUND'))
         LIMIT 25
     ");
-    $wo_lifton_rows = $stmtLn->fetchAll(PDO::FETCH_ASSOC);
+    foreach ($stmtLn->fetchAll(PDO::FETCH_ASSOC) as $lnRow) {
+        $blkLn = strtoupper(trim((string)($lnRow['block'] ?: 'A')));
+        $rOpLn = $block_op_rules[$blkLn] ?? $block_op_rules['A'];
+        $fromS = sprintf('%s-B%02d-R%02d-T%02d', $blkLn, (int)($lnRow['bay'] ?: 1), (int)($lnRow['row'] ?: 1), (int)($lnRow['tier'] ?: 1));
+        $wNoLn = 'WO-PU-' . substr(md5($lnRow['container_number']), 0, 5) . '-' . rand(10, 99);
+        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, equipment_id, operator_name, status, notes)
+            VALUES (?, ?, 'LOAD_YARD_TO_TRUCK', 'HIGH', ?, 'GATE_OUT', ?, ?, 'QUEUED', ?)")
+            ->execute([$wNoLn, $lnRow['container_number'], $fromS, $rOpLn['equipment_id'], $rOpLn['operator_name'], "Lift-On {$lnRow['container_number']} dari {$fromS} ke Chassis " . ($lnRow['pu_plate'] ?: 'Penjemput')]);
+    }
 } catch (Exception $e) {
     $active_containers = [];
 }
-$init_alat_tab = (isset($_GET['mode']) && $_GET['mode'] === 'lifton') ? 'lifton' : 'liftoff';
+$init_alat_tab = in_array($_GET['mode'] ?? '', ['liftoff', 'lifton', 'ops'], true) ? $_GET['mode'] : 'all';
 
 $total_units = count($equipment_list);
 $operating_units = 0;
@@ -267,43 +281,95 @@ foreach ($equipment_list as $eq) {
     </div>
 
     <!-- ======================================================================= -->
-    <!-- PANEL ANTREAN WORK ORDER BERPRIORITAS (UNLOAD, SHIFTING, INSPEKSI, MUAT) -->
+    <!-- PANEL TUNGGAL WORK ORDER ALAT BERAT TERPADU (LIFT-OFF, LIFT-ON, OPS)    -->
     <!-- ======================================================================= -->
     <?php
     $queued_wos = [];
+    $wo_cat_counts = ['all' => 0, 'liftoff' => 0, 'lifton' => 0, 'ops' => 0];
     try {
-        $queued_wos = $pdo->query("SELECT w.*, c.flow_direction, c.load_status, c.shipping_line, c.size_type
+        $queued_wos = $pdo->query("SELECT w.*, c.flow_direction, c.load_status, c.cargo_type, c.block AS ctr_block, c.shipping_line, c.size_type, c.customs_status, c.do_status,
+                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = w.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
+                (SELECT rt.status FROM reefer_telemetry rt WHERE rt.container_number = w.container_number ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status
             FROM work_orders w
             LEFT JOIN containers c ON c.container_number = w.container_number
             WHERE w.status IN ('QUEUED','IN_PROGRESS')
             ORDER BY FIELD(w.priority, 'URGENT_CLOSING', 'RED_LANE', 'HIGH', 'NORMAL'), w.id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($queued_wos as $wq) {
+            $wo_cat_counts['all']++;
+            if (in_array($wq['wo_type'], ['UNLOAD_TRUCK_TO_YARD', 'UNLOAD_RAIL_TO_YARD'], true)) {
+                $wo_cat_counts['liftoff']++;
+            } elseif (in_array($wq['wo_type'], ['LOAD_YARD_TO_TRUCK', 'LOAD_YARD_TO_RAIL'], true)) {
+                $wo_cat_counts['lifton']++;
+            } else {
+                $wo_cat_counts['ops']++;
+            }
+        }
     } catch (Throwable $e) {}
     ?>
-    <div class="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-xs space-y-3">
-        <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+    <div id="alatWorkOrderPanel" class="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-xs space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
             <div>
                 <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-clipboard-list text-[#0170b9]"></i>
-                    <span>Antrean Perintah Kerja Alat Berat (Work Order Berprioritas)</span>
+                    <span>Tahap 5 &bull; Daftar Tunggal Work Order Alat Berat (Lift-Off, Lift-On, Behandle, &amp; Rel KA)</span>
                 </h3>
-                <p class="text-[11px] text-slate-500">Diurutkan otomatis berdasarkan prioritas: <strong>Closing Time Ekspor</strong> &rarr; <strong>Jalur Merah Bea Cukai</strong> &rarr; <strong>Jemput Truk / Reguler</strong>.</p>
+                <p class="text-[11px] text-slate-500">Semua perintah kerja VMT disatukan di 1 tabel berprioritas. Selesai <strong>Lift-Off</strong> atau <strong>Lift-On</strong> &rarr; truk pengantar/penjemput otomatis lanjut ke <strong>Tahap 8: Gate-Out</strong>.</p>
             </div>
-            <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-xs font-extrabold">
+            <div class="flex flex-wrap items-center gap-1.5 text-[11px] shrink-0">
+                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"><i class="fa-solid fa-layer-group mr-1"></i>Tahap 4: Yard</a>
+                <a href="dashboard.php?page=cfs" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold"><i class="fa-solid fa-warehouse mr-1"></i>Gudang CFS</a>
+                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold"><i class="fa-solid fa-door-open mr-1"></i>Tahap 8: Gate-Out &rarr;</a>
+            </div>
+        </div>
+
+        <!-- FILTER PILLS KATEGORI WORK ORDER -->
+        <div class="flex flex-wrap items-center justify-between gap-2 bg-slate-50 border border-slate-200/80 rounded-xl p-2">
+            <div class="flex flex-wrap gap-1.5 text-[11px]">
+                <?php
+                $woTabs = [
+                    'all'     => 'Semua Work Order',
+                    'liftoff' => 'Bongkar Masuk (Lift-Off)',
+                    'lifton'  => 'Muat Keluar (Lift-On)',
+                    'ops'     => 'Behandle / Relokasi',
+                ];
+                foreach ($woTabs as $tk => $tLbl):
+                    $isActiveWoTab = ($init_alat_tab === $tk);
+                ?>
+                <button type="button" onclick="filterAlatWorkOrders('<?= $tk ?>')" data-wo-tab="<?= $tk ?>" class="alat-wo-tab-btn px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer flex items-center gap-1 <?= $isActiveWoTab ? 'bg-[#004b87] text-white border-[#004b87]' : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50' ?>">
+                    <span><?= $tLbl ?></span>
+                    <span class="px-1.5 py-0.2 rounded-full text-[9.5px] font-mono <?= $isActiveWoTab ? 'bg-amber-400 text-slate-950' : 'bg-slate-100 text-slate-700' ?>"><?= (int)$wo_cat_counts[$tk] ?></span>
+                </button>
+                <?php endforeach; ?>
+            </div>
+            <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-extrabold">
                 <?= count($queued_wos) ?> Work Order Aktif
             </span>
         </div>
 
+        <?php if ($wo_need_slot_cnt > 0): ?>
+        <div class="p-2.5 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+            <div class="flex items-center gap-2 text-amber-950 font-semibold">
+                <i class="fa-solid fa-map-pin text-amber-600"></i>
+                <span>Ada <strong><?= $wo_need_slot_cnt ?> kontainer</strong> habis Gate-In yang belum ditentukan koordinat slotnya oleh Yard Planner.</span>
+            </div>
+            <a href="dashboard.php?page=yard" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] shrink-0">
+                Tetapkan Slot di Tahap 4: Yard &rarr;
+            </a>
+        </div>
+        <?php endif; ?>
+
         <?php if (empty($queued_wos)): ?>
-            <div class="p-3.5 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center">
-                Seluruh Work Order antrean utama telah selesai dieksekusi oleh operator RTG / Reach Stacker.
+            <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center space-y-1">
+                <div class="font-bold text-slate-700">Seluruh Work Order Alat Berat telah selesai dieksekusi.</div>
+                <div>Jika truk pengantar/penjemput sudah selesai dilayani, silakan konfirmasi keluar pada <a href="dashboard.php?page=gate#gateTriggerSection" class="text-[#0170b9] font-extrabold underline">Tahap 8: Gate-Out</a>.</div>
             </div>
         <?php else: ?>
             <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
+                <table class="w-full text-left text-xs border-collapse" id="alatUnifiedWoTable">
                     <thead>
                         <tr class="bg-slate-50 text-slate-600 uppercase text-[10px] font-extrabold border-b border-slate-200">
-                            <th class="py-2 px-2.5">No. Work Order &amp; Prioritas</th>
-                            <th class="py-2 px-2.5">Kontainer &amp; Alur</th>
+                            <th class="py-2 px-2.5">No. Work Order &amp; Jenis</th>
+                            <th class="py-2 px-2.5">Kontainer &amp; Izin Keluar</th>
                             <th class="py-2 px-2.5">Asal &rarr; Tujuan</th>
                             <th class="py-2 px-2.5">Pilih Alat &amp; Operator</th>
                             <th class="py-2 px-2.5 text-right">Eksekusi</th>
@@ -311,6 +377,10 @@ foreach ($equipment_list as $eq) {
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         <?php foreach ($queued_wos as $wIdx => $wo):
+                            $wCat = in_array($wo['wo_type'], ['UNLOAD_TRUCK_TO_YARD', 'UNLOAD_RAIL_TO_YARD'], true)
+                                ? 'liftoff'
+                                : (in_array($wo['wo_type'], ['LOAD_YARD_TO_TRUCK', 'LOAD_YARD_TO_RAIL'], true) ? 'lifton' : 'ops');
+                            $isHiddenInit = ($init_alat_tab !== 'all' && $wCat !== $init_alat_tab);
                             $pCls = $wo['priority'] === 'URGENT_CLOSING' ? 'bg-rose-100 text-rose-800 border-rose-200'
                                 : ($wo['priority'] === 'RED_LANE' ? 'bg-amber-100 text-amber-900 border-amber-200'
                                 : ($wo['priority'] === 'HIGH' ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-slate-100 text-slate-700 border-slate-200'));
@@ -322,8 +392,16 @@ foreach ($equipment_list as $eq) {
                             $woRule = $block_op_rules[$woRuleBlk] ?? $block_op_rules['A'];
                             $selEq = !empty($wo['equipment_id']) ? $wo['equipment_id'] : $woRule['equipment_id'];
                             $selOp = !empty($wo['operator_name']) ? $wo['operator_name'] : ($eq_map[$selEq]['operator_name'] ?? $woRule['operator_name']);
+                            $isLiftOnAny = in_array($wo['wo_type'], ['LOAD_YARD_TO_TRUCK', 'LOAD_YARD_TO_RAIL'], true);
+                            $isLiftOnTruck = ($wo['wo_type'] === 'LOAD_YARD_TO_TRUCK');
+                            $isFullWo = (($wo['load_status'] ?? 'FULL') === 'FULL');
+                            $sppbOkWo = !$isFullWo || (($wo['customs_status'] ?? '') === 'SPPB_CLEARED');
+                            $paidOkWo = !$isFullWo || ((int)($wo['unpaid_cnt'] ?? 0) === 0);
+                            $isReeferWo = (($wo['cargo_type'] ?? '') === 'reefer' || strtoupper((string)($wo['ctr_block'] ?? '')) === 'REEFER' || strpos(strtoupper((string)($wo['from_location'] ?? '')), 'REEFER') === 0);
+                            $reeferPluggedWo = $isLiftOnAny && $isReeferWo && in_array(strtoupper((string)($wo['reefer_plug_status'] ?? '')), ['NORMAL', 'ALARM', 'PLUGGED'], true);
+                            $blockedLiftOn = (($isLiftOnTruck && (!$sppbOkWo || !$paidOkWo)) || $reeferPluggedWo);
                         ?>
-                        <tr class="hover:bg-blue-50/40">
+                        <tr class="hover:bg-blue-50/40 alat-wo-row <?= $isHiddenInit ? 'hidden' : '' ?>" data-wo-cat="<?= $wCat ?>">
                             <td class="py-2 px-2.5">
                                 <div class="font-mono font-bold text-[#004b87]"><?= htmlspecialchars($wo['wo_number']) ?></div>
                                 <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded border text-[9.5px] font-extrabold <?= $pCls ?>"><?= htmlspecialchars($wo['priority']) ?> &bull; <?= htmlspecialchars($wo['wo_type']) ?></span>
@@ -331,6 +409,17 @@ foreach ($equipment_list as $eq) {
                             <td class="py-2 px-2.5">
                                 <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($wo['container_number']) ?></div>
                                 <div class="text-[10px] text-slate-500"><?= htmlspecialchars(($wo['flow_direction'] ?? '-') . ' • ' . ($wo['shipping_line'] ?? '')) ?></div>
+                                <?php if ($blockedLiftOn): ?>
+                                    <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9px] font-bold">
+                                        <?php
+                                        $blkReasons = [];
+                                        if ($reeferPluggedWo) $blkReasons[] = 'Steker 380V Aktif';
+                                        if ($isLiftOnTruck && !$sppbOkWo) $blkReasons[] = 'Tunggu SPPB';
+                                        if ($isLiftOnTruck && !$paidOkWo) $blkReasons[] = 'Belum Lunas';
+                                        echo htmlspecialchars(implode(' + ', $blkReasons));
+                                        ?>
+                                    </span>
+                                <?php endif; ?>
                             </td>
                             <td class="py-2 px-2.5 font-mono text-[11px]">
                                 <span class="text-slate-600"><?= htmlspecialchars($wo['from_location']) ?></span>
@@ -350,11 +439,22 @@ foreach ($equipment_list as $eq) {
                                 </select>
                                 <input type="hidden" id="qwo_op_<?= $wIdx ?>" value="<?= htmlspecialchars($selOp) ?>">
                             </td>
-                            <td class="py-2 px-2.5 text-right">
-                                <button type="button" onclick="runQueuedWorkOrder(<?= (int)$wo['id'] ?>, 'qwo_eq_<?= $wIdx ?>', 'qwo_op_<?= $wIdx ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1.5">
-                                    <i class="fa-solid fa-check"></i>
-                                    <span>Jalankan WO</span>
-                                </button>
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                                <?php if ($reeferPluggedWo): ?>
+                                    <a href="dashboard.php?page=reefer&search=<?= urlencode($wo['container_number']) ?>" class="px-3 py-1.5 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1">
+                                        <i class="fa-solid fa-plug-circle-xmark"></i>
+                                        <span>Reefer: Cabut Steker 380V &rarr;</span>
+                                    </a>
+                                <?php elseif ($blockedLiftOn): ?>
+                                    <a href="dashboard.php?page=<?= !$sppbOkWo ? 'customs' : 'billing' ?>&search=<?= urlencode($wo['container_number']) ?>" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px] inline-flex items-center gap-1">
+                                        <span><?= !$sppbOkWo ? 'Tahap 6: Bea Cukai' : 'Tahap 7: Billing' ?> &rarr;</span>
+                                    </a>
+                                <?php else: ?>
+                                    <button type="button" onclick="runQueuedWorkOrder(<?= (int)$wo['id'] ?>, 'qwo_eq_<?= $wIdx ?>', 'qwo_op_<?= $wIdx ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1.5">
+                                        <i class="fa-solid fa-check"></i>
+                                        <span>Jalankan WO</span>
+                                    </button>
+                                <?php endif; ?>
                             </td>
                         </tr>
                         <?php endforeach; ?>
@@ -370,202 +470,28 @@ foreach ($equipment_list as $eq) {
         return window.cidpTriggerAction({
             title: 'Picu Twistlock Spreader (Eksekusi Work Order)',
             target: eq + ' • ' + op,
-            message: 'Picu sinyal VMT pada unit ' + eq + ' (' + op + ') untuk menyelesaikan Work Order ini tanpa me-refresh halaman?',
+            message: 'Picu sinyal VMT pada unit ' + eq + ' (' + op + ') untuk menyelesaikan Work Order ini?',
             confirmText: 'Ya, Eksekusi WO',
             cancelText: 'Tidak',
             btn: btn,
             payload: { action: 'execute_work_order', wo_id: woId, equipment_id: eq, operator_name: op }
         });
     };
+    window.filterAlatWorkOrders = function(cat) {
+        const useCat = cat || 'all';
+        document.querySelectorAll('.alat-wo-tab-btn').forEach(btn => {
+            const act = (btn.dataset.woTab === useCat);
+            btn.className = 'alat-wo-tab-btn px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer flex items-center gap-1 ' + (act ? 'bg-[#004b87] text-white border-[#004b87]' : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50');
+            const badge = btn.querySelector('span:last-child');
+            if (badge) {
+                badge.className = 'px-1.5 py-0.2 rounded-full text-[9.5px] font-mono ' + (act ? 'bg-amber-400 text-slate-950' : 'bg-slate-100 text-slate-700');
+            }
+        });
+        document.querySelectorAll('#alatUnifiedWoTable tbody tr.alat-wo-row').forEach(tr => {
+            tr.classList.toggle('hidden', useCat !== 'all' && tr.dataset.woCat !== useCat);
+        });
+    };
     </script>
-
-    <!-- ======================================================================= -->
-    <!-- PANEL WORK ORDER OPERATOR ALAT BERAT: 1. LIFT-OFF MASUK & 2. LIFT-ON KELUAR -->
-    <!-- ======================================================================= -->
-    <div id="alatWorkOrderPanel" class="bg-white rounded-2xl p-4 border border-slate-200/90 shadow-xs space-y-3">
-        <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-            <div class="flex flex-wrap gap-1.5">
-                <button type="button" id="btnAlatTabLiftoff" onclick="switchAlatWoTab('liftoff')" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 <?= $init_alat_tab === 'liftoff' ? 'bg-[#004b87] text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700' ?> cursor-pointer">
-                    <i class="fa-solid fa-arrow-down-to-bracket text-amber-300"></i>
-                    <span>Tahap 4 &bull; Work Order Masuk (Lift-Off ke Slot Yard)</span>
-                    <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-amber-400 text-slate-950 font-black"><?= count($wo_liftoff_rows) ?></span>
-                </button>
-                <button type="button" id="btnAlatTabLifton" onclick="switchAlatWoTab('lifton')" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 <?= $init_alat_tab === 'lifton' ? 'bg-[#004b87] text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700' ?> cursor-pointer">
-                    <i class="fa-solid fa-arrow-up-from-bracket text-emerald-500"></i>
-                    <span>Tahap 7A &bull; Work Order Keluar (Lift-On ke Truk Gate-Out)</span>
-                    <span class="px-1.5 py-0.2 rounded-full text-[10px] font-mono bg-white border border-slate-200 text-slate-800 font-black"><?= count($wo_lifton_rows) ?></span>
-                </button>
-            </div>
-            <div class="flex items-center gap-1.5 text-[11px]">
-                <a href="dashboard.php?page=reefer" class="px-2.5 py-1 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-800 border border-cyan-200 font-bold"><i class="fa-solid fa-snowflake mr-1"></i>Plug Reefer</a>
-                <a href="dashboard.php?page=cfs" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold"><i class="fa-solid fa-warehouse mr-1"></i>Gudang CFS</a>
-            </div>
-        </div>
-
-        <!-- TAB 1: WORK ORDER LIFT-OFF DARI TRUK/REL KE SLOT YANG SUDAH DITETAPKAN YARD PLANNER -->
-        <div id="paneAlatWoLiftoff" class="<?= $init_alat_tab === 'liftoff' ? '' : 'hidden ' ?>space-y-2.5">
-            <?php if ($wo_need_slot_cnt > 0): ?>
-            <div class="p-3 rounded-xl bg-amber-50 border border-amber-200 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
-                <div class="flex items-center gap-2 text-amber-950 font-semibold">
-                    <i class="fa-solid fa-map-pin text-amber-600"></i>
-                    <span>Ada <strong><?= $wo_need_slot_cnt ?> kontainer</strong> habis Gate-In yang belum ditentukan koordinat slotnya oleh Yard Planner.</span>
-                </div>
-                <a href="dashboard.php?page=yard" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] shrink-0">
-                    3. Tentukan Slot di Lapangan Yard &rarr;
-                </a>
-            </div>
-            <?php endif; ?>
-
-            <?php if (empty($wo_liftoff_rows)): ?>
-            <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
-                <div class="flex items-center gap-2.5">
-                    <span class="w-8 h-8 rounded-lg bg-emerald-100 text-emerald-700 flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-check"></i></span>
-                    <div>
-                        <strong class="text-slate-800 block">Belum ada Work Order Lift-Off yang siap dieksekusi alat berat.</strong>
-                        <span class="text-slate-500 text-[11px]">Tetapkan koordinat slot kosong terlebih dahulu di halaman <strong>3. Lapangan Yard (Yard Planner)</strong>.</span>
-                    </div>
-                </div>
-                <a href="dashboard.php?page=yard" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
-                    <i class="fa-solid fa-layer-group mr-1"></i>Ke 3. Lapangan Yard
-                </a>
-            </div>
-            <?php else: ?>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
-                            <th class="py-2 px-2.5">Kontainer &amp; Pengantar</th>
-                            <th class="py-2 px-2.5">Target Slot (Dari Yard Planner)</th>
-                            <th class="py-2 px-2.5">Pilih Unit Alat Berat &amp; Operator</th>
-                            <th class="py-2 px-2.5 text-right">Eksekusi Fisik Lift-Off</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php foreach ($wo_liftoff_rows as $lIdx => $lo):
-                            $loKey  = 'lo_' . (int)$lIdx;
-                            $loBlk  = strtoupper(trim((string)($lo['block'] ?: 'A')));
-                            $tSlot  = htmlspecialchars($loBlk) . '-B' . str_pad((string)$lo['bay'], 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)$lo['row'], 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)$lo['tier'], 2, '0', STR_PAD_LEFT);
-                            $loRule = $block_op_rules[$loBlk] ?? $block_op_rules['A'];
-                            $defEq  = $loRule['equipment_id'];
-                            $defOp  = $loRule['operator_name'];
-                        ?>
-                        <tr class="hover:bg-blue-50/40 transition">
-                            <td class="py-2.5 px-2.5">
-                                <div class="font-mono font-black text-[#004b87]"><?= htmlspecialchars($lo['container_number']) ?></div>
-                                <div class="text-[10.5px] text-slate-500">Asal: <strong class="font-mono text-slate-800"><?= htmlspecialchars($lo['carrier_ref']) ?></strong> &bull; <?= number_format((float)($lo['gross_weight_kg'] ?? 24000), 0, ',', '.') ?> kg</div>
-                            </td>
-                            <td class="py-2.5 px-2.5">
-                                <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 font-mono font-extrabold text-[11px]">
-                                    <i class="fa-solid fa-location-crosshairs mr-1"></i><?= $tSlot ?>
-                                </span>
-                                <span class="ml-1 px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-bold">Auto Blok <?= htmlspecialchars($loBlk) ?></span>
-                            </td>
-                            <td class="py-2.5 px-2.5">
-                                <select id="<?= $loKey ?>_eq" onchange="syncAlatOperator(this, '<?= $loKey ?>_op')" class="px-2.5 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800">
-                                    <?php foreach ($equipment_list as $eo): ?>
-                                    <option value="<?= htmlspecialchars($eo['equipment_id']) ?>" data-op="<?= htmlspecialchars($eo['operator_name'] ?? 'Operator MHE') ?>" <?= ($eo['equipment_id'] === $defEq) ? 'selected' : '' ?>>
-                                        <?= htmlspecialchars($eo['equipment_id']) ?> — <?= htmlspecialchars($eo['operator_name'] ?? '-') ?>
-                                    </option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <input type="hidden" id="<?= $loKey ?>_op" value="<?= htmlspecialchars($defOp) ?>">
-                            </td>
-                            <td class="py-2.5 px-2.5 text-right">
-                                <button type="button" onclick="executeAlatLiftOff('<?= htmlspecialchars($lo['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars($lo['block'], ENT_QUOTES) ?>', <?= (int)$lo['bay'] ?>, <?= (int)$lo['row'] ?>, <?= (int)$lo['tier'] ?>, '<?= $loKey ?>', this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1.5">
-                                    <i class="fa-solid fa-dolly"></i>
-                                    <span>Eksekusi Lift-Off ke Slot</span>
-                                </button>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?php endif; ?>
-        </div>
-
-        <!-- TAB 2: WORK ORDER LIFT-ON DARI SLOT BLOK KE CHASSIS TRUK KELUAR (SEBELUM GATE-OUT) -->
-        <div id="paneAlatWoLifton" class="<?= $init_alat_tab === 'lifton' ? '' : 'hidden ' ?>space-y-2.5">
-            <?php if (empty($wo_lifton_rows)): ?>
-            <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-center text-xs text-slate-500">
-                Belum ada kontainer yang tertumpuk di blok Yard untuk dimuat keluar (Lift-On).
-            </div>
-            <?php else: ?>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
-                            <th class="py-2 px-2.5">Kontainer</th>
-                            <th class="py-2 px-2.5">Lokasi Ambil (Blok-Bay-Row-Tier)</th>
-                            <th class="py-2 px-2.5">Ceklis Izin Angkat (BC &amp; Tagihan)</th>
-                            <th class="py-2 px-2.5">Pilih Unit Alat Berat &amp; Operator</th>
-                            <th class="py-2 px-2.5 text-right">Eksekusi Fisik Lift-On</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php foreach ($wo_lifton_rows as $nIdx => $ln):
-                            $lnKey  = 'ln_' . (int)$nIdx;
-                            $lnBlk  = strtoupper(trim((string)($ln['block'] ?: 'A')));
-                            $lnRule = $block_op_rules[$lnBlk] ?? $block_op_rules['A'];
-                            $lnDefEq = $lnRule['equipment_id'];
-                            $lnDefOp = $lnRule['operator_name'];
-                            $lnSppb = (($ln['customs_status'] ?? '') === 'SPPB_CLEARED');
-                            $lnPaid = ((int)($ln['unpaid_cnt'] ?? 0) === 0);
-                            $lnDone = ((int)($ln['lifton_done'] ?? 0) > 0);
-                            $lnSlot = 'Blok ' . htmlspecialchars($lnBlk) . ' • B' . str_pad((string)($ln['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($ln['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($ln['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
-                        ?>
-                        <tr class="hover:bg-slate-50/80 transition">
-                            <td class="py-2 px-2.5">
-                                <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($ln['container_number']) ?></div>
-                                <div class="text-[10.5px] text-slate-500"><?= htmlspecialchars($ln['owner_company'] ?? '-') ?></div>
-                            </td>
-                            <td class="py-2 px-2.5 font-mono font-bold text-slate-800">
-                                <?= $lnSlot ?>
-                                <span class="ml-1 px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 text-[9.5px] font-sans font-bold">Auto Blok <?= htmlspecialchars($lnBlk) ?></span>
-                            </td>
-                            <td class="py-2 px-2.5">
-                                <?php if ($lnSppb && $lnPaid): ?>
-                                    <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10px]"><i class="fa-solid fa-check mr-0.5"></i>SPPB &amp; Lunas (Siap Angkat)</span>
-                                <?php else: ?>
-                                    <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-700 border border-rose-200 font-bold text-[10px]">
-                                        <i class="fa-solid fa-lock mr-0.5"></i><?= !$lnSppb ? 'Belum SPPB' : '' ?><?= (!$lnSppb && !$lnPaid) ? ' + ' : '' ?><?= !$lnPaid ? 'Belum Lunas' : '' ?>
-                                    </span>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-2 px-2.5">
-                                <select id="<?= $lnKey ?>_eq" onchange="syncAlatOperator(this, '<?= $lnKey ?>_op')" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] font-bold text-slate-800">
-                                    <?php foreach ($equipment_list as $eo): ?>
-                                    <option value="<?= htmlspecialchars($eo['equipment_id']) ?>" data-op="<?= htmlspecialchars($eo['operator_name'] ?? 'Operator MHE') ?>" <?= ($eo['equipment_id'] === $lnDefEq) ? 'selected' : '' ?>>
-                                        <?= htmlspecialchars($eo['equipment_id']) ?> — <?= htmlspecialchars($eo['operator_name'] ?? '-') ?>
-                                    </option>
-                                    <?php endforeach; ?>
-                                </select>
-                                <input type="hidden" id="<?= $lnKey ?>_op" value="<?= htmlspecialchars($lnDefOp) ?>">
-                            </td>
-                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
-                                <?php if ($lnDone): ?>
-                                    <a href="dashboard.php?page=gate&focus=out#stasiunGateOut" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1">
-                                        <span>7B. Rilis Gate-Out</span><i class="fa-solid fa-arrow-right text-[9px]"></i>
-                                    </a>
-                                <?php elseif ($lnSppb && $lnPaid): ?>
-                                    <button type="button" onclick="executeAlatLiftOn('<?= htmlspecialchars($ln['container_number'], ENT_QUOTES) ?>', '<?= $lnKey ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1">
-                                        <i class="fa-solid fa-arrow-up-from-bracket"></i>
-                                        <span>Lift-On ke Truk</span>
-                                    </button>
-                                <?php else: ?>
-                                    <a href="dashboard.php?page=<?= !$lnSppb ? 'customs' : 'billing' ?>" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px] inline-flex items-center gap-1">
-                                        <span><?= !$lnSppb ? '5. Urus SPPB' : '6. Lunasi Tagihan' ?> &rarr;</span>
-                                    </a>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-            <?php endif; ?>
-        </div>
-    </div>
 
     <!-- 4 Telemetry Metric Cards (Micro Compact Grid) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2">
@@ -1253,51 +1179,10 @@ function closeDispatchModal() {
     document.getElementById('dispatchModal').classList.add('hidden');
 }
 
-window.switchAlatWoTab = function(tab) {
-    const isLo = (tab !== 'lifton');
-    document.getElementById('paneAlatWoLiftoff')?.classList.toggle('hidden', !isLo);
-    document.getElementById('paneAlatWoLifton')?.classList.toggle('hidden', isLo);
-    const bLo = document.getElementById('btnAlatTabLiftoff');
-    const bLn = document.getElementById('btnAlatTabLifton');
-    if (bLo) bLo.className = 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer ' + (isLo ? 'bg-[#004b87] text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700');
-    if (bLn) bLn.className = 'px-3 py-1.5 rounded-xl text-xs font-extrabold transition flex items-center gap-1.5 cursor-pointer ' + (!isLo ? 'bg-[#004b87] text-white shadow-2xs' : 'bg-slate-100 hover:bg-slate-200 text-slate-700');
-};
-
 window.syncAlatOperator = function(selEl, opId) {
     const inp = document.getElementById(opId);
     const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
     if (inp && opt && opt.dataset.op) inp.value = opt.dataset.op;
-};
-
-window.executeAlatLiftOff = function(ctr, blk, bay, row, tier, loKey, btnEl) {
-    const eqId   = document.getElementById(loKey + '_eq')?.value || 'RS-01';
-    const opName = document.getElementById(loKey + '_op')?.value || 'Budi Santoso';
-    const slotTxt = `${blk}-B${String(bay).padStart(2,'0')}-R${String(row).padStart(2,'0')}-T${String(tier).padStart(2,'0')}`;
-    return window.cidpTriggerAction({
-        title: 'Picu Twistlock Lift-Off ke Slot Yard',
-        target: `${ctr} -> ${slotTxt}`,
-        message: `Picu unit ${eqId} (${opName}) untuk menumpuk kontainer ${ctr} ke slot ${slotTxt} tanpa me-refresh halaman?`,
-        confirmText: 'Ya, Lift-Off',
-        cancelText: 'Tidak',
-        btn: btnEl,
-        endpoint: 'api/yard_action.php',
-        payload: { action: 'execute_lift_off', container_number: ctr, equipment_id: eqId, operator_name: opName, to_block: blk, to_bay: bay, to_row: row, to_tier: tier }
-    });
-};
-
-window.executeAlatLiftOn = function(ctr, lnKey, btnEl) {
-    const eqId   = document.getElementById(lnKey + '_eq')?.value || 'RS-01';
-    const opName = document.getElementById(lnKey + '_op')?.value || 'Budi Santoso';
-    return window.cidpTriggerAction({
-        title: 'Picu Twistlock Lift-On ke Chassis Truk',
-        target: `${ctr} (${eqId})`,
-        message: `Picu unit ${eqId} (${opName}) untuk memuat kontainer ${ctr} ke atas truk Gate-Out tanpa me-refresh halaman?`,
-        confirmText: 'Ya, Lift-On',
-        cancelText: 'Tidak',
-        btn: btnEl,
-        endpoint: 'api/yard_action.php',
-        payload: { action: 'pick_for_outbound', container_number: ctr, equipment_id: eqId, operator_name: opName }
-    });
 };
 
 window.addEventListener('click', function(e) {

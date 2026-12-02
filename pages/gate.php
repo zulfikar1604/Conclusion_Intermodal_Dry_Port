@@ -31,6 +31,26 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
 
         if (isset($pdo)) {
             try {
+                // 0. Cek apakah ini Truk Pengantar selesai bongkar yang keluar sebagai Chassis Kosong (Rp 0)
+                $chkTrkOut = null;
+                if ($truck_id > 0 || $plate !== '') {
+                    $stTO = $pdo->prepare("SELECT * FROM trucks WHERE (id = ? AND ? > 0) OR (license_plate = ? AND ? <> '') ORDER BY id DESC LIMIT 1");
+                    $stTO->execute([$truck_id, $truck_id, $plate, $plate]);
+                    $chkTrkOut = $stTO->fetch(PDO::FETCH_ASSOC) ?: null;
+                }
+                if ($chkTrkOut && (($chkTrkOut['job_type'] ?? 'drop_off') === 'drop_off' || empty($ctr_num))) {
+                    $out_lane = cidp_pick_gate_lane($pdo, 'OUT', ['lane' => $req_out_lane ?: 'OUT-03', 'cargo_type' => 'empty', 'block' => 'EMPTY', 'job_type' => 'drop_off']);
+                    $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), container_number = NULL, destination = ? WHERE id = ?")
+                        ->execute([$out_lane, "Selesai Gate-Out ({$out_lane}) • Chassis Kosong", $chkTrkOut['id']]);
+                    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, billable_amount, notes, created_at) VALUES ('GATE_OUT', '-', ?, 'Petugas Gate Outbound', 0, ?, NOW())")
+                        ->execute([$out_lane, "[{$out_lane}] Trigger Gate-Out armada {$chkTrkOut['license_plate']} keluar chassis kosong (Gate-Out bebas biaya / Rp 0)."]);
+                    get_live_twin_state($pdo, true);
+                    $gate_alert = [
+                        'type' => 'success',
+                        'title' => "Trigger Gate-Out Sukses — Palang {$out_lane} Terbuka (Rp 0)",
+                        'msg' => "Armada truk <strong>{$chkTrkOut['license_plate']}</strong> berhasil keluar sebagai <strong>Chassis Kosong</strong> melalui <strong>{$out_lane}</strong> (Gate-Out bebas biaya)."
+                    ];
+                } else {
                 // 1. Validasi Pabean (SPPB_CLEARED) & Delivery Order (D/O RELEASED)
                 $customsCleared = true;
                 $doReleased     = true;
@@ -127,9 +147,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
 
                     $gate_alert = [
                         'type' => 'success',
-                        'title' => "Rilis Gate Out Sukses — Palang {$out_lane} Terbuka",
-                        'msg' => "Armada truk <strong>$plate</strong> dengan kontainer <strong>$ctr_num</strong> cocok &amp; berhasil keluar melalui <strong>{$out_lane}</strong>. Palang keluar {$out_lane} terbuka otomatis."
+                        'title' => "Rilis Gate Out Sukses — Palang {$out_lane} Terbuka (Rp 0)",
+                        'msg' => "Armada truk <strong>$plate</strong> dengan kontainer <strong>$ctr_num</strong> cocok &amp; berhasil keluar melalui <strong>{$out_lane}</strong> (Gate-Out bebas biaya)."
                     ];
+                }
                 }
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Rilis Gate Out', 'msg' => $e->getMessage()];
@@ -159,7 +180,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                     $stmtIns->execute([$plate, $driver, $company, $ctr_num ?: null, $lane]);
                 }
 
-                // 2. Update atau masukkan status kontainer ke ANTREAN LIFT-OFF & STACKING (in_transit) — belum ditumpuk di blok!
+                // 2. Update atau masukkan status kontainer ke ANTREAN LIFT-OFF & STACKING (in_transit)
                 $gateOfficer = function_exists('getCurrentUser') ? (getCurrentUser()['name'] ?? 'Petugas Gate Inbound') : 'Petugas Gate Inbound';
                 if (!empty($ctr_num)) {
                     $stmtExC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
@@ -172,19 +193,23 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                         $stmtInC->execute([$ctr_num, $company]);
                     }
                     $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
-                    accrue_billing($pdo, $ctr_num, 'Pemeriksaan Gate-In & Timbang VGM', 'lolo_amount', 225000);
                 }
+                $ginBill = cidp_charge_gate_in_auto_paid($pdo, $ctr_num, [
+                    'truck_plate'    => $plate,
+                    'gate_lane'      => $lane,
+                    'billable_party' => $company,
+                ]);
 
                 // 3. Catat ke yard_events dengan kode lajur spesifik (IN-01..IN-06) & nama petugas
-                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, NOW())");
-                $stmtLog->execute([$ctr_num ?: '-', $lane, $gateOfficer, "[{$lane}] Gate-In diterima oleh {$gateOfficer}. Plat: $plate, Box: $ctr_num -> Menunggu Alokasi Slot Yard Planner."]);
+                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, ?, NOW())");
+                $stmtLog->execute([$ctr_num ?: '-', $lane, $gateOfficer, $ginBill['total_amount'], "[{$lane}] Gate-In diterima oleh {$gateOfficer}. Plat: $plate, Box: $ctr_num. Produk Odoo Gate-In Auto-Paid: {$ginBill['invoice_number']}."]);
 
                 get_live_twin_state($pdo, true);
 
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "Tahap 2 Selesai: Gate-In {$lane} Sukses — Menunggu Alokasi Slot Yard",
-                    'msg' => "Armada <strong>$plate</strong> &amp; kontainer <strong>$ctr_num</strong> selesai diterima masuk melalui <strong>{$lane}</strong> oleh <strong>" . htmlspecialchars($gateOfficer) . "</strong> dan siap ditetapkan koordinat slot kosongnya (<strong>Tahap 3: Alokasi Slot Yard Planner</strong>).<br><a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 3: Tetapkan Slot Blok–Bay–Row–Tier di Lapangan Yard &rarr;</a>"
+                    'title' => "Tahap 2 Selesai: Gate-In {$lane} Sukses & Produk Odoo Gate-In Auto-Paid ({$ginBill['invoice_number']})",
+                    'msg' => "Armada <strong>$plate</strong> &amp; kontainer <strong>$ctr_num</strong> diterima masuk melalui <strong>{$lane}</strong>. Tagihan <strong>[SRV-GATE-IN] Jasa Gate-In Terminal</strong> otomatis terbayar lunas!<br><a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 3: Tetapkan Slot Blok–Bay–Row–Tier di Lapangan Yard &rarr;</a>"
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Proses ANPR', 'msg' => $e->getMessage()];
@@ -205,21 +230,20 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
             try {
                 if (!empty($ctr_num)) {
                     $pdo->prepare("UPDATE containers SET gross_weight_kg = ? WHERE container_number = ?")->execute([$net > 0 ? $net : $gross, $ctr_num]);
-                    accrue_billing($pdo, $ctr_num, 'Penimbangan Jembatan Timbang 80T SOLAS VGM', 'lolo_amount', 75000);
                 }
                 if (!empty($plate)) {
                     $pdo->prepare("UPDATE trucks SET weight_gross = ?, weight_tare = ?, gate_lane = COALESCE(gate_lane, ?) WHERE license_plate = ?")->execute([$gross, $tare, $wb_lane, $plate]);
                 }
 
-                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, billable_amount, notes, created_at) VALUES ('VGM_WEIGHED', ?, ?, 'HW-04 Weighbridge 80T', 75000, ?, NOW())");
-                $stmtLog->execute([$ctr_num ?: '-', $wb_lane, "[{$wb_lane}] Penimbangan jembatan timbang Fangda 80T untuk $plate: Bruto {$gross} kg, Tara {$tare} kg, Netto {$net} kg. Status: SOLAS VGM Compliant."]);
+                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, billable_amount, notes, created_at) VALUES ('VGM_WEIGHED', ?, ?, 'HW-04 Weighbridge 80T', 0, ?, NOW())");
+                $stmtLog->execute([$ctr_num ?: '-', $wb_lane, "[{$wb_lane}] Verifikasi beban fisik untuk $plate: Bruto {$gross} kg, Netto {$net} kg (Non-Billable / Tanpa Biaya Timbangan)."]);
 
                 get_live_twin_state($pdo, true);
 
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "⚡ Sensor Jembatan Timbang 80T {$wb_lane} Terpicu",
-                    'msg' => "Sensor loadcell Fangda 80 Ton pada <strong>{$wb_lane}</strong> membaca bobot bruto: <strong>" . number_format($gross, 0) . " kg</strong> (Netto: <strong>" . number_format($net, 0) . " kg</strong>). Sertifikat digital <strong>SOLAS VGM Chapter VI</strong> berhasil diterbitkan!"
+                    'title' => "⚡ Verifikasi Beban Fisik {$wb_lane} Tercatat (Rp 0 — Non-Billable)",
+                    'msg' => "Bobot bruto terbaca: <strong>" . number_format($gross, 0) . " kg</strong> (Netto: <strong>" . number_format($net, 0) . " kg</strong>). Produk timbangan tidak dikenakan biaya karena telah diganti produk <strong>Gate-In</strong> di Odoo."
                 ];
             } catch (Exception $e) {
                 $gate_alert = ['type' => 'error', 'title' => 'Gagal Penimbangan', 'msg' => $e->getMessage()];
@@ -263,7 +287,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                     }
                 }
 
-                // 2. Jika membawa kontainer, masukkan ke status 'in_transit' (Menunggu Putaway ke Blok di Lapangan Yard!)
+                // 2. Jika membawa kontainer, masukkan ke status 'in_transit'
                 if (!empty($ctr_num)) {
                     $stmtCheckC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheckC->execute([$ctr_num]);
@@ -280,28 +304,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                         $stmtInsC->execute([$ctr_num, $type, $cargoT, $net > 0 ? $net : $gross, $customs]);
                     }
                     $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$ctr_num, $plate]);
-                    accrue_billing($pdo, $ctr_num, 'Gate-In & Timbangan 80T SOLAS VGM', 'lolo_amount', 275000);
                 }
+                $ginQuick = cidp_charge_gate_in_auto_paid($pdo, $ctr_num, [
+                    'truck_plate'    => $plate,
+                    'gate_lane'      => $lane,
+                    'billable_party' => trim($_POST['company'] ?? 'Ekspedisi Mitra CIDP'),
+                ]);
 
-                // 3. Catat audit event ke yard_events (ANPR Gate-In & SOLAS VGM) beserta nama petugas
-                $stmtLog1 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, NOW())");
-                $stmtLog1->execute([$ctr_num ?: '-', $lane, $gateOfficer, "[{$lane}] Diterima masuk oleh {$gateOfficer} untuk armada $plate (Rekomendasi Blok $target_block)."]);
-
-                if ($gross > 0 && !empty($ctr_num)) {
-                    $stmtLog2 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('VGM_WEIGHED', ?, ?, 'GATE', ?, 75000, ?, NOW())");
-                    $stmtLog2->execute([$ctr_num, $lane, $gateOfficer, "[{$lane}] SOLAS VGM Sah: Bruto " . number_format($gross, 0, ',', '.') . " kg, Netto " . number_format($net, 0, ',', '.') . " kg -> Menunggu Alokasi Slot di Lapangan Yard (Rekomendasi Blok $target_block)."]);
-                }
+                // 3. Catat audit event ke yard_events
+                $stmtLog1 = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('GATE_IN_ANPR', ?, ?, 'GATE', ?, ?, ?, NOW())");
+                $stmtLog1->execute([$ctr_num ?: '-', $lane, $gateOfficer, $ginQuick['total_amount'], "[{$lane}] Diterima masuk oleh {$gateOfficer} untuk armada $plate (Rekomendasi Blok $target_block) • Gate-In Auto-Paid: {$ginQuick['invoice_number']}."]);
 
                 get_live_twin_state($pdo, true);
 
                 $nextBtnHtml = !empty($ctr_num)
                     ? "<a href='dashboard.php?page=yard' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 3: Alokasi Slot Kosong Kontainer {$ctr_num} di Lapangan Yard &rarr;</a>"
-                    : "<a href='dashboard.php?page=gate&focus=out#stasiunGateOut' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-2xs'>Lanjut ke Tabel Rilis Gate-Out &darr;</a>";
+                    : "<a href='dashboard.php?page=gate&focus=out#gateTriggerSection' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-2xs'>Lanjut ke Trigger Gate-Out &darr;</a>";
 
                 $gate_alert = [
                     'type' => 'success',
-                    'title' => "Tahap 2 Selesai: Gate-In & Timbang VGM Berhasil ($plate)",
-                    'msg' => "Armada <strong>$plate</strong>" . ($ctr_num ? " membawa <strong>$ctr_num</strong>" : " (Chassis Pengambil)") . " diterima melalui <strong>$lane</strong> dengan bobot <strong>" . number_format($gross, 0, ',', '.') . " kg</strong> (Petugas: <strong>" . htmlspecialchars($gateOfficer) . "</strong>)."
+                    'title' => "Tahap 2 Selesai: Gate-In Berhasil & Produk Odoo Gate-In Auto-Paid ({$ginQuick['invoice_number']})",
+                    'msg' => "Armada <strong>$plate</strong>" . ($ctr_num ? " membawa <strong>$ctr_num</strong>" : " (Chassis Pengambil)") . " diterima melalui <strong>$lane</strong>. Produk Odoo <strong>Jasa Gate-In Terminal</strong> otomatis LUNAS!"
                         . (!empty($ctr_num) ? " Silakan tetapkan koordinat slot kosong di <strong>Lapangan Yard (Blok $target_block)</strong> sebelum dieksekusi alat berat." : "")
                         . "<br>{$nextBtnHtml}"
                 ];
@@ -323,7 +346,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                         : $inPool[$bIdx % count($inPool)];
                     $pdo->prepare("UPDATE trucks SET status = 'in_yard', gate_lane = ?, gate_in_time = NOW(), destination = ? WHERE id = ?")->execute([$bLane, $b_dest, $bt['id']]);
                     if (!empty($bt['container_number'])) {
-                        $t_blk = $bt['target_block'] ?: 'B';
                         $stmtExC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
                         $stmtExC->execute([$bt['container_number']]);
                         if ($stmtExC->fetchColumn()) {
@@ -332,8 +354,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['gate_actio
                             $pdo->prepare("INSERT INTO containers (container_number, size_type, status, block, bay, `row`, tier, iso_code, gross_weight_kg, customs_status, gate_in_time) VALUES (?, '40HC', 'in_transit', 'GATE', NULL, NULL, NULL, '45G1', 26000, 'PENDING', NOW())")->execute([$bt['container_number']]);
                         }
                         $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE container_number = ? OR truck_plate = ?")->execute([$bt['container_number'], $bt['license_plate']]);
-                        accrue_billing($pdo, $bt['container_number'], 'Batch Gate-In & Timbang VGM', 'lolo_amount', 275000);
                     }
+                    cidp_charge_gate_in_auto_paid($pdo, (string)($bt['container_number'] ?? ''), [
+                        'truck_plate'    => (string)$bt['license_plate'],
+                        'gate_lane'      => $bLane,
+                        'billable_party' => (string)($bt['company'] ?? 'Ekspedisi Batch Gate-In'),
+                    ]);
                     $count++;
                 }
                 get_live_twin_state($pdo, true);
@@ -600,17 +626,21 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         </div>
     </div>
 
-    <!-- Toolbar Aksi Cepat & Registrasi Pra-Gate (Compact) -->
+    <!-- Toolbar Navigasi Tahap & Utilitas Gerbang (Khusus Tahap 3 Gate-In & Tahap 8 Gate-Out) -->
     <div class="bg-white rounded-xl px-3 py-2 border border-slate-200/80 shadow-2xs flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div class="flex items-center space-x-2">
             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span class="text-[11px] font-bold text-slate-700">Status Gerbang: <span class="text-emerald-600">Aktif &amp; Terhubung Telemetri</span></span>
+            <span class="text-[11px] font-bold text-slate-700">Fokus Halaman Ini: <span class="text-[#004b87]">Khusus Eksekusi Trigger Gate-In (Tahap 3) &amp; Pencocokan Gate-Out (Tahap 8)</span></span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
-            <button onclick="showGatePassModal()" class="px-2.5 py-1 bg-[#0170b9] hover:bg-[#004b87] text-white rounded-lg text-[11px] font-bold transition flex items-center space-x-1.5 shadow-2xs cursor-pointer">
-                <i class="fa-solid fa-plus text-[10px]"></i>
-                <span>Registrasi Pra-Gate</span>
-            </button>
+            <a href="dashboard.php?page=trucking" class="px-2.5 py-1 bg-[#0170b9] hover:bg-[#004b87] text-white rounded-lg text-[11px] font-bold transition flex items-center space-x-1.5 shadow-2xs" title="Pilih atau jadwalkan armada truk di Tahap 2 Appointment Truk">
+                <i class="fa-solid fa-calendar-check text-[10px]"></i>
+                <span>&larr; Pilih Armada di Appointment Truk</span>
+            </a>
+            <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1 bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 rounded-lg text-[11px] font-bold transition flex items-center space-x-1.5 shadow-2xs" title="Lanjut ke Tahap 5 Eksekusi Lift-Off / Lift-On Alat Berat">
+                <i class="fa-solid fa-gears text-[10px]"></i>
+                <span>Tahap 5: Alat Berat &rarr;</span>
+            </a>
             <a href="dashboard.php?page=twin&view=gate" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white rounded-lg text-[11px] font-bold transition flex items-center space-x-1.5 shadow-2xs" title="Pantau Gate Automasi di Digital Twin 3D">
                 <i class="fa-solid fa-cube text-[10px]"></i>
                 <span>Digital Twin 3D</span>
@@ -642,16 +672,29 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
     <!-- ======================================================================= -->
     <div id="tab-simulasi" class="tab-content space-y-6">
         <!-- ================================================================= -->
-        <!-- MEJA VALIDASI GATE & EIR DIGITAL (4 ALUR & ATURAN BISNIS SISTEM)  -->
+        <!-- MEJA VALIDASI GATE & EIR DIGITAL (KHUSUS TAHAP 3 GATE-IN & TAHAP 8 GATE-OUT) -->
         <!-- ================================================================= -->
         <?php
         $gate_in_candidates = [];
-        $gate_out_candidates = [];
+        $pickup_chassis_candidates = [];
+        $waiting_gate_out_trucks = [];
         $recent_eirs = [];
         $total_pregate_pool = 0;
+        $busy_inside_trucks_cnt = 0;
         try {
             $total_pregate_pool = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected'")->fetchColumn();
-            $gate_in_candidates = $pdo->query("SELECT container_number, flow_direction, load_status, cargo_type, size_type, customs_lane, customs_status, shipping_line, booking_bl_number, seal_number, gross_weight_kg FROM containers WHERE status = 'expected' ORDER BY (container_number = 'HLCU7045678') DESC, id ASC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
+            $gate_in_candidates = $pdo->query("SELECT c.container_number, c.flow_direction, c.load_status, c.cargo_type, c.size_type, c.customs_lane, c.customs_status, c.shipping_line, c.booking_bl_number, c.seal_number, c.gross_weight_kg,
+                COALESCE(
+                    (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.status IN ('scheduled','queuing') ORDER BY t.id DESC LIMIT 1),
+                    (SELECT p.truck_plate FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
+                    ''
+                ) AS expected_plate
+                FROM containers c
+                WHERE c.status = 'expected'
+                ORDER BY (c.flow_direction = 'IMPORT_FULL' AND c.cargo_type = 'dry' AND c.container_number <> 'HLCU7045678') DESC,
+                         (c.container_number <> 'HLCU7045678') DESC,
+                         c.id ASC
+                LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
             if (function_exists('cidp_recommend_smart_slot')) {
                 foreach ($gate_in_candidates as &$gcItem) {
                     $recG = cidp_recommend_smart_slot($pdo, $gcItem);
@@ -661,63 +704,133 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 }
                 unset($gcItem);
             }
-            $gate_out_candidates = $pdo->query("SELECT c.*,
+
+            // Kandidat Kontainer di Yard yang SUDAH SIAP dijemput oleh Chassis Kosong saat Gate-In (SPPB+DO+Bayar OK atau Empty AVAILABLE/RESERVED)
+            $raw_pickup_pool = $pdo->query("SELECT c.container_number, c.flow_direction, c.load_status, c.cargo_type, c.size_type, c.shipping_line, c.block, c.bay, c.row, c.tier, c.customs_status, c.do_status, c.lifecycle_state, c.hold_flags,
                 (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
-                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate,
-                ((SELECT COUNT(*) FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED') +
-                 (SELECT COUNT(*) FROM yard_events y WHERE y.container_number = c.container_number AND y.event_type = 'LIFT_ON_OUTBOUND')) AS lifton_done
+                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate
                 FROM containers c
                 WHERE c.status = 'in_yard' AND ((c.load_status = 'FULL' AND c.flow_direction = 'IMPORT_FULL') OR c.load_status = 'EMPTY')
-                ORDER BY (c.lifecycle_state IN ('RELEASED','RESERVED')) DESC, c.id ASC LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+                ORDER BY (c.lifecycle_state IN ('RELEASED','RESERVED')) DESC, c.id ASC LIMIT 40")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($raw_pickup_pool as $rpp) {
+                if (!empty($rpp['pickup_plate'])) continue;
+                $isFullP = (($rpp['load_status'] ?? 'FULL') === 'FULL');
+                $readyP  = $isFullP
+                    ? (($rpp['customs_status'] ?? '') === 'SPPB_CLEARED' && ($rpp['do_status'] ?? '') === 'RELEASED' && (int)($rpp['unpaid_cnt'] ?? 0) === 0)
+                    : (in_array($rpp['lifecycle_state'] ?? '', ['RESERVED', 'AVAILABLE'], true) && empty($rpp['hold_flags']));
+                if ($readyP) {
+                    $rpp['slot_code'] = sprintf('%s-B%02d-R%02d-T%02d', $rpp['block'] ?: 'A', (int)($rpp['bay'] ?: 1), (int)($rpp['row'] ?: 1), (int)($rpp['tier'] ?: 1));
+                    $pickup_chassis_candidates[] = $rpp;
+                }
+            }
+
+            // HANYA truk yang SUDAH 100% SELESAI BONGKAR (Lift-Off / CFS Stripping) atau SUDAH SELESAI MUAT (Lift-On) yang muncul di Gate-Out!
+            $waiting_gate_out_trucks = $pdo->query("SELECT t.id, t.license_plate, t.driver_name, t.company, t.job_type, t.mission_type, t.container_number, t.target_block, t.destination, t.status
+                FROM trucks t
+                WHERE t.status = 'at_gate'
+                  AND (
+                    (COALESCE(t.job_type, 'drop_off') = 'drop_off'
+                     AND (t.container_number IS NULL OR t.container_number = '')
+                     AND NOT EXISTS (
+                         SELECT 1 FROM work_orders w
+                         WHERE w.wo_type = 'UNLOAD_TRUCK_TO_YARD'
+                           AND w.status IN ('QUEUED', 'IN_PROGRESS')
+                           AND w.notes LIKE CONCAT('%', t.license_plate, '%')
+                     ))
+                    OR
+                    (t.mission_type = 'lcl_pickup'
+                     AND t.target_block = 'CFS'
+                     AND NOT EXISTS (
+                         SELECT 1 FROM cfs_jobs cj
+                         WHERE cj.status IN ('IN_PROGRESS', 'PENDING')
+                           AND cj.tally_notes LIKE CONCAT('%', t.license_plate, '%')
+                     ))
+                    OR
+                    (t.job_type = 'pick_up'
+                     AND COALESCE(t.mission_type, '') <> 'lcl_pickup'
+                     AND t.container_number IS NOT NULL AND t.container_number <> ''
+                     AND (
+                         EXISTS (SELECT 1 FROM work_orders w WHERE w.container_number = t.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED')
+                         OR EXISTS (SELECT 1 FROM yard_events y WHERE y.container_number = t.container_number AND y.event_type IN ('LIFT_ON_OUTBOUND', 'PICKING_OUTBOUND'))
+                     ))
+                  )
+                ORDER BY t.id DESC
+                LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+
+            $busy_inside_trucks_cnt = (int)$pdo->query("SELECT COUNT(*) FROM trucks WHERE status IN ('in_yard','loading')")->fetchColumn();
             $recent_eirs = $pdo->query("SELECT * FROM gate_eir ORDER BY id DESC LIMIT 8")->fetchAll(PDO::FETCH_ASSOC);
-        } catch (Throwable $e) {}
+        } catch (Throwable $e) {
+            $waiting_gate_out_trucks = [];
+        }
+        $isTriggerOutUrl = (($_GET['mode'] ?? '') === 'trigger_out');
+        $defaultOutPlate = $isTriggerOutUrl ? strtoupper(trim((string)($_GET['plate'] ?? ''))) : '';
+        $defaultOutCtr   = $isTriggerOutUrl ? strtoupper(trim((string)($_GET['ctr'] ?? ''))) : '';
+        $defaultOutLane  = $isTriggerOutUrl ? trim((string)($_GET['lane'] ?? 'OUT-01')) : 'OUT-01';
+        $defaultOutMode  = ($isTriggerOutUrl && $defaultOutCtr === '') ? 'EMPTY_CHASSIS' : 'AUTO';
+        if ($defaultOutPlate === '' && !empty($waiting_gate_out_trucks)) {
+            $w0 = $waiting_gate_out_trucks[0];
+            $isLclPu0 = (($w0['mission_type'] ?? '') === 'lcl_pickup');
+            $isDrop0  = (($w0['job_type'] ?? 'drop_off') === 'drop_off');
+            $defaultOutPlate = (string)($w0['license_plate'] ?? '');
+            $defaultOutCtr   = (!$isDrop0 && !$isLclPu0) ? (string)($w0['container_number'] ?? '') : '';
+            $defaultOutMode  = ($isDrop0 || $isLclPu0) ? 'EMPTY_CHASSIS' : 'PICKUP_CONTAINER';
+            $defaultOutLane  = $isLclPu0 ? 'OUT-02' : ($isDrop0 ? 'OUT-03' : 'OUT-01');
+        }
         ?>
         <div id="gateTriggerSection" class="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
             <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-3 border-b border-slate-100">
                 <div>
                     <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
                         <i class="fa-solid fa-bolt text-amber-500"></i>
-                        <span>Trigger Konfirmasi Gate (Masuk Pengantar vs Jemput &amp; Cocokkan Gate-Out)</span>
+                        <span>Meja Tunggal Eksekusi Gate (Jalur 1: Gate-In Masuk &bull; Jalur 2: Gate-Out Keluar)</span>
                     </h3>
                     <p class="text-xs text-slate-500">
-                        <strong>Alur Trigger Fleksibel:</strong> Pilih truk di <a href="dashboard.php?page=trucking" class="font-bold text-[#0170b9] underline">Tabel Antrean Fleksibel</a> lalu konfirmasi lewat tombol <strong>Trigger Gate</strong> di sini.
+                        <strong>1 Halaman = 1 Tugas Khusus:</strong> Pilih armada di <a href="dashboard.php?page=trucking" class="font-bold text-[#0170b9] underline">Tahap 2: Appointment Truk</a> &rarr; konfirmasi masuk di <strong>Gate-In</strong> &rarr; bongkar/muat di <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="font-bold text-[#0170b9] underline">Tahap 5: Alat Berat</a> &rarr; setelah selesai otomatis siap <strong>Gate-Out</strong> di sini.
                     </p>
                 </div>
                 <div class="flex items-center gap-2 shrink-0 flex-wrap">
-                    <a href="dashboard.php?page=trucking" class="px-3 py-1.5 rounded-xl bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 text-xs font-extrabold transition">
-                        <i class="fa-solid fa-list-check mr-1"></i>Pilih Truk dari Tabel Fleksibel
-                    </a>
                     <span class="px-3 py-1.5 rounded-xl bg-blue-50 text-[#004b87] border border-blue-200 text-xs font-extrabold">
-                        Stok Pre-Gate: <?= $total_pregate_pool ?> Kontainer
+                        Siap Gate-In: <?= $total_pregate_pool ?> Box (+<?= count($pickup_chassis_candidates) ?> Siap Jemput)
+                    </span>
+                    <span class="px-3 py-1.5 rounded-xl bg-emerald-50 text-emerald-800 border border-emerald-200 text-xs font-extrabold">
+                        Siap Gate-Out: <?= count($waiting_gate_out_trucks) ?> Truk
                     </span>
                 </div>
             </div>
 
             <div class="grid grid-cols-1 xl:grid-cols-2 gap-4 text-xs">
-                <!-- JALUR 1: TRIGGER KONFIRMASI GATE-IN (ANPR + OCR + VGM + EIR) -->
+                <!-- JALUR 1: TRIGGER KONFIRMASI GATE-IN (PENGANTAR MUATAN ATAU CHASSIS PENJEMPUT) -->
                 <form onsubmit="submitSmartGateIn(event)" id="sgiTriggerForm" class="p-4 rounded-xl bg-slate-50 border-2 border-slate-200 space-y-3 transition-all">
-                    <div class="flex items-center justify-between">
-                        <span class="font-extrabold text-[#004b87] uppercase tracking-wide"><i class="fa-solid fa-truck-ramp-box mr-1"></i>Jalur 1 &bull; Trigger Gate-In (ANPR + VGM + EIR)</span>
-                        <span class="px-2 py-0.5 rounded bg-blue-100 text-[#004b87] text-[10px] font-bold">Impor / Ekspor / Empty / Reefer / CFS / DG</span>
+                    <div class="flex items-center justify-between gap-2">
+                        <span class="font-extrabold text-[#004b87] uppercase tracking-wide"><i class="fa-solid fa-truck-ramp-box mr-1"></i>Tahap 3 &bull; Trigger Gate-In (ANPR + OCR + EIR)</span>
+                        <span class="px-2 py-0.5 rounded bg-blue-100 text-[#004b87] text-[10px] font-bold">IN-01 .. IN-06</span>
                     </div>
+                    <?php
+                    $firstRec   = $gate_in_candidates[0] ?? [];
+                    $defFlowIn  = strtoupper(trim((string)($_GET['flow'] ?? ($firstRec['flow_direction'] ?? 'IMPORT_FULL'))));
+                    $defCargoIn = strtolower(trim((string)($_GET['cargo'] ?? ($firstRec['cargo_type'] ?? 'dry'))));
+                    $defPlateIn = strtoupper(trim((string)($_GET['plate'] ?? (!empty($firstRec['expected_plate']) ? $firstRec['expected_plate'] : 'B 8001 UIX'))));
+                    ?>
                     <div class="grid grid-cols-2 gap-2">
                         <div>
-                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Alur Pengantaran *</label>
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Jenis Misi Gate-In *</label>
                             <select id="sgiFlow" onchange="syncSmartGateInPreset()" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
-                                <option value="IMPORT_FULL">3.1 Impor Isi (Yard / CFS)</option>
-                                <option value="EXPORT_FULL">3.2 Ekspor Isi (Blok C / CFS)</option>
-                                <option value="EMPTY_RETURN">3.3 Empty Return (Blok EMPTY)</option>
+                                <option value="IMPORT_FULL" <?= $defFlowIn === 'IMPORT_FULL' ? 'selected' : '' ?>>3.1 Pengantar Impor Isi (Yard / CFS)</option>
+                                <option value="EXPORT_FULL" <?= $defFlowIn === 'EXPORT_FULL' ? 'selected' : '' ?>>3.2 Pengantar Ekspor Isi (Blok C / CFS)</option>
+                                <option value="EMPTY_RETURN" <?= $defFlowIn === 'EMPTY_RETURN' ? 'selected' : '' ?>>3.3 Return Kontainer Kosong (Blok EMPTY)</option>
+                                <option value="PICKUP_CHASSIS" <?= $defFlowIn === 'PICKUP_CHASSIS' ? 'selected' : '' ?>>3.4 Masuk Chassis Kosong (Jemput Box)</option>
                             </select>
                         </div>
                         <div>
                             <label class="block text-[10px] font-bold text-slate-600 mb-1">Tipe Kargo &amp; Lajur Masuk *</label>
                             <div class="grid grid-cols-2 gap-1.5">
                                 <select id="sgiCargo" onchange="syncSmartGateRulePreview()" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
-                                    <option value="dry">Dry (Umum)</option>
-                                    <option value="lcl">LCL (Gudang CFS)</option>
-                                    <option value="reefer">Reefer (380V)</option>
-                                    <option value="dg">DG (Hazard)</option>
-                                    <option value="empty">Empty (Kosong)</option>
+                                    <option value="dry" <?= $defCargoIn === 'dry' ? 'selected' : '' ?>>Dry (Umum)</option>
+                                    <option value="lcl" <?= $defCargoIn === 'lcl' ? 'selected' : '' ?>>LCL — Bongkar di Gudang</option>
+                                    <option value="lcl_pickup" <?= $defCargoIn === 'lcl_pickup' ? 'selected' : '' ?>>LCL — Ambil Barang di Gudang</option>
+                                    <option value="reefer" <?= $defCargoIn === 'reefer' ? 'selected' : '' ?>>Reefer (380V)</option>
+                                    <option value="dg" <?= $defCargoIn === 'dg' ? 'selected' : '' ?>>DG (Hazard)</option>
+                                    <option value="empty" <?= $defCargoIn === 'empty' ? 'selected' : '' ?>>Empty (Kosong)</option>
                                 </select>
                                 <select id="sgiLane" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold text-[#004b87]">
                                     <?php foreach ($inbound_lanes_list as $il): ?>
@@ -727,32 +840,32 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                             </div>
                         </div>
                         <div>
-                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Pilih / Ketik No. Kontainer (OCR) *</label>
-                            <input type="text" id="sgiCtr" list="sgiCtrList" onchange="fillFromExpected(this.value)" required value="<?= htmlspecialchars($_GET['ctr'] ?? ($gate_in_candidates[0]['container_number'] ?? '')) ?>" placeholder="ONEU8011223" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                            <label id="sgiCtrLabel" class="block text-[10px] font-bold text-slate-600 mb-1">Pilih / Ketik No. Kontainer (OCR) *</label>
+                            <input type="text" id="sgiCtr" list="sgiCtrList" onchange="fillFromExpected(this.value)" required value="<?= htmlspecialchars($_GET['ctr'] ?? ($firstRec['container_number'] ?? '')) ?>" placeholder="ONEU8011223" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
                             <datalist id="sgiCtrList">
                                 <?php foreach ($gate_in_candidates as $gc): ?>
-                                    <option value="<?= htmlspecialchars($gc['container_number']) ?>" data-flow="<?= htmlspecialchars($gc['flow_direction']) ?>" data-cargo="<?= htmlspecialchars($gc['cargo_type'] ?? 'dry') ?>" data-doc="<?= htmlspecialchars((string)$gc['booking_bl_number']) ?>" data-seal="<?= htmlspecialchars((string)$gc['seal_number']) ?>" data-wt="<?= (float)$gc['gross_weight_kg'] ?>">
+                                    <option value="<?= htmlspecialchars($gc['container_number']) ?>">
                                         <?= htmlspecialchars($gc['flow_direction'] . ' • ' . strtoupper($gc['cargo_type'] ?? 'dry') . ' • ' . $gc['shipping_line']) ?>
                                     </option>
                                 <?php endforeach; ?>
                             </datalist>
                         </div>
                         <div>
-                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Truk Pengantar (ANPR)</label>
-                            <input type="text" id="sgiPlate" value="<?= htmlspecialchars($_GET['plate'] ?? 'B 8001 UIX') ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase font-bold">
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Truk Masuk (ANPR) *</label>
+                            <input type="text" id="sgiPlate" required value="<?= htmlspecialchars($defPlateIn) ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase font-bold">
                         </div>
-                        <div>
+                        <div class="sgi-dropoff-only">
                             <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Booking / B/L</label>
                             <input type="text" id="sgiDoc" value="<?= htmlspecialchars($_GET['doc'] ?? ($gate_in_candidates[0]['booking_bl_number'] ?? 'BL-ONEU-880104')) ?>" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
                         </div>
-                        <div>
-                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Berat VGM (kg) &amp; Seal</label>
+                        <div class="sgi-dropoff-only">
+                            <label class="block text-[10px] font-bold text-slate-600 mb-1">Berat Bruto (kg) &amp; Seal</label>
                             <div class="grid grid-cols-2 gap-1.5">
                                 <input type="number" id="sgiVgm" value="<?= (int)($_GET['wt'] ?? ($gate_in_candidates[0]['gross_weight_kg'] ?? 21400)) ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono">
                                 <input type="text" id="sgiSeal" value="<?= htmlspecialchars($_GET['seal'] ?? ($gate_in_candidates[0]['seal_number'] ?? 'SL-ONEU-1101')) ?>" placeholder="No. Seal" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
                             </div>
                         </div>
-                        <div>
+                        <div class="sgi-dropoff-only">
                             <label class="block text-[10px] font-bold text-slate-600 mb-1">Kondisi Fisik EIR &amp; Kebersihan</label>
                             <div class="grid grid-cols-2 gap-1.5">
                                 <select id="sgiStruct" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
@@ -765,7 +878,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                                 </select>
                             </div>
                         </div>
-                        <div>
+                        <div class="sgi-dropoff-only">
                             <label class="block text-[10px] font-bold text-slate-600 mb-1">Penanggung Biaya / Catatan EIR</label>
                             <div class="grid grid-cols-2 gap-1.5">
                                 <select id="sgiLiable" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
@@ -781,108 +894,142 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                     <?php $firstRec = $gate_in_candidates[0] ?? []; ?>
                     <div id="sgiRuleDetectBox" class="p-2.5 rounded-xl bg-blue-50/90 border border-blue-200 text-[11px] text-[#004b87] space-y-0.5">
                         <div class="font-extrabold flex items-center justify-between gap-2">
-                            <span><i class="fa-solid fa-route mr-1 text-[#0170b9]"></i>Deteksi Aturan Gate-In Otomatis: <span id="sgiRuleZone"><?= htmlspecialchars(($firstRec['rec_block'] ?? 'A') === 'CFS' ? 'Gudang CFS (Stripping LCL)' : ('Yard Blok ' . ($firstRec['rec_block'] ?? 'A'))) ?></span></span>
+                            <span><i class="fa-solid fa-route mr-1 text-[#0170b9]"></i>Tujuan Setelah Gate-In: <span id="sgiRuleZone"><?= htmlspecialchars(($firstRec['rec_block'] ?? 'A') === 'CFS' ? 'Gudang CFS (Stripping LCL)' : ('Yard Blok ' . ($firstRec['rec_block'] ?? 'A'))) ?></span></span>
                             <span id="sgiRuleSlot" class="px-2 py-0.5 rounded bg-white border border-blue-200 font-mono text-[10px] text-emerald-700"><?= htmlspecialchars($firstRec['rec_code'] ?? '-') ?></span>
                         </div>
-                        <div id="sgiRuleReason" class="text-[10.5px] text-slate-600"><?= htmlspecialchars($firstRec['rec_reason'] ?? 'Sistem mendeteksi tujuan penumpukan atau Rampa Gudang CFS berdasarkan muatan, suhu, pabean, & pelayaran.') ?></div>
+                        <div id="sgiRuleReason" class="text-[10.5px] text-slate-600"><?= htmlspecialchars($firstRec['rec_reason'] ?? 'Sistem menerbitkan Work Order Lift-Off / Lift-On ke Alat Berat setelah Gate-In.') ?></div>
+                    </div>
+                    <div class="px-3 py-2 rounded-xl bg-emerald-50 border border-emerald-200 flex items-center justify-between gap-2 text-[10.5px] text-emerald-900">
+                        <span><i class="fa-solid fa-circle-check text-emerald-600 mr-1"></i><strong>Odoo Billing Gate-In:</strong> Otomatis Charge &amp; <strong>LUNAS</strong> Produk <code>[SRV-GATE-IN] Jasa Gate-In Terminal</code></span>
+                        <span class="font-mono font-extrabold text-emerald-700 shrink-0">Rp 50.000 (+PPN)</span>
                     </div>
                     <button type="submit" id="btnTriggerGateInConfirm" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-[#004b87] to-[#0170b9] hover:from-[#01589c] hover:to-[#0284c7] text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm">
                         <i class="fa-solid fa-bolt text-amber-300"></i>
-                        <span>Trigger Konfirmasi Gate-In (ANPR + VGM + EIR) &rarr;</span>
+                        <span>Trigger Konfirmasi Gate-In (Auto-Paid Odoo) &rarr;</span>
                     </button>
                 </form>
 
-                <!-- JALUR 2 & 3: MASUK CHASSIS KOSONG PENJEMPUT -> LIFT-ON -> GATE-OUT TRUK PENJEMPUT -->
-                <div class="p-4 rounded-xl bg-slate-50 border border-slate-200 space-y-3 flex flex-col justify-between">
+                <!-- JALUR 2: TRIGGER KONFIRMASI & PENCOCOKAN GATE-OUT (HANYA TRUK YANG SUDAH SELESAI BONGKAR / MUAT) -->
+                <div id="stasiunGateOut" class="p-4 rounded-xl bg-emerald-50/40 border-2 border-emerald-200 space-y-3 flex flex-col justify-between">
                     <div class="space-y-2.5">
-                        <div class="flex items-center justify-between">
-                            <span class="font-extrabold text-emerald-800 uppercase tracking-wide"><i class="fa-solid fa-truck-pickup mr-1"></i>Jalur 2 &amp; 3 &bull; Penjemputan Kontainer (Masuk Chassis Kosong &rarr; Lift-On &rarr; Gate-Out)</span>
+                        <div class="flex flex-wrap items-center justify-between gap-1.5">
+                            <span class="font-extrabold text-emerald-900 uppercase tracking-wide"><i class="fa-solid fa-door-open mr-1 text-emerald-600"></i>Tahap 8 &bull; Trigger Pencocokan Gate-Out</span>
+                            <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 text-[10px] font-extrabold">Gate-Out Rp 0 (Bebas Biaya)</span>
                         </div>
-                        <p class="text-[10.5px] text-slate-600 bg-white px-2.5 py-1.5 rounded-lg border border-slate-200">
-                            Khusus <strong>Impor Isi (ke Pabrik Consignee)</strong> &amp; <strong>Empty Release (ke Pabrik Shipper)</strong>. Kontainer <em>Ekspor Isi</em> berangkat lewat <a href="dashboard.php?page=intermodal" class="font-bold text-[#0170b9] underline">7. Kereta &amp; Manifest</a>.
-                        </p>
-                        <div class="overflow-x-auto max-h-64 bg-white rounded-lg border border-slate-200">
+
+                        <!-- FORM UTAMA TRIGGER GATE-OUT -->
+                        <form onsubmit="submitTopGateOutForm(event)" id="sgoTriggerForm" class="p-3 rounded-xl bg-white border border-emerald-200 shadow-2xs space-y-2.5 transition-all">
+                            <div class="grid grid-cols-1 sm:grid-cols-2 gap-2">
+                                <div class="sm:col-span-2">
+                                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Pilih Armada yang Sudah Selesai Bongkar / Muat (Siap Gate-Out)</label>
+                                    <select id="sgoQuickSelect" onchange="applySgoQuickSelect(this.value)" class="w-full px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 font-semibold text-slate-800">
+                                        <option value="">-- <?= count($waiting_gate_out_trucks) > 0 ? ('Pilih dari ' . count($waiting_gate_out_trucks) . ' Truk Siap Gate-Out') : 'Belum ada truk selesai bongkar/muat di Gate-Out' ?> --</option>
+                                        <?php foreach ($waiting_gate_out_trucks as $wt):
+                                            $isLclPu = (($wt['mission_type'] ?? '') === 'lcl_pickup');
+                                            $isPu    = (($wt['job_type'] ?? 'drop_off') === 'pick_up') && !$isLclPu;
+                                            $wMode   = $isPu ? 'PICKUP_CONTAINER' : 'EMPTY_CHASSIS';
+                                            $wCtr    = $isPu ? (string)($wt['container_number'] ?? '') : '';
+                                            $wLane   = $isLclPu ? 'OUT-02' : ($isPu ? 'OUT-01' : 'OUT-03');
+                                            $wVal    = $wt['license_plate'] . '|' . $wCtr . '|' . $wMode . '|' . $wLane;
+                                        ?>
+                                            <option value="<?= htmlspecialchars($wVal) ?>">
+                                                <?= htmlspecialchars($wt['license_plate']) ?> &bull; <?= $isLclPu ? 'Selesai Ambil Kargo LCL (Siap Keluar)' : ($isPu ? ('Selesai Lift-On Box ' . $wCtr) : 'Selesai Bongkar (Keluar Chassis Kosong)') ?>
+                                            </option>
+                                        <?php endforeach; ?>
+                                    </select>
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Truk Keluar (Sensor ANPR) *</label>
+                                    <input type="text" id="sgoPlate" required value="<?= htmlspecialchars($defaultOutPlate) ?>" placeholder="Muncul setelah Lift-Off / Lift-On selesai" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono font-extrabold uppercase text-slate-900">
+                                </div>
+                                <div>
+                                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Mode Keluar &amp; Lajur OUT *</label>
+                                    <div class="grid grid-cols-2 gap-1.5">
+                                        <select id="sgoMode" onchange="syncSgoModeHint()" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                                            <option value="AUTO" <?= $defaultOutMode === 'AUTO' ? 'selected' : '' ?>>Deteksi Auto</option>
+                                            <option value="PICKUP_CONTAINER" <?= $defaultOutMode === 'PICKUP_CONTAINER' ? 'selected' : '' ?>>Bawa Kontainer</option>
+                                            <option value="EMPTY_CHASSIS" <?= $defaultOutMode === 'EMPTY_CHASSIS' ? 'selected' : '' ?>>Kosong / Bawa LCL</option>
+                                        </select>
+                                        <select id="sgoLane" class="w-full px-2 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono font-bold text-emerald-900">
+                                            <?php foreach ($outbound_lanes_list as $ol): ?>
+                                                <option value="<?= htmlspecialchars($ol['code']) ?>" <?= $defaultOutLane === $ol['code'] ? 'selected' : '' ?>><?= htmlspecialchars($ol['code']) ?></option>
+                                            <?php endforeach; ?>
+                                        </select>
+                                    </div>
+                                </div>
+                                <div class="sm:col-span-2">
+                                    <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Kontainer Dibawa Keluar (OCR Gate-Out — kosongkan bila keluar chassis kosong / kargo LCL)</label>
+                                    <input type="text" id="sgoCtr" value="<?= htmlspecialchars($defaultOutCtr) ?>" placeholder="Kosong bila selesai bongkar atau keluar bawa kargo LCL" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase text-indigo-800">
+                                </div>
+                            </div>
+                            <button type="submit" id="btnTriggerGateOutConfirm" class="w-full py-2.5 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold transition cursor-pointer flex items-center justify-center gap-1.5 shadow-sm">
+                                <i class="fa-solid fa-door-open text-amber-200"></i>
+                                <span>Trigger Pencocokan &amp; Buka Palang Gate-Out (Rp 0) &rarr;</span>
+                            </button>
+                        </form>
+
+                        <!-- DAFTAR MURNI TRUK YANG SUDAH SELESAI BONGKAR/MUAT & SIAP KELUAR -->
+                        <div class="overflow-x-auto max-h-44 bg-white rounded-lg border border-slate-200">
                             <table class="w-full text-left border-collapse text-[11px]">
                                 <thead class="bg-slate-100 text-slate-600 text-[9.5px] uppercase">
                                     <tr>
-                                        <th class="py-1.5 px-2">Kontainer di Yard</th>
-                                        <th class="py-1.5 px-2">Status Dokumen &amp; Posisi Truk Penjemput</th>
-                                        <th class="py-1.5 px-2 text-right">Tahap Fisik Berikutnya</th>
+                                        <th class="py-1.5 px-2.5">Truk Siap Keluar</th>
+                                        <th class="py-1.5 px-2.5">Status Muatan &amp; Lajur</th>
+                                        <th class="py-1.5 px-2.5 text-right">Konfirmasi</th>
                                     </tr>
                                 </thead>
                                 <tbody class="divide-y divide-slate-100">
-                                    <?php if (empty($gate_out_candidates)): ?>
-                                        <tr><td colspan="3" class="py-4 text-center text-slate-400">Belum ada kontainer Impor/Empty di Yard.</td></tr>
-                                    <?php else: foreach ($gate_out_candidates as $goc):
-                                        $isFull  = ($goc['load_status'] === 'FULL');
-                                        $sppbOk  = ($goc['customs_status'] === 'SPPB_CLEARED');
-                                        $doOk    = ($goc['do_status'] === 'RELEASED');
-                                        $payOk   = ((int)$goc['unpaid_cnt'] === 0);
-                                        $empOk   = (!$isFull && in_array($goc['lifecycle_state'], ['RESERVED','AVAILABLE'], true) && empty($goc['hold_flags']));
-                                        $docReady = $isFull ? ($sppbOk && $doOk && $payOk) : $empOk;
-                                        $puPlate = $goc['pickup_plate'] ?? null;
-                                        $loDone  = ((int)($goc['lifton_done'] ?? 0) > 0);
+                                    <?php if (empty($waiting_gate_out_trucks)): ?>
+                                        <tr>
+                                            <td colspan="3" class="py-4 px-3 text-center text-slate-500 leading-relaxed">
+                                                <div class="font-bold text-slate-700">Belum ada armada menunggu di Gate-Out.</div>
+                                                <div class="text-[10.5px] text-slate-500 mt-0.5">Truk hanya muncul di sini <strong>setelah selesai bongkar/ambil (Lift-Off / Rampa LCL)</strong> atau <strong>selesai Lift-On</strong>.</div>
+                                            </td>
+                                        </tr>
+                                    <?php else: foreach ($waiting_gate_out_trucks as $wTrk):
+                                        $isLclPuRow = (($wTrk['mission_type'] ?? '') === 'lcl_pickup');
+                                        $isPuOut    = (($wTrk['job_type'] ?? 'drop_off') === 'pick_up') && !$isLclPuRow;
+                                        $outCtr     = $isPuOut ? (string)($wTrk['container_number'] ?? '') : '';
+                                        $outLane    = $isLclPuRow ? 'OUT-02' : ($isPuOut ? 'OUT-01' : 'OUT-03');
+                                        $outMode    = $isPuOut ? 'PICKUP_CONTAINER' : 'EMPTY_CHASSIS';
                                     ?>
-                                    <tr class="hover:bg-slate-50">
-                                        <td class="py-2 px-2 font-mono">
-                                            <div class="font-bold text-slate-900"><?= htmlspecialchars($goc['container_number']) ?></div>
-                                            <?php $gocSlotCode = sprintf('%s-B%02d-R%02d-T%02d', $goc['block'] ?: 'A', (int)($goc['bay'] ?: 1), (int)($goc['row'] ?: 1), (int)($goc['tier'] ?: 1)); ?>
-                                            <span class="text-[9.5px] font-bold <?= $isFull ? 'text-blue-700' : 'text-emerald-700' ?>">
-                                                Ambil di <?= htmlspecialchars($gocSlotCode) ?> &bull; <?= htmlspecialchars(($goc['shipping_line'] ?: 'Line') . ' (' . ($goc['size_type'] ?: '40HC') . ')') ?>
-                                            </span>
+                                    <tr class="bg-emerald-50/30 hover:bg-emerald-50/70">
+                                        <td class="py-1.5 px-2.5 font-mono">
+                                            <div class="font-extrabold text-slate-900"><?= htmlspecialchars($wTrk['license_plate']) ?></div>
+                                            <span class="text-[9.5px] font-sans font-semibold text-slate-500"><?= htmlspecialchars($wTrk['company'] ?: 'Armada Terdaftar') ?></span>
                                         </td>
-                                        <td class="py-2 px-2 space-y-1">
-                                            <?php if ($isFull): ?>
-                                                <div class="flex flex-wrap gap-1 text-[9px] font-bold">
-                                                    <span class="px-1.5 py-0.2 rounded <?= $sppbOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">SPPB:<?= $sppbOk ? 'OK' : 'X' ?></span>
-                                                    <span class="px-1.5 py-0.2 rounded <?= $doOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">D/O:<?= $doOk ? 'OK' : 'X' ?></span>
-                                                    <span class="px-1.5 py-0.2 rounded <?= $payOk ? 'bg-emerald-100 text-emerald-800' : 'bg-rose-100 text-rose-800' ?>">Bayar:<?= $payOk ? 'OK' : 'X' ?></span>
-                                                </div>
+                                        <td class="py-1.5 px-2.5 text-[10px]">
+                                            <?php if ($isLclPuRow): ?>
+                                                <span class="font-bold text-cyan-800"><i class="fa-solid fa-boxes-packing mr-1"></i>Selesai Ambil Kargo LCL (<?= $outLane ?>)</span>
+                                            <?php elseif ($isPuOut): ?>
+                                                <span class="font-bold text-indigo-700"><i class="fa-solid fa-box mr-1"></i>Selesai Lift-On: <?= htmlspecialchars($outCtr) ?> (<?= $outLane ?>)</span>
+                                            <?php else: ?>
+                                                <span class="font-bold text-emerald-700"><i class="fa-solid fa-check-circle mr-1"></i>Selesai Bongkar &bull; Chassis Kosong (<?= $outLane ?>)</span>
                                             <?php endif; ?>
-                                            <div class="text-[10px] font-semibold">
-                                                <?php if ($loDone): ?>
-                                                    <span class="text-emerald-700"><i class="fa-solid fa-check-circle mr-1"></i>Sudah Lift-On di atas Truk Jemput (<?= htmlspecialchars($puPlate ?: 'Siap') ?>)</span>
-                                                <?php elseif ($puPlate): ?>
-                                                    <span class="text-indigo-700"><i class="fa-solid fa-truck mr-1"></i>Chassis Penjemput <strong><?= htmlspecialchars($puPlate) ?></strong> sudah masuk &rarr; Tunggu Lift-On Alat</span>
-                                                <?php else: ?>
-                                                    <span class="text-slate-500">Belum ada Truk Penjemput (Chassis Kosong) masuk</span>
-                                                <?php endif; ?>
-                                            </div>
                                         </td>
-                                        <td class="py-2 px-2 text-right whitespace-nowrap">
-                                            <?php if (!$docReady): ?>
-                                                <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', this)" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-rose-100 text-slate-700 font-bold text-[10px] cursor-pointer" title="Uji tolak truk penjemput saat dokumen belum lengkap">
-                                                    Uji Masuk Chassis
-                                                </button>
-                                            <?php elseif (!$puPlate && !$loDone): ?>
-                                                <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[10px] cursor-pointer">
-                                                    1. Masuk Chassis Jemput
-                                                </button>
-                                            <?php elseif (!$loDone): ?>
-                                                <a href="dashboard.php?page=alat" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[10px] inline-block">
-                                                    2. Lift-On di Alat &rarr;
-                                                </a>
-                                            <?php else:
-                                                $gocOutLane = (($goc['cargo_type'] ?? '') === 'reefer') ? 'OUT-04' : (!$isFull ? 'OUT-03' : 'OUT-01');
-                                            ?>
-                                                <div class="inline-flex items-center gap-1 justify-end">
-                                                    <button type="button" onclick="loadGateOutTriggerMatch('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$puPlate, ENT_QUOTES) ?>', '<?= htmlspecialchars($gocOutLane, ENT_QUOTES) ?>')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10px] cursor-pointer" title="Muat ke Panel Pencocokan Gate-Out">
-                                                        Cocokkan
-                                                    </button>
-                                                    <button type="button" onclick="submitSmartGateOut('<?= htmlspecialchars($goc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$puPlate, ENT_QUOTES) ?>', this, '<?= htmlspecialchars($gocOutLane, ENT_QUOTES) ?>')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] cursor-pointer">
-                                                        3. Trigger Out
-                                                    </button>
-                                                </div>
-                                            <?php endif; ?>
+                                        <td class="py-1.5 px-2.5 text-right whitespace-nowrap">
+                                            <button type="button" onclick="submitSmartGateOut('<?= htmlspecialchars($outCtr, ENT_QUOTES) ?>', '<?= htmlspecialchars($wTrk['license_plate'], ENT_QUOTES) ?>', this, '<?= $outLane ?>', '<?= $outMode ?>')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] cursor-pointer">
+                                                Trigger Gate-Out
+                                            </button>
                                         </td>
                                     </tr>
                                     <?php endforeach; endif; ?>
                                 </tbody>
                             </table>
                         </div>
+
+                        <?php if ($busy_inside_trucks_cnt > 0): ?>
+                        <div class="px-3 py-2 rounded-xl bg-amber-50/90 border border-amber-200 flex flex-wrap items-center justify-between gap-2 text-[10.5px] text-amber-900">
+                            <span><i class="fa-solid fa-gears text-amber-600 mr-1"></i><strong><?= $busy_inside_trucks_cnt ?> truk</strong> sedang proses bongkar/muat di dalam terminal (belum tampil di Gate-Out sampai selesai).</span>
+                            <div class="flex items-center gap-1.5 shrink-0">
+                                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-0.5 rounded bg-amber-600 hover:bg-amber-700 text-white font-extrabold">Ke Alat Berat &rarr;</a>
+                                <a href="dashboard.php?page=cfs" class="px-2 py-0.5 rounded bg-white hover:bg-amber-100 text-amber-900 border border-amber-300 font-bold">Gudang CFS &rarr;</a>
+                            </div>
+                        </div>
+                        <?php endif; ?>
                     </div>
 
-                    <div class="pt-2 border-t border-slate-200 text-[10.5px] text-slate-600 flex items-center justify-between">
+                    <div class="pt-2 border-t border-emerald-200/70 text-[10.5px] text-slate-600 flex items-center justify-between">
                         <span><strong>EIR Digital Terkini:</strong> <?= !empty($recent_eirs) ? htmlspecialchars($recent_eirs[0]['eir_number'] . ' (' . $recent_eirs[0]['container_number'] . ' • ' . $recent_eirs[0]['direction'] . ')') : 'Belum ada EIR' ?></span>
                         <span class="font-mono font-bold text-[#004b87]"><?= count($recent_eirs) ?> EIR</span>
                     </div>
@@ -891,57 +1038,104 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         </div>
         <script>
         window.EXPECTED_GATE_MAP = <?= json_encode($gate_in_candidates, JSON_UNESCAPED_UNICODE) ?>;
+        window.PICKUP_READY_GATE_MAP = <?= json_encode($pickup_chassis_candidates, JSON_UNESCAPED_UNICODE) ?>;
+        window.rebuildSgiDatalist = function(flowMode) {
+            const dl = document.getElementById('sgiCtrList');
+            const lbl = document.getElementById('sgiCtrLabel');
+            if (!dl) return;
+            const isPickup = (String(flowMode || '').toUpperCase() === 'PICKUP_CHASSIS');
+            document.querySelectorAll('.sgi-dropoff-only').forEach(el => el.classList.toggle('opacity-50', isPickup));
+            if (lbl) lbl.textContent = isPickup ? 'Pilih Kontainer di Yard yang Akan Dijemput *' : 'Pilih / Ketik No. Kontainer Masuk (OCR) *';
+            const src = isPickup ? (window.PICKUP_READY_GATE_MAP || []) : (window.EXPECTED_GATE_MAP || []);
+            dl.innerHTML = src.map(item => {
+                const sub = isPickup
+                    ? ('SIAP JEMPUT • Slot ' + (item.slot_code || item.block || 'A') + ' • ' + (item.load_status || 'FULL'))
+                    : ((item.flow_direction || '') + ' • ' + String(item.cargo_type || 'dry').toUpperCase() + ' • ' + (item.shipping_line || ''));
+                return '<option value="' + String(item.container_number || '').replace(/"/g, '&quot;') + '">' + sub + '</option>';
+            }).join('');
+        };
         window.syncSmartGateRulePreview = function() {
             const cargo = (document.getElementById('sgiCargo')?.value || 'dry').toLowerCase();
             const flow  = (document.getElementById('sgiFlow')?.value || 'IMPORT_FULL').toUpperCase();
             const laneEl = document.getElementById('sgiLane');
             const zEl = document.getElementById('sgiRuleZone');
+            const sEl = document.getElementById('sgiRuleSlot');
             const rEl = document.getElementById('sgiRuleReason');
-            if (flow === 'EMPTY_RETURN' || cargo === 'empty') {
+            if (flow === 'PICKUP_CHASSIS') {
+                const ctrNow = (document.getElementById('sgiCtr')?.value || '').trim().toUpperCase();
+                const foundPu = (window.PICKUP_READY_GATE_MAP || []).find(x => x.container_number === ctrNow);
+                if (zEl) zEl.textContent = 'Jemput Kontainer di Yard (' + (foundPu ? ('Slot ' + foundPu.slot_code) : 'Tahap 5 Lift-On') + ')';
+                if (sEl) sEl.textContent = foundPu ? foundPu.slot_code : 'WO Lift-On';
+                if (rEl) rEl.textContent = 'Chassis kosong masuk Gate-In -> lanjut Tahap 5 Alat Berat untuk Lift-On -> setelah terangkat otomatis siap Gate-Out.';
+                if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-04';
+            } else if (flow === 'EMPTY_RETURN' || cargo === 'empty') {
                 if (zEl) zEl.textContent = 'Yard Blok EMPTY (Depo Kosong)';
-                if (rEl) rEl.textContent = 'Kontainer kosong dipartisi ke Blok EMPTY + Auto Operator RS-04.';
+                if (rEl) rEl.textContent = 'Kontainer kosong dipartisi ke Blok EMPTY -> lanjut Lift-Off oleh Operator RS-04.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-05';
+            } else if (cargo === 'lcl_pickup') {
+                if (zEl) zEl.textContent = 'Gudang LCL (Ambil Barang Rampa D1–D5)';
+                if (rEl) rEl.textContent = 'Truk langsung masuk ke Rampa Gudang LCL (HW-06) untuk memuat barang -> setelah selesai siap Gate-Out.';
+                if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-02';
             } else if (cargo === 'lcl') {
-                if (zEl) zEl.textContent = 'Gudang CFS (Stripping LCL Rampa D1–D5)';
-                if (rEl) rEl.textContent = 'Kargo LCL otomatis masuk antrean Rampa Gudang CFS & operator Forklift CFS (FL-01).';
+                if (zEl) zEl.textContent = 'Gudang LCL (Bongkar Barang Rampa D1–D5)';
+                if (rEl) rEl.textContent = 'Kargo LCL diarahkan ke Rampa Gudang LCL -> setelah bongkar selesai truk siap Gate-Out & muatan siap diambil.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-02';
             } else if (cargo === 'reefer') {
                 if (zEl) zEl.textContent = 'Yard Blok REEFER (380V Cold-Chain)';
-                if (rEl) rEl.textContent = 'Reefer langsung diarahkan ke Blok REEFER & operator RS-03.';
+                if (rEl) rEl.textContent = 'Reefer diarahkan ke Blok REEFER -> lanjut Lift-Off oleh Operator RS-03.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-06';
             } else if (cargo === 'dg') {
                 if (zEl) zEl.textContent = 'Yard Blok DG (Hazard IMDG)';
-                if (rEl) rEl.textContent = 'Kargo berbahaya IMDG ke zona isolasi Blok DG & operator RS-02.';
+                if (rEl) rEl.textContent = 'Kargo berbahaya IMDG ke Blok DG -> lanjut Lift-Off oleh Operator RS-02.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-06';
             } else if (flow === 'EXPORT_FULL') {
                 if (zEl) zEl.textContent = 'Yard Blok C (Ekspor / Siding KA)';
-                if (rEl) rEl.textContent = 'Kontainer Ekspor ke Blok C dekat Siding Kereta Api.';
+                if (rEl) rEl.textContent = 'Kontainer Ekspor ke Blok C -> lanjut Lift-Off di Tahap 5 Alat Berat.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-01';
             } else {
-                if (zEl) zEl.textContent = 'Yard Blok A (Laden Impor/Ekspor)';
-                if (rEl) rEl.textContent = 'Penumpukan yard standar dekat koridor Gate.';
+                if (zEl) zEl.textContent = 'Yard Blok A (Laden Impor)';
+                if (rEl) rEl.textContent = 'Penumpukan yard standar -> lanjut Lift-Off di Tahap 5 Alat Berat.';
                 if (laneEl && !laneEl.dataset.userLocked) laneEl.value = 'IN-01';
             }
         };
         window.fillFromExpected = function(val) {
+            const cleanVal = String(val || '').toUpperCase().trim();
+            const curFlow = (document.getElementById('sgiFlow')?.value || 'IMPORT_FULL').toUpperCase();
+            if (curFlow === 'PICKUP_CHASSIS') {
+                window.syncSmartGateRulePreview();
+                return;
+            }
             const list = window.EXPECTED_GATE_MAP || [];
-            const found = list.find(x => x.container_number === String(val || '').toUpperCase().trim());
+            const found = list.find(x => x.container_number === cleanVal);
             if (!found) return;
             document.getElementById('sgiFlow').value = found.flow_direction || 'IMPORT_FULL';
-            if (document.getElementById('sgiCargo')) document.getElementById('sgiCargo').value = (found.cargo_type || 'dry').toLowerCase();
+            const isPuDoc = String(found.booking_bl_number || '').toUpperCase().startsWith('LCL-AMB');
+            if (document.getElementById('sgiCargo')) document.getElementById('sgiCargo').value = isPuDoc ? 'lcl_pickup' : (found.cargo_type || 'dry').toLowerCase();
+            if (found.expected_plate && document.getElementById('sgiPlate')) {
+                document.getElementById('sgiPlate').value = found.expected_plate;
+            }
             document.getElementById('sgiDoc').value = found.booking_bl_number || '';
             document.getElementById('sgiSeal').value = found.seal_number || '';
             document.getElementById('sgiVgm').value = Math.round(parseFloat(found.gross_weight_kg || 20000));
             const zEl = document.getElementById('sgiRuleZone');
             const sEl = document.getElementById('sgiRuleSlot');
             const rEl = document.getElementById('sgiRuleReason');
-            if (zEl) zEl.textContent = (found.rec_block === 'CFS') ? 'Gudang CFS (Stripping LCL)' : ('Yard Blok ' + (found.rec_block || 'A'));
-            if (sEl) sEl.textContent = found.rec_code || 'Slot kosong tersedia';
-            if (rEl) rEl.textContent = found.rec_reason || 'Aturan sistem mendeteksi tujuan penempatan otomatis saat Gate-In.';
+            if (zEl) zEl.textContent = isPuDoc ? 'Gudang LCL (Ambil Barang Rampa D1–D5)' : ((found.rec_block === 'CFS') ? 'Gudang LCL (Bongkar Rampa D1–D5)' : ('Yard Blok ' + (found.rec_block || 'A')));
+            if (sEl) sEl.textContent = found.rec_code || 'Rampa D1–D5';
+            if (rEl) rEl.textContent = isPuDoc ? 'Truk pengambil barang LCL otomatis menuju Rampa D1–D5.' : (found.rec_reason || 'Aturan sistem mendeteksi tujuan penempatan otomatis saat Gate-In.');
             window.syncSmartGateRulePreview();
         };
         window.syncSmartGateInPreset = function() {
-            const fl = document.getElementById('sgiFlow').value;
+            const fl = (document.getElementById('sgiFlow')?.value || 'IMPORT_FULL').toUpperCase();
+            window.rebuildSgiDatalist(fl);
+            if (fl === 'PICKUP_CHASSIS') {
+                const puList = window.PICKUP_READY_GATE_MAP || [];
+                if (puList.length > 0 && document.getElementById('sgiCtr')) {
+                    document.getElementById('sgiCtr').value = puList[0].container_number;
+                }
+                window.syncSmartGateRulePreview();
+                return;
+            }
             const list = window.EXPECTED_GATE_MAP || [];
             const match = list.find(x => x.flow_direction === fl);
             if (match) {
@@ -958,10 +1152,25 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
             const crg = document.getElementById('sgiCargo')?.value || 'dry';
             const ln  = document.getElementById('sgiLane')?.value || 'IN-01';
             const pl  = document.getElementById('sgiPlate').value.trim().toUpperCase();
+            if (fl === 'PICKUP_CHASSIS') {
+                return window.cidpTriggerAction({
+                    title: 'Konfirmasi Gate-In Chassis Penjemput (' + ln + ')',
+                    target: pl + ' • Jemput ' + ctr,
+                    message: 'Masukkan Truk Chassis Kosong ' + pl + ' lewat ' + ln + ' untuk mengambil kontainer ' + ctr + ' di Yard (Auto-Paid Jasa Gate-In Odoo & terbitkan WO Lift-On ke Alat Berat)?',
+                    confirmText: 'Ya, Trigger Masuk Chassis',
+                    cancelText: 'Batal',
+                    btn: ev.submitter,
+                    payload: {
+                        action: 'gate_in_pickup_chassis',
+                        container_number: ctr,
+                        truck_plate: pl
+                    }
+                });
+            }
             return window.cidpTriggerAction({
                 title: 'Konfirmasi Trigger Gate-In (' + ln + ')',
                 target: pl + ' • ' + ctr + ' (' + fl + '/' + crg.toUpperCase() + ')',
-                message: 'Cocokkan ANPR & OCR lalu buka palang masuk ' + ln + ' untuk ' + pl + ' membawa ' + ctr + '?',
+                message: 'Cocokkan ANPR & OCR lalu buka palang masuk ' + ln + ' untuk ' + pl + ' membawa ' + ctr + ' (Auto-Paid Jasa Gate-In Odoo)?',
                 confirmText: 'Ya, Trigger Masuk',
                 cancelText: 'Batal',
                 btn: ev.submitter,
@@ -983,567 +1192,76 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 }
             });
         };
-        window.submitPickupChassisIn = function(ctrNo, btn) {
-            return window.cidpTriggerAction({
-                title: 'Picu Gate-In Truk Penjemput (Masuk Chassis Kosong)',
-                target: 'Jemput ' + ctrNo,
-                message: 'Masukkan Truk Penjemput baru membawa CHASSIS KOSONG untuk mengambil kontainer ' + ctrNo + ' di Yard dan terbitkan Work Order Lift-On?',
-                confirmText: 'Ya, Masukkan Chassis',
-                cancelText: 'Tidak',
-                btn: btn,
-                payload: { action: 'gate_in_pickup_chassis', container_number: ctrNo }
-            });
-        };
         window.loadGateOutTriggerMatch = function(ctrNo, puPlate, outLane) {
-            const box = document.getElementById('gateOutTriggerMatchBox');
-            const cIn = document.getElementById('goMatchCtr');
-            const pIn = document.getElementById('goMatchPlate');
-            const lIn = document.getElementById('goMatchLane');
-            const badge = document.getElementById('goMatchHintBadge');
+            const box = document.getElementById('sgoTriggerForm');
+            const cIn = document.getElementById('sgoCtr');
+            const pIn = document.getElementById('sgoPlate');
+            const lIn = document.getElementById('sgoLane');
+            const mIn = document.getElementById('sgoMode');
             if (cIn) cIn.value = String(ctrNo || '').toUpperCase();
             if (pIn) pIn.value = String(puPlate || '').toUpperCase();
             if (lIn && outLane) lIn.value = outLane;
-            if (badge) badge.textContent = ctrNo ? ('Terisi: ' + ctrNo + (puPlate ? ' • ' + puPlate : '')) : 'Pilih dari antrean';
+            if (mIn) mIn.value = ctrNo ? 'PICKUP_CONTAINER' : 'EMPTY_CHASSIS';
             if (box) {
                 box.classList.add('ring-2', 'ring-emerald-500');
                 box.scrollIntoView({ behavior: 'smooth', block: 'center' });
                 setTimeout(() => box.classList.remove('ring-2', 'ring-emerald-500'), 4500);
             }
         };
-        window.submitGateOutMatchForm = function(ev) {
-            ev.preventDefault();
-            const ctr = (document.getElementById('goMatchCtr')?.value || '').trim().toUpperCase();
-            const pl  = (document.getElementById('goMatchPlate')?.value || '').trim().toUpperCase();
-            const ln  = document.getElementById('goMatchLane')?.value || 'OUT-01';
-            return window.submitSmartGateOut(ctr, pl, ev.submitter, ln);
+        window.applySgoQuickSelect = function(rawVal) {
+            if (!rawVal) return;
+            const parts = String(rawVal).split('|');
+            const plate = (parts[0] || '').trim().toUpperCase();
+            const ctr   = (parts[1] || '').trim().toUpperCase();
+            const mode  = (parts[2] || 'AUTO').trim().toUpperCase();
+            const lane  = (parts[3] || 'OUT-01').trim().toUpperCase();
+            if (document.getElementById('sgoPlate')) document.getElementById('sgoPlate').value = plate;
+            if (document.getElementById('sgoCtr'))   document.getElementById('sgoCtr').value = ctr;
+            if (document.getElementById('sgoMode'))  document.getElementById('sgoMode').value = mode;
+            if (document.getElementById('sgoLane'))  document.getElementById('sgoLane').value = lane;
         };
-        window.submitSmartGateOut = function(ctrNo, puPlate, btn, outLane) {
-            const laneUse = outLane || 'OUT-01';
+        window.syncSgoModeHint = function() {
+            const m = document.getElementById('sgoMode')?.value || 'AUTO';
+            const cEl = document.getElementById('sgoCtr');
+            const lEl = document.getElementById('sgoLane');
+            if (m === 'EMPTY_CHASSIS') {
+                if (cEl) cEl.value = '';
+                if (lEl) lEl.value = 'OUT-03';
+            }
+        };
+        window.submitTopGateOutForm = function(ev) {
+            ev.preventDefault();
+            const pl   = (document.getElementById('sgoPlate')?.value || '').trim().toUpperCase();
+            const ctr  = (document.getElementById('sgoCtr')?.value || '').trim().toUpperCase();
+            const mode = (document.getElementById('sgoMode')?.value || 'AUTO').trim().toUpperCase();
+            const ln   = (document.getElementById('sgoLane')?.value || 'OUT-01').trim().toUpperCase();
+            return window.submitSmartGateOut(ctr, pl, ev.submitter, ln, mode);
+        };
+        window.submitSmartGateOut = function(ctrNo, puPlate, btn, outLane, exitMode) {
+            const laneUse = outLane || (ctrNo ? 'OUT-01' : 'OUT-03');
+            const modeUse = exitMode || (ctrNo ? 'AUTO' : 'EMPTY_CHASSIS');
+            const isEmptyExit = (modeUse === 'EMPTY_CHASSIS' || !ctrNo);
             return window.cidpTriggerAction({
                 title: 'Trigger Pencocokan & Buka Palang Gate-Out (' + laneUse + ')',
-                target: ctrNo + (puPlate ? (' • ' + puPlate) : ''),
-                message: 'Cocokkan ANPR Plat (' + (puPlate || 'Auto') + '), OCR Kontainer (' + ctrNo + '), SPPB + D/O + Billing, lalu buka palang keluar ' + laneUse + '?',
-                tone: 'warning',
-                confirmText: 'Ya, Cocokkan & Keluar',
+                target: (puPlate || 'Truk') + (ctrNo ? (' • ' + ctrNo) : ' • Chassis Kosong'),
+                message: isEmptyExit
+                    ? ('Cocokkan sensor ANPR Plat (' + (puPlate || 'Auto') + ') yang sudah selesai bongkar untuk keluar sebagai Chassis Kosong lewat ' + laneUse + ' (Gate-Out Rp 0 / Bebas Biaya)?')
+                    : ('Cocokkan ANPR Plat (' + (puPlate || 'Auto') + '), OCR Kontainer (' + ctrNo + '), SPPB + D/O + Billing, lalu buka palang keluar ' + laneUse + ' (Gate-Out Rp 0)?'),
+                tone: 'primary',
+                confirmText: 'Ya, Cocokkan & Buka Palang OUT',
                 cancelText: 'Batal',
                 btn: btn,
                 payload: {
                     action: 'gate_out_smart',
-                    container_number: ctrNo,
-                    ocr_container_number: ctrNo,
+                    container_number: ctrNo || '',
+                    ocr_container_number: ctrNo || '',
                     truck_plate: puPlate || '',
-                    gate_out_lane: laneUse
+                    gate_out_lane: laneUse,
+                    exit_mode: modeUse
                 }
             });
         };
         </script>
-
-        <!-- ================================================================= -->
-        <!-- ANTREAN TRUK TERJADWAL & PRA-GATE BOOKING (PRE-ADVICE QUEUE)     -->
-        <!-- ================================================================= -->
-        <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-4">
-            <div class="flex flex-col md:flex-row md:items-center justify-between gap-3 pb-3 border-b border-gray-100">
-                <div>
-                    <div class="flex items-center space-x-2">
-                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-bold uppercase tracking-wider bg-blue-50 text-[#0170b9] border border-blue-200">
-                            <i class="fa-solid fa-list-ol mr-1"></i>Pre-Advice &amp; Booking Queue
-                        </span>
-                        <span class="text-xs font-bold text-gray-500 font-mono">5 Skenario Riil Dry Port</span>
-                    </div>
-                    <h3 class="text-base font-bold text-gray-900 mt-1 flex items-center">
-                        <i class="fa-solid fa-truck-ramp-box text-[#0170b9] mr-2"></i>
-                        Antrean Truk Terjadwal (Pra-Gate)
-                    </h3>
-                    <p class="text-xs text-gray-500 mt-0.5">Booking terdaftar &bull; Eksekusi <strong>1-Click Gate-In</strong> langsung memicu ANPR, VGM &amp; alokasi yard.</p>
-                </div>
-                <div class="flex items-center space-x-2 shrink-0">
-                    <?php if (!empty($queuing_trucks)): ?>
-                    <form method="POST" data-confirm="Proses seluruh <?= count($queuing_trucks) ?> armada antrean ke terminal yard sekaligus?" data-confirm-title="Konfirmasi Batch Gate-In" data-confirm-tone="primary" class="inline">
-                        <input type="hidden" name="gate_action" value="batch_gate_in">
-                        <button type="submit" class="px-3 py-1.5 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center space-x-1.5">
-                            <i class="fa-solid fa-bolt-lightning text-amber-300"></i>
-                            <span>Batch Gate-In (Semua <?= count($queuing_trucks) ?>)</span>
-                        </button>
-                    </form>
-                    <?php endif; ?>
-                    <form method="POST" data-confirm="Muat ulang seluruh 5 skenario antrean armada pra-gate ke status awal?" data-confirm-title="Reset Antrean Demo" data-confirm-tone="danger" class="inline">
-                        <input type="hidden" name="gate_action" value="reset_demo_queue">
-                        <button type="submit" class="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-xl text-xs font-semibold transition flex items-center space-x-1" title="Reset 5 skenario armada pra-gate">
-                            <i class="fa-solid fa-rotate-left text-slate-500"></i>
-                            <span>Reset Antrean Demo</span>
-                        </button>
-                    </form>
-                </div>
-            </div>
-
-            <?php if (empty($queuing_trucks)): ?>
-            <div class="py-8 text-center bg-slate-50/70 rounded-xl border border-dashed border-slate-200 p-6">
-                <div class="w-12 h-12 rounded-full bg-emerald-100 text-emerald-600 mx-auto flex items-center justify-center text-xl mb-3 shadow-inner">
-                    <i class="fa-solid fa-circle-check"></i>
-                </div>
-                <h4 class="text-sm font-bold text-gray-800">Semua Antrean Telah Diproses</h4>
-                <p class="text-xs text-gray-500 mt-1">5 skenario armada sudah masuk atau selesai dilayani.</p>
-                <div class="mt-4 flex items-center justify-center space-x-2">
-                    <form method="POST" data-confirm="Muat ulang 5 skenario antrean armada pra-gate sekarang?" data-confirm-title="Muat Ulang Antrean" data-confirm-tone="warning" class="inline">
-                        <input type="hidden" name="gate_action" value="reset_demo_queue">
-                        <button type="submit" class="px-4 py-2 bg-[#0170b9] hover:bg-[#0170b9] text-white rounded-xl text-xs font-bold transition shadow-xs flex items-center space-x-2">
-                            <i class="fa-solid fa-arrows-rotate text-amber-400"></i>
-                            <span>Muat Ulang 5 Skenario Antrean Pra-Gate</span>
-                        </button>
-                    </form>
-                    <button onclick="showGatePassModal()" class="px-3.5 py-2 bg-white border border-gray-300 hover:bg-gray-50 text-gray-700 rounded-xl text-xs font-semibold transition">
-                        <i class="fa-solid fa-plus mr-1"></i>Daftar Pre-Advice Truk
-                    </button>
-                </div>
-            </div>
-            <?php else: ?>
-            <div class="flex items-center justify-between text-xs bg-blue-50/60 border border-blue-100 rounded-xl px-3 py-2">
-                <span class="font-bold text-slate-700">Menampilkan <strong><?= min(6, count($queuing_trucks)) ?></strong> armada terdepan (sesuai 6 lajur Gate-In) dari total <strong><?= count($queuing_trucks) ?></strong> antrean Pre-Gate di luar.</span>
-                <a href="dashboard.php?page=integration" class="text-[#0170b9] font-extrabold hover:underline shrink-0">Lihat Semua (<?= count($queuing_trucks) ?>) di Integrasi API &rarr;</a>
-            </div>
-            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-4">
-                <?php
-                $meta_map = [
-                    'drop_export' => [
-                        'tag' => 'SKENARIO 1 • DROP EKSPOR',
-                        'badge_bg' => 'bg-blue-100 text-blue-800 border-blue-200',
-                        'card_border' => 'hover:border-blue-400',
-                        'icon' => 'fa-arrow-down-to-bracket text-blue-600',
-                        'lane' => 'IN-01',
-                        'desc' => 'Truk bawa kontainer ekspor ex-pabrik. Ditimbang SOLAS VGM &amp; dialokasikan ke Blok B Ekspor.',
-                        'btn_label' => '1-Click Gate-In Ekspor (VGM + Blok B)'
-                    ],
-                    'pick_import' => [
-                        'tag' => 'SKENARIO 2 • PICK-UP IMPOR',
-                        'badge_bg' => 'bg-amber-100 text-amber-900 border-amber-200',
-                        'card_border' => 'hover:border-amber-400',
-                        'icon' => 'fa-arrow-up-from-bracket text-amber-600',
-                        'lane' => 'IN-04',
-                        'desc' => 'Truk chassis kosong masuk ambil box impor di Blok A ex-kereta Priok. SPPB Bea Cukai lolos.',
-                        'btn_label' => '1-Click Gate-In Ambil Impor (Blok A)'
-                    ],
-                    'empty_return' => [
-                        'tag' => 'SKENARIO 3 • EMPTY RETURN',
-                        'badge_bg' => 'bg-slate-100 text-slate-800 border-slate-300',
-                        'card_border' => 'hover:border-slate-400',
-                        'icon' => 'fa-rotate-left text-slate-600',
-                        'lane' => 'IN-05',
-                        'desc' => 'Kembalikan kontainer kosong setelah dibongkar di pabrik ke Depo Empty Blok C untuk stock.',
-                        'btn_label' => '1-Click Gate-In Return Kosong (Blok C)'
-                    ],
-                    'empty_release' => [
-                        'tag' => 'SKENARIO 4 • EMPTY RELEASE',
-                        'badge_bg' => 'bg-cyan-100 text-cyan-900 border-cyan-200',
-                        'card_border' => 'hover:border-cyan-400',
-                        'icon' => 'fa-box-open text-cyan-600',
-                        'lane' => 'IN-04',
-                        'desc' => 'Truk chassis kosong ambil box kosong dari Depo Blok C untuk stuffing ekspor barang pabrik.',
-                        'btn_label' => '1-Click Gate-In Ambil Kosong (Blok C)'
-                    ],
-                    'dual_cycle' => [
-                        'tag' => 'SKENARIO 5 • DUAL CYCLE',
-                        'badge_bg' => 'bg-purple-100 text-purple-900 border-purple-200',
-                        'card_border' => 'hover:border-purple-400',
-                        'icon' => 'fa-arrows-rotate text-purple-600',
-                        'lane' => 'IN-02',
-                        'desc' => 'Efisiensi 100%: Drop box ekspor di Blok B lalu langsung ambil box impor di Blok A.',
-                        'btn_label' => '1-Click Gate-In Dual Cycle (Blok B &amp; A)'
-                    ]
-                ];
-
-                foreach (array_slice($queuing_trucks, 0, 6) as $qt):
-                    $m_type = $qt['mission_type'] ?? 'drop_export';
-                    $m_info = $meta_map[$m_type] ?? [
-                        'tag' => strtoupper($m_type),
-                        'badge_bg' => 'bg-gray-100 text-gray-800 border-gray-200',
-                        'card_border' => 'hover:border-gray-400',
-                        'icon' => 'fa-truck text-gray-600',
-                        'lane' => 'IN-01',
-                        'desc' => 'Misi operasional terjadwal dry port.',
-                        'btn_label' => 'Proses Gate-In'
-                    ];
-                    $qt_lane = !empty($qt['gate_lane']) ? cidp_normalize_gate_lane($qt['gate_lane'], 'IN') : $m_info['lane'];
-                    $m_info['lane'] = $qt_lane;
-                    $has_box = !empty($qt['container_number']);
-                ?>
-                <div class="bg-white rounded-xl p-4 border border-gray-200/80 shadow-2xs <?= $m_info['card_border'] ?> transition-all flex flex-col justify-between space-y-3 relative group">
-                    <div class="space-y-2">
-                        <!-- Top Meta Header -->
-                        <div class="flex items-center justify-between">
-                            <span class="px-2 py-0.5 text-[9.5px] font-mono font-extrabold rounded-md border <?= $m_info['badge_bg'] ?>">
-                                <?= $m_info['tag'] ?>
-                            </span>
-                            <span class="text-[10px] font-mono text-gray-400 flex items-center">
-                                <i class="fa-solid fa-road mr-1 text-gray-400"></i><?= $m_info['lane'] ?>
-                            </span>
-                        </div>
-
-                        <!-- Truk Plat & Perusahaan -->
-                        <div class="flex items-start justify-between">
-                            <div>
-                                <span class="font-mono text-base font-extrabold text-gray-900 tracking-wide block">
-                                    <?= htmlspecialchars($qt['license_plate']) ?>
-                                </span>
-                                <span class="text-[11px] text-gray-500 font-semibold block truncate max-w-[210px]">
-                                    <?= htmlspecialchars($qt['company']) ?>
-                                </span>
-                            </div>
-                            <span class="w-8 h-8 rounded-lg bg-slate-50 border border-slate-200 flex items-center justify-center text-sm <?= $m_info['icon'] ?>">
-                                <i class="fa-solid <?= explode(' ', $m_info['icon'])[0] ?>"></i>
-                            </span>
-                        </div>
-
-                        <!-- Info Muatan & Bobot -->
-                        <div class="bg-slate-50 rounded-lg p-2.5 border border-slate-200/70 space-y-1.5 text-xs font-sans">
-                            <div class="flex items-center justify-between text-[11px]">
-                                <span class="text-gray-500">Muatan Box:</span>
-                                <?php if ($has_box): ?>
-                                    <span class="font-mono font-bold text-indigo-700"><?= htmlspecialchars($qt['container_number']) ?></span>
-                                <?php else: ?>
-                                    <span class="italic text-amber-700 font-semibold flex items-center"><i class="fa-solid fa-truck-pickup mr-1"></i>Chassis Kosong</span>
-                                <?php endif; ?>
-                            </div>
-                            <div class="flex items-center justify-between text-[11px]">
-                                <span class="text-gray-500">Tujuan / Slot:</span>
-                                <span class="font-bold text-gray-800">
-                                    <i class="fa-solid fa-location-dot text-rose-500 mr-1"></i>Yard Blok <?= htmlspecialchars($qt['target_block'] ?? 'B') ?>
-                                </span>
-                            </div>
-                            <div class="flex items-center justify-between text-[11px]">
-                                <span class="text-gray-500">Bobot Bruto:</span>
-                                <span class="font-mono font-bold text-slate-900"><?= number_format($qt['weight_gross'] ?? 30000, 0, ',', '.') ?> kg</span>
-                            </div>
-                        </div>
-
-                        <p class="text-[10.5px] text-gray-500 leading-tight">
-                            <?= $m_info['desc'] ?>
-                        </p>
-                    </div>
-
-                    <!-- Tombol Aksi 1-Click Gate-In atau Mitigasi Anomali -->
-                    <?php
-                    $hasUnresolvedAnom = !empty($qt['anomaly_code']) && (($qt['resolution_status'] ?? 'NONE') !== 'OVERRIDDEN_APPROVED');
-                    ?>
-                    <?php if ($hasUnresolvedAnom): ?>
-                    <div class="pt-2 border-t border-rose-100 space-y-1.5">
-                        <div class="px-2.5 py-1.5 rounded-lg bg-rose-50 border border-rose-200 text-[10.5px] font-bold text-rose-800">
-                            <i class="fa-solid fa-triangle-exclamation mr-1"></i>Terkunci Anomali: <?= htmlspecialchars($qt['anomaly_code']) ?>
-                        </div>
-                        <a href="dashboard.php?page=integration" class="w-full py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center space-x-1.5">
-                            <i class="fa-solid fa-shield-halved"></i>
-                            <span>Mitigasi SOP (Tolak BA / Atasi di Integrasi API)</span>
-                        </a>
-                    </div>
-                    <?php else: ?>
-                    <form method="POST" class="pt-2 border-t border-gray-100">
-                        <input type="hidden" name="gate_action" value="quick_gate_in">
-                        <input type="hidden" name="truck_id" value="<?= (int)($qt['id'] ?? 0) ?>">
-                        <input type="hidden" name="license_plate" value="<?= htmlspecialchars($qt['license_plate']) ?>">
-                        <input type="hidden" name="driver_name" value="<?= htmlspecialchars($qt['driver_name'] ?? 'Budi Santoso') ?>">
-                        <input type="hidden" name="company" value="<?= htmlspecialchars($qt['company'] ?? 'PT Logistik CIDP') ?>">
-                        <input type="hidden" name="cargo_type" value="<?= htmlspecialchars($qt['cargo_type'] ?? 'dry') ?>">
-                        <input type="hidden" name="container_number" value="<?= htmlspecialchars($qt['container_number'] ?? '') ?>">
-                        <input type="hidden" name="mission_type" value="<?= htmlspecialchars($m_type) ?>">
-                        <input type="hidden" name="target_block" value="<?= htmlspecialchars($qt['target_block'] ?? 'B') ?>">
-                        <input type="hidden" name="lane_id" value="<?= htmlspecialchars($m_info['lane']) ?>">
-                        <input type="hidden" name="weight_gross" value="<?= $qt['weight_gross'] ?? 32000 ?>">
-                        <input type="hidden" name="weight_tare" value="<?= $qt['weight_tare'] ?? 14000 ?>">
-                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-[#0170b9] to-blue-600 hover:from-blue-700 hover:to-[#01558c] text-white rounded-lg text-xs font-bold transition shadow-xs flex items-center justify-center space-x-1.5 group-hover:shadow-sm cursor-pointer">
-                            <i class="fa-solid fa-bolt text-amber-400"></i>
-                            <span>Gate-In &amp; Timbang VGM (&rarr; Lift-Off Yard)</span>
-                        </button>
-                    </form>
-                    <?php endif; ?>
-                </div>
-                <?php endforeach; ?>
-            </div>
-            <?php endif; ?>
-        </div>
-
-        <!-- ================================================================= -->
-        <!-- STASIUN PENJEMPUTAN & TRIGGER PENCOCOKAN GATE-OUT (OUT-01..04)    -->
-        <!-- ================================================================= -->
-        <div id="stasiunGateOut" class="bg-white rounded-2xl p-5 border border-slate-200/90 shadow-sm space-y-4">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-3 border-b border-slate-100 pb-3">
-                <div>
-                    <div class="flex items-center gap-2">
-                        <span class="px-2.5 py-0.5 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            <i class="fa-solid fa-door-open mr-1"></i>Menunggu di Gate-Out &bull; Trigger Pencocokan Keluar (OUT-01..04)
-                        </span>
-                    </div>
-                    <h3 class="text-base font-extrabold text-slate-900 mt-1">Antrean Penjemputan &amp; Panel Trigger Gate-Out (Cocokkan ANPR + OCR + Dual-Clearance)</h3>
-                    <p class="text-xs text-slate-500">Setelah <strong>Lift-On ke Chassis</strong> selesai di Alat Berat, truk menuju portal Gate-Out untuk <strong>pencocokan Plat ANPR &amp; Nomor Kontainer OCR</strong> sebelum palang <strong>OUT-01..OUT-04</strong> dibuka.</p>
-                </div>
-                <div class="flex items-center gap-2 text-xs shrink-0">
-                    <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 font-bold">Cek SPPB &amp; D/O</a>
-                    <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">Cek Tagihan</a>
-                </div>
-            </div>
-
-            <!-- PANEL TRIGGER PENCOCOKAN GATE-OUT -->
-            <?php
-            $firstReadyGo = null;
-            foreach ($outbound_ready_containers as $candGo) {
-                if ((int)($candGo['lifton_done'] ?? 0) > 0) { $firstReadyGo = $candGo; break; }
-            }
-            if (!$firstReadyGo && !empty($outbound_ready_containers)) $firstReadyGo = $outbound_ready_containers[0];
-            ?>
-            <form id="gateOutTriggerMatchBox" onsubmit="submitGateOutMatchForm(event)" class="p-3.5 rounded-xl bg-gradient-to-r from-emerald-50/80 via-white to-orange-50/70 border-2 border-emerald-300 space-y-2.5 text-xs transition-all">
-                <div class="flex flex-wrap items-center justify-between gap-2">
-                    <div class="font-extrabold text-emerald-900 flex items-center gap-1.5">
-                        <i class="fa-solid fa-radar text-emerald-600"></i>
-                        <span>Trigger Gate-Out Portal OUT (Pencocokan ANPR Plat &amp; OCR Box Sebelum Buka Palang)</span>
-                    </div>
-                    <span id="goMatchHintBadge" class="px-2 py-0.5 rounded-full bg-white border border-emerald-200 text-emerald-800 font-mono font-bold text-[10px]">
-                        <?= $firstReadyGo ? ('Siap Cocokkan: ' . htmlspecialchars($firstReadyGo['container_number'])) : 'Belum ada box menunggu OUT' ?>
-                    </span>
-                </div>
-                <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2 items-end">
-                    <div>
-                        <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Kontainer (OCR Gate-Out) *</label>
-                        <input type="text" id="goMatchCtr" required value="<?= htmlspecialchars($firstReadyGo['container_number'] ?? '') ?>" placeholder="MAEU8100112" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono font-extrabold text-indigo-800 uppercase">
-                    </div>
-                    <div>
-                        <label class="block text-[10px] font-bold text-slate-600 mb-1">Plat Truk Keluar (ANPR Cocok) *</label>
-                        <input type="text" id="goMatchPlate" required value="<?= htmlspecialchars($firstReadyGo['out_plate'] ?? '') ?>" placeholder="B 9711 BKS" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono font-extrabold text-slate-900 uppercase">
-                    </div>
-                    <div>
-                        <label class="block text-[10px] font-bold text-slate-600 mb-1">Pilih Lajur Keluar (OUT-01..04)</label>
-                        <select id="goMatchLane" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-emerald-300 font-mono font-bold text-slate-800">
-                            <?php foreach ($outbound_lanes_list as $ol): ?>
-                                <option value="<?= htmlspecialchars($ol['code']) ?>"><?= htmlspecialchars($ol['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                    </div>
-                    <div>
-                        <button type="submit" class="w-full py-2 px-3 rounded-lg bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs shadow-xs transition cursor-pointer flex items-center justify-center gap-1.5">
-                            <i class="fa-solid fa-door-open"></i>
-                            <span>Trigger Cocokkan &amp; Gate-Out</span>
-                        </button>
-                    </div>
-                </div>
-            </form>
-
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-500 uppercase text-[10px] font-extrabold border-b border-slate-200">
-                            <th class="py-2.5 px-3">Kontainer &amp; Status Truk Penjemput</th>
-                            <th class="py-2.5 px-3">Slot di Yard</th>
-                            <th class="py-2.5 px-3">1. SPPB &amp; D/O</th>
-                            <th class="py-2.5 px-3">2. Tagihan</th>
-                            <th class="py-2.5 px-3">3. Posisi Fisik</th>
-                            <th class="py-2.5 px-3 text-right">Tahap Fisik Berikutnya</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php if (empty($outbound_ready_containers)): ?>
-                        <tr>
-                            <td colspan="6" class="py-6 text-center text-slate-400">Belum ada kontainer Impor Isi / Empty Release di dalam blok yard yang menunggu penjemputan truk.</td>
-                        </tr>
-                        <?php else: ?>
-                        <?php foreach ($outbound_ready_containers as $oc):
-                            $ocIsFull = (($oc['load_status'] ?? 'FULL') === 'FULL');
-                            $ocSppb   = !$ocIsFull || (($oc['customs_status'] ?? '') === 'SPPB_CLEARED');
-                            $ocDo     = !$ocIsFull || (($oc['do_status'] ?? 'RELEASED') === 'RELEASED');
-                            $ocPaid   = !$ocIsFull || ((int)($oc['unpaid_cnt'] ?? 0) === 0);
-                            $ocEmpOk  = $ocIsFull || (in_array($oc['lifecycle_state'] ?? '', ['RESERVED','AVAILABLE'], true) && empty($oc['hold_flags']));
-                            $ocDocOk  = ($ocSppb && $ocDo && $ocPaid && $ocEmpOk);
-                            $ocPlate  = $oc['out_plate'] ?? null;
-                            $ocLiftOn = ((int)($oc['lifton_done'] ?? 0) > 0);
-                            $ocLoc = 'Blok ' . htmlspecialchars($oc['block'] ?: 'A') . ' • B' . str_pad((string)($oc['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($oc['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . str_pad((string)($oc['tier'] ?: 1), 2, '0', STR_PAD_LEFT);
-                        ?>
-                        <tr class="hover:bg-slate-50/80 transition">
-                            <td class="py-2.5 px-3">
-                                <div class="font-mono font-black text-indigo-700"><?= htmlspecialchars($oc['container_number']) ?> <span class="text-[10px] font-sans font-bold text-slate-400">(<?= $ocIsFull ? 'IMPOR ISI' : 'EMPTY' ?>)</span></div>
-                                <?php if (!empty($ocPlate)): ?>
-                                    <div class="text-[11px] font-mono text-emerald-700 font-bold"><i class="fa-solid fa-truck-pickup mr-1"></i>Chassis Jemput: <?= htmlspecialchars($ocPlate) ?></div>
-                                <?php else: ?>
-                                    <div class="text-[10.5px] text-slate-400 italic">Belum ada Truk Penjemput masuk (Truk pengantar sudah keluar kosong)</div>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-2.5 px-3 font-mono font-bold text-slate-700"><?= $ocLoc ?></td>
-                            <td class="py-2.5 px-3">
-                                <?php if (!$ocIsFull): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-sky-50 text-sky-700 border border-sky-200 font-bold text-[10.5px]"><?= htmlspecialchars($oc['lifecycle_state'] ?: 'AVAILABLE') ?></span>
-                                <?php elseif ($ocSppb && $ocDo): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> SPPB + D/O OK</span>
-                                <?php else: ?>
-                                    <a href="dashboard.php?page=customs" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px]"><i class="fa-solid fa-lock"></i> <?= !$ocSppb ? 'Belum SPPB' : 'Belum D/O' ?> &rarr;</a>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-2.5 px-3">
-                                <?php if ($ocPaid): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Lunas</span>
-                                <?php else: ?>
-                                    <a href="dashboard.php?page=billing" class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px]"><i class="fa-solid fa-clock"></i> <?= (int)$oc['unpaid_cnt'] ?> Belum Lunas &rarr;</a>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-2.5 px-3">
-                                <?php if ($ocLiftOn): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-emerald-50 text-emerald-700 border border-emerald-200 font-bold text-[10.5px]"><i class="fa-solid fa-circle-check"></i> Di Atas Truk Jemput</span>
-                                <?php elseif (!empty($ocPlate)): ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-indigo-50 text-indigo-700 border border-indigo-200 font-bold text-[10.5px]"><i class="fa-solid fa-truck-pickup"></i> Chassis Menunggu Lift-On</span>
-                                <?php else: ?>
-                                    <span class="inline-flex items-center gap-1 px-2 py-0.5 rounded-md bg-slate-100 text-slate-600 border border-slate-200 font-bold text-[10.5px]"><i class="fa-solid fa-cubes"></i> Tertumpuk di Yard</span>
-                                <?php endif; ?>
-                            </td>
-                            <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                                <?php if (!$ocDocOk): ?>
-                                    <div class="inline-flex items-center gap-1.5 justify-end">
-                                        <?php if (!$ocSppb || !$ocDo): ?>
-                                            <a href="dashboard.php?page=customs" class="px-2.5 py-1 rounded-lg bg-purple-600 hover:bg-purple-700 text-white font-bold text-[10.5px]">Urus SPPB/D/O &rarr;</a>
-                                        <?php endif; ?>
-                                        <?php if (!$ocPaid): ?>
-                                            <a href="dashboard.php?page=billing" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px]">Lunasi Billing &rarr;</a>
-                                        <?php endif; ?>
-                                    </div>
-                                <?php elseif (empty($ocPlate) && !$ocLiftOn): ?>
-                                    <button type="button" onclick="submitPickupChassisIn('<?= htmlspecialchars($oc['container_number'], ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1">
-                                        <i class="fa-solid fa-truck-pickup"></i>
-                                        <span>1. Masuk Chassis Kosong</span>
-                                    </button>
-                                <?php elseif (!$ocLiftOn): ?>
-                                    <a href="dashboard.php?page=alat&mode=lifton" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] inline-flex items-center gap-1">
-                                        <i class="fa-solid fa-arrow-up-from-bracket"></i>
-                                        <span>2. Lift-On ke Chassis &rarr;</span>
-                                    </a>
-                                <?php else: ?>
-                                    <div class="inline-flex items-center gap-1 justify-end">
-                                        <button type="button" onclick="loadGateOutTriggerMatch('<?= htmlspecialchars($oc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$ocPlate, ENT_QUOTES) ?>', '<?= htmlspecialchars(($oc['cargo_type'] ?? '') === 'reefer' ? 'OUT-04' : (!$ocIsFull ? 'OUT-03' : 'OUT-01'), ENT_QUOTES) ?>')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px] cursor-pointer" title="Isi ke Panel Pencocokan ANPR/OCR Gate-Out di atas">
-                                            Cocokkan OUT
-                                        </button>
-                                        <button type="button" onclick="submitSmartGateOut('<?= htmlspecialchars($oc['container_number'], ENT_QUOTES) ?>', '<?= htmlspecialchars((string)$ocPlate, ENT_QUOTES) ?>', this, '<?= htmlspecialchars(($oc['cargo_type'] ?? '') === 'reefer' ? 'OUT-04' : (!$ocIsFull ? 'OUT-03' : 'OUT-01'), ENT_QUOTES) ?>')" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shadow-2xs transition cursor-pointer inline-flex items-center gap-1">
-                                            <i class="fa-solid fa-door-open"></i>
-                                            <span>3. Trigger Gate-Out</span>
-                                        </button>
-                                    </div>
-                                <?php endif; ?>
-                            </td>
-                        </tr>
-                        <?php endforeach; ?>
-                        <?php endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-
-        <!-- ================================================================= -->
-        <!-- KONSOL UJI PEMICU SENSOR GERBANG MANUAL (DILIPAT RAPI / OPSIONAL) -->
-        <!-- ================================================================= -->
-        <details id="manualSensorConsoleDrawer" class="bg-white rounded-2xl p-4 shadow-sm border border-slate-200/90">
-            <summary class="cursor-pointer select-none flex items-center justify-between gap-3">
-                <div class="flex items-center space-x-3">
-                    <div class="w-9 h-9 rounded-xl bg-amber-50 border border-amber-200 text-amber-600 flex items-center justify-center text-sm shrink-0">
-                        <i class="fa-solid fa-satellite-dish"></i>
-                    </div>
-                    <div>
-                        <h3 class="text-xs sm:text-sm font-extrabold text-slate-800">Konsol Kalibrasi &amp; Uji Sensor Hardware Manual (Opsional: HW-01 ANPR, HW-04 Timbangan 80T, HW-05 Barrier)</h3>
-                        <p class="text-[11px] text-slate-500">Alur normal sudah otomatis melalui tabel antrean di atas; buka panel ini hanya bila ingin menguji sensor secara manual.</p>
-                    </div>
-                </div>
-                <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold shrink-0">Buka / Tutup</span>
-            </summary>
-
-            <!-- 3 Trigger Action Cards -->
-            <div class="grid grid-cols-1 md:grid-cols-3 gap-4 pt-4 mt-3 border-t border-slate-100">
-                <!-- Trigger 1: ANPR & Induction Loop (6 Gate-In Lanes) -->
-                <div class="bg-gradient-to-b from-amber-50/70 via-amber-50/20 to-white rounded-xl p-4 border-2 border-amber-300 hover:border-amber-500 hover:shadow-md transition-all flex flex-col justify-between">
-                    <div>
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[10.5px] font-mono text-amber-800 uppercase font-extrabold flex items-center gap-1.5 bg-amber-100/90 px-2 py-0.5 rounded-md border border-amber-200">
-                                <span class="w-2 h-2 rounded-full bg-amber-500 animate-pulse"></span>
-                                HW-01 &bull; ANPR &amp; LOOP
-                            </span>
-                            <span class="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded text-[9.5px] font-mono border border-slate-200">6 Gate-In (IN-01..06)</span>
-                        </div>
-                        <h4 class="text-xs font-extrabold text-slate-900 mt-2">ANPR &amp; Loop Gate-In</h4>
-                        <p class="text-[11px] text-slate-600 mt-1">Pilih lajur masuk (IN-01..06), baca plat + ISO kontainer &bull; buka palang masuk.</p>
-                    </div>
-                    <form method="POST" id="anprTriggerCardForm" class="mt-4 pt-3 border-t border-amber-200/70 space-y-2">
-                        <input type="hidden" name="gate_action" value="trigger_anpr_gate_in">
-                        <input type="hidden" name="driver_name" id="anprFormDriver" value="Budi Santoso">
-                        <input type="hidden" name="company" id="anprFormCompany" value="PT Samudera Logistik">
-                        <select name="lane_id" id="anprFormLane" class="w-full px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
-                            <?php foreach ($inbound_lanes_list as $il): ?>
-                                <option value="<?= htmlspecialchars($il['code']) ?>"><?= htmlspecialchars($il['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                        <div class="grid grid-cols-2 gap-2">
-                            <input type="text" name="license_plate" id="anprFormPlate" value="<?= htmlspecialchars($ocr_db_trucks[0]['license_plate'] ?? 'B 9812 UIK') ?>" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
-                            <input type="text" name="container_number" id="anprFormContainer" value="<?= htmlspecialchars($ocr_db_containers[0]['container_number'] ?? 'MSKU9821450') ?>" class="px-2.5 py-1.5 bg-white border border-amber-300 focus:border-amber-500 focus:ring-2 focus:ring-amber-200 rounded-lg text-xs font-mono font-extrabold text-blue-700 uppercase shadow-2xs" placeholder="No. Kontainer">
-                        </div>
-                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-amber-500 to-amber-600 hover:from-amber-600 hover:to-amber-700 text-white font-extrabold text-xs rounded-lg transition shadow-xs hover:shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
-                            <i class="fa-solid fa-bolt"></i>
-                            <span>Trigger ANPR Masuk &amp; Buka Palang</span>
-                        </button>
-                    </form>
-                </div>
-
-                <!-- Trigger 2: Weighbridge 80 Ton (4 Timbangan SOLAS VGM) -->
-                <div class="bg-gradient-to-b from-emerald-50/70 via-emerald-50/20 to-white rounded-xl p-4 border-2 border-emerald-300 hover:border-emerald-500 hover:shadow-md transition-all flex flex-col justify-between">
-                    <div>
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[10.5px] font-mono text-emerald-800 uppercase font-extrabold flex items-center gap-1.5 bg-emerald-100/90 px-2 py-0.5 rounded-md border border-emerald-200">
-                                <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                                HW-04 &bull; WEIGHBRIDGE 80T
-                            </span>
-                            <span class="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded text-[9.5px] font-mono border border-slate-200">4 Deck VGM 80T</span>
-                        </div>
-                        <h4 class="text-xs font-extrabold text-slate-900 mt-2">Weighbridge 80T (SOLAS VGM)</h4>
-                        <p class="text-[11px] text-slate-600 mt-1">Timbang beban statis di lajur VGM &bull; cetak sertifikat SOLAS.</p>
-                    </div>
-                    <form method="POST" id="wbTriggerCardForm" class="mt-4 pt-3 border-t border-emerald-200/70 space-y-2">
-                        <input type="hidden" name="gate_action" value="trigger_weighbridge">
-                        <input type="hidden" name="container_number" id="wbFormContainer" value="<?= htmlspecialchars($ocr_db_containers[0]['container_number'] ?? 'MSKU9821450') ?>">
-                        <select name="lane_id" id="wbFormLane" class="w-full px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
-                            <?php foreach ($vgm_lanes_list as $vl): ?>
-                                <option value="<?= htmlspecialchars($vl['code']) ?>"><?= htmlspecialchars($vl['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                        <div class="grid grid-cols-2 gap-2">
-                            <input type="text" name="license_plate" id="wbFormPlate" value="<?= htmlspecialchars($ocr_db_trucks[0]['license_plate'] ?? 'B 9812 UIK') ?>" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
-                            <input type="number" name="gross_weight_kg" id="wbFormWeight" value="<?= intval($ocr_db_containers[0]['gross_weight_kg'] ?? 32450) ?: 32450 ?>" class="px-2.5 py-1.5 bg-white border border-emerald-300 focus:border-emerald-500 focus:ring-2 focus:ring-emerald-200 rounded-lg text-xs font-mono font-extrabold text-emerald-800 text-right shadow-2xs" placeholder="Berat Bruto (kg)">
-                        </div>
-                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white font-extrabold text-xs rounded-lg transition shadow-xs hover:shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
-                            <i class="fa-solid fa-scale-balanced"></i>
-                            <span>Trigger Timbang &amp; Terbitkan VGM</span>
-                        </button>
-                    </form>
-                </div>
-
-                <!-- Trigger 3: Dual-Clearance Gate Outbound (4 Gate-Out Lanes) -->
-                <div class="bg-gradient-to-b from-blue-50/70 via-blue-50/20 to-white rounded-xl p-4 border-2 border-blue-300 hover:border-blue-500 hover:shadow-md transition-all flex flex-col justify-between">
-                    <div>
-                        <div class="flex items-center justify-between mb-2">
-                            <span class="text-[10.5px] font-mono text-blue-800 uppercase font-extrabold flex items-center gap-1.5 bg-blue-100/90 px-2 py-0.5 rounded-md border border-blue-200">
-                                <span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
-                                HW-05 &bull; BARRIER GATE OUT
-                            </span>
-                            <span class="px-2 py-0.5 bg-slate-100 text-slate-700 font-bold rounded text-[9.5px] font-mono border border-slate-200">4 Gate-Out (OUT-01..04)</span>
-                        </div>
-                        <h4 class="text-xs font-extrabold text-slate-900 mt-2">Gate-Out Dual Clearance</h4>
-                        <p class="text-[11px] text-slate-600 mt-1">Validasi SPPB CEISA + Billing Lunas &bull; buka palang keluar (OUT-01..04).</p>
-                    </div>
-                    <form method="POST" class="mt-4 pt-3 border-t border-blue-200/70 space-y-2">
-                        <input type="hidden" name="gate_action" value="release_gate_out">
-                        <select name="lane_id" class="w-full px-2.5 py-1.5 bg-white border border-blue-300 focus:border-blue-500 rounded-lg text-[11px] font-mono font-bold text-slate-800">
-                            <?php foreach ($outbound_lanes_list as $ol): ?>
-                                <option value="<?= htmlspecialchars($ol['code']) ?>"><?= htmlspecialchars($ol['name']) ?></option>
-                            <?php endforeach; ?>
-                        </select>
-                        <div class="grid grid-cols-2 gap-2">
-                            <input type="text" name="license_plate" value="B 9812 UIK" class="px-2.5 py-1.5 bg-white border border-blue-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 rounded-lg text-xs font-mono font-extrabold text-slate-900 uppercase shadow-2xs" placeholder="Plat Truk">
-                            <input type="text" name="container_number" value="MSKU9821450" class="px-2.5 py-1.5 bg-white border border-blue-300 focus:border-blue-500 focus:ring-2 focus:ring-blue-200 rounded-lg text-xs font-mono font-extrabold text-blue-700 uppercase shadow-2xs" placeholder="No. Kontainer">
-                        </div>
-                        <button type="submit" class="w-full py-2 bg-gradient-to-r from-[#0170b9] to-blue-600 hover:from-blue-700 hover:to-[#015891] text-white font-extrabold text-xs rounded-lg transition shadow-xs hover:shadow-sm flex items-center justify-center gap-1.5 cursor-pointer">
-                            <i class="fa-solid fa-door-open"></i>
-                            <span>Trigger Rilis Gate-Out</span>
-                        </button>
-                    </form>
-                </div>
-            </div>
-        </details>
 
         <?php
         $gate_snapshot = get_live_twin_state($pdo, false);
@@ -3597,51 +3315,27 @@ function sendOcrToLiveGateTrigger() {
     const lane = (s.lane && s.lane.startsWith('IN-')) ? s.lane : 'IN-01';
 
     switchGateTab('tab-simulasi');
-    const drw = document.getElementById('manualSensorConsoleDrawer');
-    if (drw) drw.open = true;
+    if (document.getElementById('sgiFlow')) document.getElementById('sgiFlow').value = 'IMPORT_FULL';
+    if (typeof window.rebuildSgiDatalist === 'function') window.rebuildSgiDatalist('IMPORT_FULL');
+    if (document.getElementById('sgiCtr')) document.getElementById('sgiCtr').value = currentCode;
+    if (document.getElementById('sgiPlate')) document.getElementById('sgiPlate').value = plate;
+    if (document.getElementById('sgiVgm')) document.getElementById('sgiVgm').value = gross;
+    if (document.getElementById('sgiLane')) document.getElementById('sgiLane').value = lane;
+    if (typeof window.fillFromExpected === 'function') window.fillFromExpected(currentCode);
 
-    const aPlate = document.getElementById('anprFormPlate');
-    const aCntr  = document.getElementById('anprFormContainer');
-    const aLane  = document.getElementById('anprFormLane');
-    const aDrv   = document.getElementById('anprFormDriver');
-    const aCmp   = document.getElementById('anprFormCompany');
-    if (aPlate) aPlate.value = plate;
-    if (aCntr)  aCntr.value  = currentCode;
-    if (aLane)  aLane.value  = lane;
-    if (aDrv && s.driver) aDrv.value = s.driver;
-    if (aCmp && s.ownerName) aCmp.value = s.ownerName;
-
-    const wPlate = document.getElementById('wbFormPlate');
-    const wCntr  = document.getElementById('wbFormContainer');
-    const wWgt   = document.getElementById('wbFormWeight');
-    if (wPlate) wPlate.value = plate;
-    if (wCntr)  wCntr.value  = currentCode;
-    if (wWgt)   wWgt.value   = gross;
-
-    const formCard = document.getElementById('anprTriggerCardForm');
+    const formCard = document.getElementById('sgiTriggerForm');
     if (formCard) {
         formCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
-        formCard.parentElement.classList.add('ring-4', 'ring-orange-400');
-        setTimeout(() => formCard.parentElement.classList.remove('ring-4', 'ring-orange-400'), 2200);
+        formCard.classList.add('ring-4', 'ring-orange-400');
+        setTimeout(() => formCard.classList.remove('ring-4', 'ring-orange-400'), 2200);
     }
     if (window.cidpToast) {
-        cidpToast('Data OCR Dikirim ke Sensor Gate', `Kontainer ${currentCode} & Truk ${plate} siap dieksekusi pada kartu ANPR & Timbangan 80T.`, 'success');
+        cidpToast('Data OCR Dikirim ke Trigger Gate-In', `Kontainer ${currentCode} & Truk ${plate} siap dikonfirmasi pada panel Trigger Gate-In.`, 'success');
     }
 }
 
 function transferOcrToGateLane() {
-    const s = activeOcrSample || dynamicOcrCatalog[0] || {};
-    const currentCode = (document.getElementById('iso-input-container')?.value || s.code || '').trim().toUpperCase();
-
-    showGatePassModal();
-    const contInput = document.getElementById('gp_container_number');
-    if (contInput) contInput.value = currentCode;
-    const plateInput = document.getElementById('gp_license_plate');
-    if (plateInput && s.plate) plateInput.value = s.plate;
-    const drvInput = document.getElementById('gp_driver_name');
-    if (drvInput && s.driver) drvInput.value = s.driver;
-    const cmpInput = document.getElementById('gp_company');
-    if (cmpInput && s.ownerName) cmpInput.value = s.ownerName;
+    return sendOcrToLiveGateTrigger();
 }
 
 // ===========================================================================
@@ -3744,11 +3438,25 @@ document.addEventListener('DOMContentLoaded', () => {
         }
     }
 
-    if (actionParam === 'gate_pass') {
-        showGatePassModal();
-    }
-
-    if (modeParam === 'trigger_in') {
+    if (modeParam === 'pickup_in' || (modeParam === 'trigger_in' && (urlParams.get('flow') || '').toUpperCase() === 'PICKUP_CHASSIS')) {
+        switchGateTab('tab-simulasi');
+        const ctr   = (urlParams.get('ctr') || '').toUpperCase().trim();
+        const plate = (urlParams.get('plate') || 'B 9721 BKS').toUpperCase().trim();
+        if (document.getElementById('sgiFlow')) document.getElementById('sgiFlow').value = 'PICKUP_CHASSIS';
+        if (typeof window.rebuildSgiDatalist === 'function') window.rebuildSgiDatalist('PICKUP_CHASSIS');
+        if (ctr && document.getElementById('sgiCtr')) document.getElementById('sgiCtr').value = ctr;
+        if (plate && document.getElementById('sgiPlate')) document.getElementById('sgiPlate').value = plate;
+        if (document.getElementById('sgiLane')) document.getElementById('sgiLane').value = 'IN-04';
+        if (typeof window.syncSmartGateRulePreview === 'function') window.syncSmartGateRulePreview();
+        const formCard = document.getElementById('sgiTriggerForm');
+        if (formCard) {
+            formCard.classList.add('ring-2', 'ring-[#0170b9]', 'bg-blue-50/40');
+            formCard.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+        if (window.cidpToast) {
+            cidpToast('Siap Gate-In Chassis Penjemput', `Chassis ${plate} siap dikonfirmasi masuk untuk mengambil ${ctr}.`, 'info');
+        }
+    } else if (modeParam === 'trigger_in') {
         switchGateTab('tab-simulasi');
         const ctr   = (urlParams.get('ctr') || '').toUpperCase().trim();
         const plate = (urlParams.get('plate') || '').toUpperCase().trim();
@@ -3759,9 +3467,10 @@ document.addEventListener('DOMContentLoaded', () => {
         const seal  = urlParams.get('seal') || '';
         const wt    = urlParams.get('wt') || '';
 
+        if (flow && document.getElementById('sgiFlow')) document.getElementById('sgiFlow').value = flow;
+        if (typeof window.rebuildSgiDatalist === 'function') window.rebuildSgiDatalist(flow || 'IMPORT_FULL');
         if (ctr && document.getElementById('sgiCtr')) document.getElementById('sgiCtr').value = ctr;
         if (plate && document.getElementById('sgiPlate')) document.getElementById('sgiPlate').value = plate;
-        if (flow && document.getElementById('sgiFlow')) document.getElementById('sgiFlow').value = flow;
         if (cargo && document.getElementById('sgiCargo')) document.getElementById('sgiCargo').value = cargo;
         if (lane && document.getElementById('sgiLane')) document.getElementById('sgiLane').value = lane;
         if (doc && document.getElementById('sgiDoc')) document.getElementById('sgiDoc').value = doc;
@@ -3785,12 +3494,12 @@ document.addEventListener('DOMContentLoaded', () => {
         switchGateTab('tab-simulasi');
         const ctr   = (urlParams.get('ctr') || '').toUpperCase().trim();
         const plate = (urlParams.get('plate') || '').toUpperCase().trim();
-        const lane  = (urlParams.get('lane') || 'OUT-01').toUpperCase().trim();
+        const lane  = (urlParams.get('lane') || (ctr ? 'OUT-01' : 'OUT-03')).toUpperCase().trim();
         if (typeof window.loadGateOutTriggerMatch === 'function') {
             window.loadGateOutTriggerMatch(ctr, plate, lane);
         }
         if (window.cidpToast) {
-            cidpToast('Siap Pencocokan Gate-Out', `Kontainer ${ctr} siap dicocokkan & dikeluarkan lewat ${lane}.`, 'info');
+            cidpToast('Siap Pencocokan Gate-Out', `Armada ${plate || ctr} siap dicocokkan & dikeluarkan lewat ${lane}.`, 'info');
         }
     } else if (searchParam) {
         switchGateTab('tab-ocr-iso');

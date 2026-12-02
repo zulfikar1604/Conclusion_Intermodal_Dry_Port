@@ -26,18 +26,17 @@ $action_alert = null;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if (isset($_POST['action_type']) && $_POST['action_type'] === 'plug_in') {
         $ctr_num   = strtoupper(trim($_POST['container_number'] ?? ''));
-        $slot_id   = trim($_POST['slot_id'] ?? '');
-        $setpoint  = floatval($_POST['setpoint_temp'] ?? -20.0);
+        $slot_id   = strtoupper(trim($_POST['slot_id'] ?? ''));
+        $setpoint  = floatval($_POST['setpoint_temp'] ?? -18.0);
         $commodity = trim($_POST['commodity'] ?? 'General Perishables');
         $operator  = trim($_POST['operator_name'] ?? 'Armansyah Muchtarrom');
 
-        if (!empty($ctr_num) && !empty($slot_id)) {
+        if (!empty($ctr_num)) {
             try {
-                // Update / Insert ke database selaras SSoT Slot & Operator Blok Reefer
                 if (isset($pdo)) {
                     $rfRule = cidp_resolve_block_operator($pdo, 'REEFER');
-                    $eqRf   = $rfRule['equipment_id'];
-                    $opRf   = $rfRule['operator_name'];
+                    $eqRf   = $rfRule['equipment_id'] ?: 'RS-03';
+                    $opRf   = $rfRule['operator_name'] ?: $operator;
                     $stmtCheck = $pdo->prepare("SELECT id, block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheck->execute([$ctr_num]);
                     $existing = $stmtCheck->fetch(PDO::FETCH_ASSOC);
@@ -53,8 +52,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             $rfRow  = $openRf['row'];
                             $rfTier = $openRf['tier'];
                         }
-                        $stmtUp = $pdo->prepare("UPDATE containers SET block = 'REEFER', bay = ?, `row` = ?, tier = ?, cargo_type = 'reefer', status = 'in_yard', customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?");
-                        $stmtUp->execute([$rfBay, $rfRow, $rfTier, $existing['id']]);
+                        $pdo->prepare("UPDATE containers SET block = 'REEFER', bay = ?, `row` = ?, tier = ?, cargo_type = 'reefer', status = 'in_yard', customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?")
+                            ->execute([$rfBay, $rfRow, $rfTier, $existing['id']]);
                     } else {
                         $openRf = yard_find_open_slot($pdo, 'REEFER');
                         $rfBay  = $openRf['bay'];
@@ -70,23 +69,22 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD', 'SHIFTING_YARD') AND status IN ('QUEUED', 'IN_PROGRESS')")
                         ->execute([$eqRf, $opRf, $ctr_num]);
                     $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ?")->execute([$ctr_num]);
-                    $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 5.80, 'NORMAL', NOW())")->execute([$ctr_num, $slot_id, $setpoint, $setpoint]);
-                    $invPlug = accrue_billing($pdo, $ctr_num, "Reefer Plug-In & Monitoring ($slot_id)", 'reefer_power_amount', 350000);
-                    if (function_exists('cidp_recompute_container_holds')) {
-                        cidp_recompute_container_holds($pdo, $ctr_num);
-                    }
 
-                    // Catat ke log yard_events
-                    $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_PLUG_IN', ?, ?, 'REEFER', ?, ?, ?, ?, 350000, ?, NOW())");
-                    $stmtLog->execute([$eqRf, $ctr_num, $rfBay, $rfRow, $rfTier, $opRf, "Plug-in steker $slot_id di REEFER-{$rfBay}-{$rfRow}-{$rfTier} pada setpoint $setpoint °C ($commodity) • Invoice $invPlug"]);
-
+                    $plugRes = cidp_reefer_auto_plugin($pdo, $ctr_num, [
+                        'force'         => true,
+                        'socket_id'     => $slot_id !== '' ? $slot_id : null,
+                        'setpoint_temp' => $setpoint,
+                        'source'        => "Plug-In Reefer ({$commodity} • {$operator})",
+                    ]);
                     get_live_twin_state($pdo, true);
+                    $usedSock = $plugRes['socket_id'] ?? ($slot_id ?: 'R01-S01');
+                    $invPlug  = $plugRes['invoice_number'] ?? '-';
+                    $action_alert = [
+                        'type' => 'success',
+                        'title' => 'Steker 380V Terhubung & HW-23 Aktif',
+                        'msg' => "Peti kemas <strong>{$ctr_num}</strong> di <strong>REEFER-{$rfBay}-{$rfRow}-{$rfTier}</strong> ({$eqRf} &bull; {$opRf}) terhubung ke soket <strong>{$usedSock}</strong> ({$setpoint}°C). Tagihan listrik 380V tercatat di <strong>{$invPlug}</strong>."
+                    ];
                 }
-                $action_alert = [
-                    'type' => 'success',
-                    'title' => 'Steker Berhasil Terhubung (Plug-In Confirmed)',
-                    'msg' => "Peti kemas <strong>$ctr_num</strong> ditempatkan di <strong>REEFER-{$rfBay}-{$rfRow}-{$rfTier}</strong> oleh <strong>{$eqRf} ({$opRf})</strong> &amp; dicolokkan ke soket <strong>$slot_id</strong> ({$setpoint}°C). Tagihan 380V masuk ke <strong>{$invPlug}</strong>."
-                ];
             } catch (Exception $e) {
                 $action_alert = [
                     'type' => 'error',
@@ -127,51 +125,72 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
         $action_alert = [
             'type' => 'info',
-            'title' => 'Steker Dilepas (Un-Plug Completed — Siap Keluar)',
-            'msg' => "Peti kemas <strong>$ctr_num</strong> resmi berstatus <strong>UNPLUGGED</strong> dari soket <strong>$slot_id</strong>. Konsumsi energi <strong>{$kwh} kWh</strong> ditagihkan ke <strong>{$invUnplug}</strong> &amp; kunci steker Gate-Out dilepas."
+            'title' => 'Steker Dilepas (Un-Plug K3 Selesai — Siap Lift-On)',
+            'msg' => "Peti kemas <strong>$ctr_num</strong> resmi berstatus <strong>UNPLUGGED</strong> dari soket <strong>$slot_id</strong>. Konsumsi energi <strong>{$kwh} kWh</strong> ditagihkan ke <strong>{$invUnplug}</strong> &amp; izin <strong>Lift-On Alat Berat</strong> kini terbuka."
         ];
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'trigger_lorawan_ping') {
-        $ctr_num     = strtoupper(trim($_POST['container_number'] ?? 'EITU9823102'));
-        $slot_id     = trim($_POST['slot_id'] ?? 'R01-S04');
-        $temp_actual = floatval($_POST['temp_actual'] ?? -20.4);
-        $setpoint    = floatval($_POST['setpoint'] ?? -20.0);
-        $voltage     = floatval($_POST['voltage'] ?? 382.4);
+        $ctr_num     = strtoupper(trim($_POST['container_number'] ?? ''));
+        $slot_id     = strtoupper(trim($_POST['slot_id'] ?? ''));
+        $quickMode   = trim($_POST['quick_mode'] ?? '');
+        $setpointIn  = isset($_POST['setpoint']) && $_POST['setpoint'] !== '' ? floatval($_POST['setpoint']) : null;
+        $tempIn      = isset($_POST['temp_actual']) && $_POST['temp_actual'] !== '' ? floatval($_POST['temp_actual']) : null;
         $humidity    = floatval($_POST['humidity'] ?? 89.5);
-        $rssi        = trim($_POST['rssi'] ?? '-68 dBm');
         $th          = isset($pdo) ? cidp_get_thresholds($pdo) : ['reefer_max_deviation_c' => 2.0];
         $maxDevC     = max(0.5, (float)$th['reefer_max_deviation_c']);
-        $devVal      = round(abs($temp_actual - $setpoint), 1);
-        $isAlarmBool = $devVal > $maxDevC;
 
-        if (isset($pdo) && !empty($ctr_num)) {
+        if (isset($pdo)) {
             try {
-                $stmtUp = $pdo->prepare("UPDATE containers SET customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE container_number = ?");
-                $stmtUp->execute([$ctr_num]);
+                if ($ctr_num === '') {
+                    $ctr_num = strtoupper((string)($pdo->query("SELECT container_number FROM containers WHERE status = 'in_yard' AND (cargo_type = 'reefer' OR block = 'REEFER') ORDER BY id DESC LIMIT 1")->fetchColumn() ?: ''));
+                }
+                if ($ctr_num === '') {
+                    throw new Exception('Belum ada kontainer Reefer di yard untuk dipindai LoRaWAN HW-23.');
+                }
+                $pt = $pdo->prepare("SELECT socket_id, set_temp_c FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+                $pt->execute([$ctr_num]);
+                $ptData = $pt->fetch(PDO::FETCH_ASSOC) ?: [];
+                if ($slot_id === '') {
+                    $slot_id = !empty($ptData['socket_id']) ? (string)$ptData['socket_id'] : cidp_reefer_find_free_socket($pdo);
+                }
+                $setpoint = $setpointIn !== null ? $setpointIn : (isset($ptData['set_temp_c']) ? (float)$ptData['set_temp_c'] : -18.0);
+                if ($quickMode === 'alarm') {
+                    $temp_actual = round($setpoint + $maxDevC + 1.5, 1);
+                } elseif ($quickMode === 'normal' || $tempIn === null) {
+                    $temp_actual = round($setpoint - 0.2, 1);
+                } else {
+                    $temp_actual = $tempIn;
+                }
+                $devVal      = round(abs($temp_actual - $setpoint), 1);
+                $isAlarmBool = $devVal > $maxDevC;
+
+                $pdo->prepare("UPDATE containers SET customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE container_number = ?")->execute([$ctr_num]);
                 $isAlm = $isAlarmBool ? 'ALARM' : 'NORMAL';
-                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 6.10, ?, NOW())")->execute([$ctr_num, $slot_id, $setpoint, $temp_actual, $isAlm]);
+                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 6.10, ?, NOW())")
+                    ->execute([$ctr_num, $slot_id, $setpoint, $temp_actual, $isAlm]);
                 if (function_exists('cidp_recompute_container_holds')) {
                     cidp_recompute_container_holds($pdo, $ctr_num);
                 }
 
-                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, notes, created_at) VALUES (?, ?, 'REEFER', 'LoRaWAN SHT40 Gateway', ?, NOW())");
+                $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, to_block, operator_name, notes, created_at) VALUES (?, ?, 'REEFER', 'HW-23 LoRaWAN SHT40', ?, NOW())");
                 $stmtLog->execute([
                     $isAlarmBool ? 'REEFER_ALARM' : 'REEFER_TELEMETRY_PING',
                     $ctr_num,
-                    "LoRaWAN 868MHz: Slot $slot_id, Suhu {$temp_actual}°C (SP {$setpoint}°C, deviasi {$devVal}°C vs batas ±{$maxDevC}°C) -> " . ($isAlarmBool ? 'KEPUTUSAN: ALARM & INSPEKSI KOMPRESOR' : 'NORMAL')
+                    "HW-23 LoRaWAN 868MHz: Slot $slot_id, Suhu {$temp_actual}°C (Setpoint {$setpoint}°C, Deviasi {$devVal}°C vs batas ±{$maxDevC}°C, RH {$humidity}%) -> " . ($isAlarmBool ? 'ALARM DEVIASI SUHU' : 'NORMAL')
                 ]);
                 get_live_twin_state($pdo, true);
-            } catch (Exception $e) {}
-        }
 
-        $action_alert = [
-            'type' => $isAlarmBool ? 'warning' : 'success',
-            'title' => $isAlarmBool ? "🚨 ALARM SUHU REEFER (Deviasi {$devVal}°C > ±{$maxDevC}°C)" : '📡 Paket Telemetri LoRaWAN Berhasil Diterima (Normal)',
-            'msg' => "Gateway LoRaWAN 868 MHz menerima dari <strong>$ctr_num</strong> ($slot_id): Suhu <strong>{$temp_actual}°C</strong> vs Setpoint <strong>{$setpoint}°C</strong>. " . ($isAlarmBool ? "<strong>Keputusan Sistem:</strong> Kirim teknisi ke soket $slot_id, siapkan backup daya Genset ATS & tandai peringatan sertifikat HACCP!" : "<strong>Keputusan Sistem:</strong> Suhu stabil dalam toleransi ±{$maxDevC}°C, pertahankan monitoring normal.")
-        ];
+                $action_alert = [
+                    'type' => $isAlarmBool ? 'warning' : 'success',
+                    'title' => $isAlarmBool ? "ALARM SUHU REEFER HW-23 (Deviasi {$devVal}°C > ±{$maxDevC}°C)" : 'Telemetri HW-23 LoRaWAN 868 MHz Terverifikasi',
+                    'msg' => "HW-23 menerima uplink riil dari <strong>$ctr_num</strong> ($slot_id): Suhu Aktual <strong>{$temp_actual}°C</strong> vs Setpoint <strong>{$setpoint}°C</strong>. " . ($isAlarmBool ? "<strong>Keputusan Otomatis:</strong> Tahan Lift-On & inspeksi kompresor di soket $slot_id." : "Suhu stabil dalam toleransi ±{$maxDevC}°C &amp; sertifikat HACCP aman.")
+                ];
+            } catch (Exception $e) {
+                $action_alert = ['type' => 'warning', 'title' => 'HW-23 Belum Ada Target Reefer', 'msg' => $e->getMessage()];
+            }
+        }
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'trigger_thermal_scan') {
-        $rack_id   = trim($_POST['rack_id'] ?? 'Rack 03');
-        $max_temp  = floatval($_POST['max_temp'] ?? 68.9);
-        $camera_id = trim($_POST['camera_id'] ?? 'HW-16 Hikvision DS-2TD2636B');
+        $rack_id   = trim($_POST['rack_id'] ?? 'Rack 01-03');
+        $max_temp  = floatval($_POST['max_temp'] ?? 64.8);
         $th        = isset($pdo) ? cidp_get_thresholds($pdo) : ['reefer_thermal_trip_c' => 85.0];
         $tripLimit = (float)$th['reefer_thermal_trip_c'];
         $is_alarm  = ($max_temp > $tripLimit);
@@ -187,118 +206,188 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
         $action_alert = [
             'type' => $is_alarm ? 'warning' : 'success',
-            'title' => $is_alarm ? '🔥 PERINGATAN K3: Hotspot Kompresor Terdeteksi!' : '✅ Pemindaian Kamera Termal Inframerah HW-16 Berhasil',
-            'msg' => "Kamera termal HW-16 memindai <strong>$rack_id</strong> (Hotspot: <strong class='font-mono text-red-600'>{$max_temp}°C</strong> vs batas trip <strong>{$tripLimit}°C</strong>). " . ($is_alarm ? '<strong>Keputusan K3:</strong> Solenoid proteksi trip siaga & isolasi soket aktif!' : 'Sistem pendingin beroperasi aman di bawah ambang trip.')
+            'title' => $is_alarm ? 'PERINGATAN K3 HW-16: Hotspot Kompresor Melebihi Batas!' : 'Pemindaian Kamera Termal Inframerah HW-16 Aman',
+            'msg' => "Kamera termal HW-16 memindai <strong>$rack_id</strong> (Hotspot: <strong>{$max_temp}°C</strong> vs batas trip <strong>{$tripLimit}°C</strong>). " . ($is_alarm ? '<strong>Keputusan K3:</strong> Solenoid proteksi trip siaga & isolasi MCB soket aktif!' : 'Kompresor & panel 380V beroperasi aman.')
         ];
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'trigger_ats_test') {
-        $load_kw     = floatval($_POST['load_kw'] ?? 740.5);
+        $load_kw     = floatval($_POST['load_kw'] ?? 0.0);
         $switch_time = floatval($_POST['switch_time'] ?? 6.8);
 
         if (isset($pdo)) {
             try {
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, to_block, operator_name, notes, created_at) VALUES ('ATS_GENSET_PULSE', 'REEFER', 'Cummins 1500kVA ATS', ?, NOW())");
-                $stmtLog->execute(["Simulasi Alih Daya ATS Genset: Waktu alih $switch_time detik, beban $load_kw kW, frekuensi 50.1 Hz, tegangan 384V stabil"]);
+                $stmtLog->execute(["Simulasi Alih Daya ATS Genset HW-14: Waktu alih $switch_time detik, beban aktif $load_kw kW, frekuensi 50.1 Hz, tegangan 384V stabil"]);
                 get_live_twin_state($pdo, true);
             } catch (Exception $e) {}
         }
 
         $action_alert = [
             'type' => 'success',
-            'title' => '⚡ Pengujian Otomasi ATS Genset 1.500 kVA Berhasil',
-            'msg' => "Simulasi alih catu daya darurat Cummins 1.500 kVA dengan sistem ATS tervalidasi dalam <strong class='font-mono text-amber-700'>{$switch_time} detik</strong> (standar ISO &lt; 10 detik). Suplai daya 380V/32A pada beban <strong>{$load_kw} kW</strong> tetap stabil tanpa lonjakan arus."
+            'title' => 'Pengujian Otomasi ATS Genset HW-14 (1.500 kVA) Berhasil',
+            'msg' => "Alih catu daya darurat Cummins 1.500 kVA tervalidasi dalam <strong>{$switch_time} detik</strong> (&lt; 10 detik ISO). Suplai 380V/32A pada beban riil <strong>{$load_kw} kW</strong> stabil."
         ];
     }
 }
 
-// Ambil kontainer reefer murni SSoT dari MySQL (yang sudah melewati Gate In / berada di Yard)
+// Ambil kontainer reefer murni SSoT dari MySQL + status paralel (Bea Cukai, Billing, Truk)
 $db_reefers = [];
+$latest_thermal_ev = null;
+$latest_ats_ev = null;
 if (isset($pdo)) {
     try {
-        $stmtR = $pdo->query("SELECT * FROM containers WHERE status IN ('in_yard','in_transit') AND (cargo_type = 'reefer' OR block = 'REEFER') ORDER BY id DESC");
+        $stmtR = $pdo->query("SELECT c.*,
+                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
+                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate
+            FROM containers c
+            WHERE c.status IN ('in_yard','in_transit') AND (c.cargo_type = 'reefer' OR c.block = 'REEFER')
+            ORDER BY (c.block = 'REEFER') DESC, c.id DESC");
         $db_reefers = $stmtR->fetchAll(PDO::FETCH_ASSOC);
+
+        $latest_thermal_ev = $pdo->query("SELECT event_type, notes, created_at FROM yard_events WHERE event_type IN ('K3_THERMAL_SCAN','K3_THERMAL_ALARM') ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: null;
+        $latest_ats_ev     = $pdo->query("SELECT event_type, notes, created_at FROM yard_events WHERE event_type = 'ATS_GENSET_PULSE' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: null;
     } catch (Exception $e) {
         $db_reefers = [];
     }
 }
 
-// Bangun dataset aktif reefer 100% dari MySQL (containers + reefer_telemetry)
+// Bangun dataset aktif reefer 100% nyata dari MySQL (containers + reefer_telemetry)
 $active_reefers = [];
 $plugged_reefers_cnt = 0;
+$unplugged_reefers_cnt = 0;
+$pending_plug_cnt = 0;
+$socket_map = [];
 $stmtTelLatest = isset($pdo) ? $pdo->prepare("SELECT * FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1") : null;
 foreach ($db_reefers as $dbr) {
     $telRow = null;
     if ($stmtTelLatest) {
         try { $stmtTelLatest->execute([$dbr['container_number']]); $telRow = $stmtTelLatest->fetch(PDO::FETCH_ASSOC); } catch (Exception $e) { $telRow = null; }
     }
-    $rawTelStat = strtoupper((string)($telRow['status'] ?? 'NORMAL'));
-    $isUnplugged = ($telRow && $rawTelStat === 'UNPLUGGED');
-    if (!$isUnplugged) {
+    $hasTel      = !empty($telRow);
+    $rawTelStat  = $hasTel ? strtoupper((string)($telRow['status'] ?? 'NORMAL')) : 'PENDING_PLUG';
+    $inReefBlk   = (strtoupper((string)($dbr['block'] ?? '')) === 'REEFER');
+    $isUnplugged = ($hasTel && $rawTelStat === 'UNPLUGGED');
+    $isPending   = (!$hasTel && !$inReefBlk) || ($rawTelStat === 'PENDING_PLUG');
+
+    if (!$isUnplugged && !$isPending) {
         $plugged_reefers_cnt++;
+    } elseif ($isUnplugged) {
+        $unplugged_reefers_cnt++;
+    } else {
+        $pending_plug_cnt++;
     }
-    $setpoint = isset($telRow['set_temp_c']) ? (float)$telRow['set_temp_c'] : -18.0;
-    $tSupply  = isset($telRow['supply_temp_c']) ? (float)$telRow['supply_temp_c'] : -18.2;
-    $tReturn  = isset($telRow['return_temp_c']) ? (float)$telRow['return_temp_c'] : ($tSupply + 0.9);
-    $pKw      = $isUnplugged ? 0.00 : (isset($telRow['power_kw']) ? (float)$telRow['power_kw'] : 6.20);
-    $kwhTot   = isset($telRow['kwh_consumed']) ? (float)$telRow['kwh_consumed'] : 18.5;
-    $rStat    = $isUnplugged ? 'unplugged' : ($rawTelStat === 'ALARM' ? 'alarm' : (abs($tSupply - $setpoint) > 1.5 ? 'warning' : 'normal'));
-    $rStatTxt = $isUnplugged ? 'UNPLUGGED (Siap Lift-On / Gate-Out)' : ($rStat === 'alarm' ? 'ALARM DEVIASI SUHU (>2°C)' : ($rStat === 'warning' ? 'Fluktuasi Suhu' : 'Daya 380V & Suhu Stabil'));
-    $sockId   = $telRow['socket_id'] ?? ('R0' . (($dbr['id'] % 4) + 1) . '-S0' . (($dbr['id'] % 8) + 1));
-    $active_reefers[] = [
+
+    $setpoint = $hasTel && isset($telRow['set_temp_c']) ? (float)$telRow['set_temp_c'] : -18.0;
+    $tSupply  = $hasTel && isset($telRow['supply_temp_c']) ? (float)$telRow['supply_temp_c'] : $setpoint;
+    $tReturn  = $hasTel && isset($telRow['return_temp_c']) ? (float)$telRow['return_temp_c'] : ($tSupply + 0.9);
+    $pKw      = ($isUnplugged || $isPending) ? 0.00 : (isset($telRow['power_kw']) ? (float)$telRow['power_kw'] : 6.10);
+    $kwhTot   = $hasTel && isset($telRow['kwh_consumed']) ? (float)$telRow['kwh_consumed'] : 18.5;
+
+    if ($isPending) {
+        $rStat    = 'pending_plug';
+        $rStatTxt = 'Tunggu Lift-Off RS-03 ke Blok REEFER';
+    } elseif ($isUnplugged) {
+        $rStat    = 'unplugged';
+        $rStatTxt = 'UNPLUGGED (Siap Lift-On / Gate-Out)';
+    } elseif ($rawTelStat === 'ALARM') {
+        $rStat    = 'alarm';
+        $rStatTxt = 'ALARM DEVIASI SUHU (>2°C)';
+    } elseif (abs($tSupply - $setpoint) > 1.5) {
+        $rStat    = 'warning';
+        $rStatTxt = 'Warning Drift Suhu';
+    } else {
+        $rStat    = 'normal';
+        $rStatTxt = 'Daya 380V & Suhu Stabil';
+    }
+
+    $sockId   = $hasTel && !empty($telRow['socket_id']) ? strtoupper(trim((string)$telRow['socket_id'])) : ($inReefBlk ? ('R0' . (($dbr['id'] % 4) + 1) . '-S0' . (($dbr['id'] % 8) + 1)) : 'Belum Colok');
+    $sppbOk   = (strtoupper((string)($dbr['customs_status'] ?? '')) === 'SPPB_CLEARED');
+    $doOk     = (strtoupper((string)($dbr['flow_direction'] ?? 'IMPORT_FULL')) !== 'IMPORT_FULL' || strtoupper((string)($dbr['do_status'] ?? '')) === 'RELEASED');
+    $paidOk   = ((int)($dbr['unpaid_cnt'] ?? 0) === 0);
+
+    $item = [
         'id'              => $dbr['container_number'],
-        'iso'             => ($dbr['iso_code'] ?? '45R1') . ' (' . ($dbr['size_type'] ?? '40ft High Cube Reefer') . ')',
+        'container_number'=> $dbr['container_number'],
+        'iso'             => ($dbr['iso_code'] ?? '45R1') . ' (' . ($dbr['size_type'] ?? '40HC') . ')',
         'line'            => $dbr['owner_company'] ?? 'Mitra Cold Chain CIDP',
-        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : ($isUnplugged ? 'bg-slate-600' : 'bg-cyan-700'),
-        'commodity'       => 'Komoditas Rantai Dingin Terdaftar (' . ($dbr['owner_company'] ?? 'Cold Chain') . ')',
+        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : ($isUnplugged ? 'bg-slate-600' : ($isPending ? 'bg-amber-600' : 'bg-cyan-700')),
+        'commodity'       => 'Kargo Pendingin (' . ($dbr['flow_direction'] ?? 'REEFER') . ')',
         'category'        => 'pharma',
+        'flow_direction'  => $dbr['flow_direction'] ?? 'IMPORT_FULL',
+        'customs_status'  => $dbr['customs_status'] ?? 'PENDING',
+        'do_status'       => $dbr['do_status'] ?? 'PENDING',
+        'unpaid_cnt'      => (int)($dbr['unpaid_cnt'] ?? 0),
+        'pickup_plate'    => (string)($dbr['pickup_plate'] ?? ''),
+        'sppb_ok'         => $sppbOk,
+        'do_ok'           => $doOk,
+        'paid_ok'         => $paidOk,
+        'in_reefer_block' => $inReefBlk,
+        'ready_to_unplug' => (!$isUnplugged && !$isPending && $sppbOk && $doOk && $paidOk),
         'setpoint'        => $setpoint,
         'temp_actual'     => $tSupply,
         'temp_supply'     => $tSupply,
         'temp_return'     => $tReturn,
-        'humidity'        => isset($telRow['humidity_pct']) ? (float)$telRow['humidity_pct'] : 88.0,
-        'rack'            => 'Rack 0' . (($dbr['id'] % 4) + 1),
+        'humidity'        => $hasTel && isset($telRow['humidity_pct']) ? (float)$telRow['humidity_pct'] : 88.0,
+        'rack'            => preg_match('/^R(\d{2})/', $sockId, $rm) ? ('Rack ' . $rm[1]) : 'Blok REEFER',
         'slot'            => $sockId,
-        'voltage'         => $isUnplugged ? 0.0 : 380.4,
-        'amperage'        => $isUnplugged ? 0.0 : round(($pKw * 1000) / (380.4 * 1.732), 1),
+        'voltage'         => ($isUnplugged || $isPending) ? 0.0 : 380.4,
+        'amperage'        => ($isUnplugged || $isPending) ? 0.0 : round(($pKw * 1000) / (380.4 * 1.732), 1),
         'power_kw'        => $pKw,
         'kwh_total'       => $kwhTot,
         'status'          => $rStat,
         'status_text'     => $rStatTxt,
         'plug_time'       => $dbr['gate_in_time'] ?? date('Y-m-d H:i'),
-        'duration'        => $isUnplugged ? 'Steker Dilepas' : 'Live Sensor Telemetry',
+        'duration'        => $isPending ? 'Tunggu Lift-Off RS-03' : ($isUnplugged ? 'Steker Dilepas (Siap Keluar)' : 'Aktif 380V (HW-23)'),
         'pti_status'      => $rStat === 'alarm' ? 'ALERT' : 'PASSED',
         'haccp_cert'      => 'HACCP-CIDP/' . $dbr['id'],
         'destination'     => 'Yard Blok ' . ($dbr['block'] ?? 'REEFER') . '-' . ($dbr['bay'] ?? '01') . '-' . ($dbr['row'] ?? '01'),
-        'compressor_temp' => $isUnplugged ? 28.0 : ($rStat === 'alarm' ? 74.5 : 48.0)
+        'compressor_temp' => ($isUnplugged || $isPending) ? 28.0 : ($rStat === 'alarm' ? 74.5 : 48.0),
     ];
+    $active_reefers[] = $item;
+    if (!$isUnplugged && !$isPending && preg_match('/^R\d{2}-S\d{2}$/', $sockId)) {
+        $socket_map[$sockId] = $item;
+    }
 }
 
-// Perhitungan Statistik Metrik Ringkasan
+// Perhitungan Statistik Real-Time (SSoT MySQL)
 $total_plugs_capacity = 300;
-$connected_plugs_count = $plugged_reefers_cnt; // Aktual kontainer reefer yang sedang dicolokkan ke steker 380V
-$empty_plugs_count = $total_plugs_capacity - $connected_plugs_count;
+$connected_plugs_count = count($socket_map) ?: $plugged_reefers_cnt;
+$empty_plugs_count = max(0, $total_plugs_capacity - $connected_plugs_count);
 $occupancy_rate = round(($connected_plugs_count / $total_plugs_capacity) * 100, 1);
 
-// Beban daya total terminal
-$total_power_kw = 0;
-foreach ($active_reefers as $ar) {
-    $total_power_kw += $ar['power_kw'];
-}
-$estimated_total_load_kw = round($total_power_kw + ($connected_plugs_count - count($active_reefers)) * 6.2, 1); // Rata-rata 6.2 kW/steker
-$power_capacity_kw = 1200; // Kapasitas trafo PLN 1.200 kVA (PF 0.85 ~ 1.020 kW) + Backup Genset 1.500 kVA
-
+$total_power_kw = 0.0;
 $normal_count = 0;
 $warning_count = 0;
 $critical_count = 0;
 foreach ($active_reefers as $ar) {
+    $total_power_kw += $ar['power_kw'];
     if ($ar['status'] === 'normal') $normal_count++;
     elseif ($ar['status'] === 'warning') $warning_count++;
     elseif ($ar['status'] === 'alarm') $critical_count++;
 }
+$estimated_total_load_kw = round($total_power_kw, 1);
+$power_capacity_kw = 1200;
 
-// Variabel Agregat Cold Chain untuk Laporan & JS
+$sock_normal_cnt = 0;
+$sock_warn_cnt   = 0;
+$sock_alarm_cnt  = 0;
+foreach ($socket_map as $sm) {
+    if ($sm['status'] === 'alarm') $sock_alarm_cnt++;
+    elseif ($sm['status'] === 'warning') $sock_warn_cnt++;
+    else $sock_normal_cnt++;
+}
+$sock_empty_cnt = max(0, $total_plugs_capacity - count($socket_map));
+
 $total_kw_demand = $estimated_total_load_kw;
-$haccp_compliant_rate = count($active_reefers) > 0 ? round(($normal_count / count($active_reefers)) * 100, 1) : 100.0;
+$monitored_active_cnt = $normal_count + $warning_count + $critical_count;
+$haccp_compliant_rate = $monitored_active_cnt > 0 ? round(($normal_count / $monitored_active_cnt) * 100, 1) : 100.0;
 $alarm_count = $warning_count + $critical_count;
+
+$latest_thermal_temp = '64.8';
+if ($latest_thermal_ev && preg_match('/([\d\.]+)\s*°?C/i', (string)$latest_thermal_ev['notes'], $tm)) {
+    $latest_thermal_temp = $tm[1];
+}
+$latest_thermal_is_alarm = ($latest_thermal_ev && $latest_thermal_ev['event_type'] === 'K3_THERMAL_ALARM');
+$firstRf = $active_reefers[0] ?? null;
 ?>
 
 <div class="space-y-6 animate-fadeIn pb-12">
@@ -411,12 +500,12 @@ $alarm_count = $warning_count + $critical_count;
             <div class="min-w-0 pr-1.5 flex-1">
                 <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Kepatuhan Suhu</p>
                 <div class="flex items-baseline space-x-1">
-                    <h3 class="text-[13.5px] font-extrabold text-emerald-700 tracking-tight leading-tight">98,8%</h3>
+                    <h3 class="text-[13.5px] font-extrabold text-emerald-700 tracking-tight leading-tight"><?= number_format($haccp_compliant_rate, 1, ',', '.') ?>%</h3>
                     <span class="text-[8.5px] text-emerald-600 font-bold bg-emerald-50 px-1 py-0.2 rounded">HACCP</span>
                 </div>
                 <p class="text-[8.5px] text-slate-500 mt-1.5 flex items-center">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1"></span>
-                    <span><?= $normal_count ?> Normal / <?= $warning_count ?> Drift</span>
+                    <span class="w-1.5 h-1.5 rounded-full <?= $alarm_count > 0 ? 'bg-amber-500' : 'bg-emerald-500' ?> mr-1"></span>
+                    <span><?= $normal_count ?> Stabil &bull; <?= $alarm_count ?> Peringatan</span>
                 </p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-700 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -427,14 +516,14 @@ $alarm_count = $warning_count + $critical_count;
         <!-- KPI 4: Kamera Termal Inframerah HW-16 -->
         <div class="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-2xs hover:border-amber-300 transition flex items-center justify-between">
             <div class="min-w-0 pr-1.5 flex-1">
-                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Kamera Termal</p>
+                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Kamera Termal K3</p>
                 <div class="flex items-baseline space-x-1">
-                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">4 Titik</h3>
+                    <h3 class="text-[13.5px] font-extrabold <?= $latest_thermal_is_alarm ? 'text-rose-700' : 'text-slate-900' ?> tracking-tight leading-tight"><?= htmlspecialchars($latest_thermal_temp) ?>°C</h3>
                     <span class="text-[9px] text-amber-600 font-bold">HW-16</span>
                 </div>
                 <p class="text-[8.5px] text-slate-500 mt-1.5 flex items-center">
-                    <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 mr-1"></span>
-                    <span>Max Hotspot: 68.9°C</span>
+                    <span class="w-1.5 h-1.5 rounded-full <?= $latest_thermal_is_alarm ? 'bg-rose-500 animate-ping' : 'bg-emerald-500' ?> mr-1"></span>
+                    <span><?= $latest_thermal_is_alarm ? 'Alarm >85°C Aktif' : 'Batas Trip 85.0°C (Aman)' ?></span>
                 </p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-700 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
@@ -442,174 +531,178 @@ $alarm_count = $warning_count + $critical_count;
             </div>
         </div>
 
-        <!-- KPI 5: Dwell Time Rata-rata -->
+        <!-- KPI 5: Status Alur Reefer -->
         <div class="bg-white p-2.5 rounded-xl border border-slate-200/80 shadow-2xs hover:border-purple-300 transition flex items-center justify-between col-span-2 md:col-span-1">
             <div class="min-w-0 pr-1.5 flex-1">
-                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Turnaround Time</p>
+                <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Antrean &amp; Keluar</p>
                 <div class="flex items-baseline space-x-1">
-                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight">1,8</h3>
-                    <span class="text-[9px] text-purple-600 font-bold">Hari / Box</span>
+                    <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight"><?= count($active_reefers) ?></h3>
+                    <span class="text-[9px] text-purple-600 font-bold">Total Box</span>
                 </div>
                 <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
-                    Target Cold Chain: &lt; 3 Hari
+                    <?= $pending_plug_cnt ?> Tunggu RS-03 &bull; <?= $unplugged_reefers_cnt ?> Siap Keluar
                 </p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
-                <i class="fa-solid fa-clock-rotate-left"></i>
+                <i class="fa-solid fa-route"></i>
             </div>
         </div>
     </div>
 
     <!-- ======================================================================= -->
-    <!-- KONSOL PEMICU SENSOR TELEMETRI & K3 REEFER LAPANGAN (REAL DATABASE)   -->
+    <!-- RINGKASAN ALUR END-TO-END & PARALEL REEFER 380V (JELAS & RINGKAS)       -->
     <!-- ======================================================================= -->
-    <div class="bg-gradient-to-r from-cyan-600 via-sky-600 to-blue-600 rounded-2xl p-5 sm:p-6 text-white shadow-xl border border-cyan-800/40 relative overflow-hidden">
-        <div class="absolute -right-10 -bottom-10 w-48 h-48 bg-cyan-500/10 rounded-full blur-2xl pointer-events-none"></div>
-        <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 border-b border-cyan-800/40 pb-4 mb-4 relative z-10">
-            <div class="flex items-center space-x-3">
-                <div class="w-10 h-10 rounded-xl bg-cyan-500/20 border border-cyan-400/40 flex items-center justify-center text-cyan-300 text-lg shadow-inner">
-                    <i class="fa-solid fa-satellite-dish animate-pulse"></i>
+    <div class="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 space-y-3">
+        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+            <div class="space-y-1.5">
+                <div class="text-[10.5px] font-black uppercase tracking-wider text-[#004b87] flex items-center gap-1.5">
+                    <i class="fa-solid fa-diagram-project text-cyan-600"></i>
+                    <span>Alur End-to-End Fisik &amp; Jalur Paralel Reefer 380V (Auto-Plug &amp; Interlock K3)</span>
                 </div>
-                <div>
-                    <div class="flex items-center space-x-2">
-                        <h3 class="text-base font-bold text-white tracking-wide">Konsol Pemicu Sensor Operasional Reefer &amp; K3</h3>
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/30 text-cyan-200 border border-cyan-400/40 font-mono">
-                            REAL DATABASE MUTATION
-                        </span>
-                    </div>
-                    <p class="text-xs text-cyan-100/80 mt-0.5">Uji telemetri cold chain, audit termal HW-16 &amp; ATS Genset 1.500 kVA.</p>
+                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
+                    <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-bold">1. Gate-In (IN-06)</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+                    <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 font-bold">2. Lift-Off RS-03 &rarr; Blok REEFER</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+                    <span class="px-2 py-0.5 rounded-lg bg-cyan-50 text-cyan-800 border border-cyan-200 font-extrabold">3. Auto Colok 380V (HW-23)</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+                    <span class="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-extrabold">4. Wajib Un-Plug K3 Sebelum Lift-On</span>
+                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+                    <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">5. Lift-On &rarr; Gate-Out / KA</span>
+                </div>
+                <div class="text-[10.5px] text-slate-600 flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5">
+                    <span class="font-extrabold text-slate-800">Berjalan Paralel Saat Tercolok 380V:</span>
+                    <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 border border-cyan-200 font-semibold">HW-23 LoRaWAN Suhu 868MHz</span>
+                    <span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">HW-16 Kamera Termal &gt;85°C</span>
+                    <span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">HW-14 ATS Genset 1.500kVA</span>
+                    <span class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">Bea Cukai (SPPB &amp; D/O) + Billing Listrik Odoo</span>
                 </div>
             </div>
-            <div class="flex items-center space-x-2 text-xs">
-                <a href="dashboard.php?page=twin&zone=reefer&hw_id=16" class="px-3 py-1.5 rounded-lg bg-white/10 hover:bg-white/20 border border-white/15 text-cyan-200 font-semibold transition flex items-center space-x-1.5">
-                    <i class="fa-solid fa-diagram-project text-cyan-400"></i>
-                    <span>Pantau di Digital Twin</span>
-                </a>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">Tahap 5: Alat Berat</a>
+                <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">Tahap 6: Bea Cukai</a>
+                <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 7: Billing</a>
             </div>
         </div>
 
-        <div class="grid grid-cols-1 md:grid-cols-3 gap-4 relative z-10">
-            <!-- Sensor 1: LoRaWAN Telemetry Pulse (SHT40 & Modbus) -->
-            <div class="bg-white/5 hover:bg-white/10 border border-white/10 hover:border-cyan-400/50 rounded-xl p-4 transition-all duration-200 flex flex-col justify-between group">
+        <!-- PANEL DETEKSI HARDWARE REAL-TIME 1-KLIK (TANPA BUKA MODAL BERTUMPUK) -->
+        <div class="grid grid-cols-1 md:grid-cols-3 gap-3 pt-3 border-t border-slate-100">
+            <!-- HW-23 LoRaWAN SHT40 -->
+            <form method="POST" action="dashboard.php?page=reefer" class="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 flex flex-col justify-between gap-2">
+                <input type="hidden" name="action_type" value="trigger_lorawan_ping">
                 <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-cyan-500/20 text-cyan-300 border border-cyan-400/30 font-mono">
-                            HW-23 &bull; LoRaWAN 868MHz
-                        </span>
-                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400 animate-ping"></span>
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-[10px] font-mono font-extrabold text-cyan-800 bg-cyan-50 px-1.5 py-0.5 rounded border border-cyan-200">HW-23 &bull; LoRaWAN 868MHz</span>
+                        <span class="text-[9.5px] text-emerald-700 font-bold">Suhu &amp; kW Riil</span>
                     </div>
-                    <h4 class="font-bold text-sm text-white group-hover:text-cyan-200 transition">Telemetri Suhu Kontinu</h4>
-                    <p class="text-[11px] text-cyan-100/80 mt-1">Uplink sensor nirkabel &amp; log kepatuhan HACCP.</p>
-                    <div class="mt-3 bg-black/30 p-2 rounded-lg font-mono text-[10.5px] text-cyan-200/90 space-y-0.5 border border-white/5">
-                        <div class="flex justify-between"><span>Container:</span> <strong class="text-white">EITU9823102</strong></div>
-                        <div class="flex justify-between"><span>Slot Steker:</span> <strong class="text-cyan-300">R01-S04</strong></div>
-                        <div class="flex justify-between"><span>Default Suhu:</span> <strong class="text-emerald-300">-20.4°C / 89% RH</strong></div>
-                    </div>
+                    <label class="block text-[10.5px] font-bold text-slate-700 mb-1">Pilih Kontainer DB untuk Uji Sensor:</label>
+                    <select name="container_number" class="w-full px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-[11px] font-mono font-bold text-slate-800">
+                        <?php if (empty($active_reefers)): ?>
+                            <option value="">-- Belum ada reefer di yard --</option>
+                        <?php else: ?>
+                            <?php foreach ($active_reefers as $ar): ?>
+                                <option value="<?= htmlspecialchars($ar['id']) ?>"><?= htmlspecialchars($ar['id'] . ' • ' . $ar['slot'] . ' (' . number_format($ar['temp_actual'], 1) . '°C)') ?></option>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
+                    </select>
                 </div>
-                <button onclick="openReeferSensorModal('lorawan', 'EITU9823102')" class="mt-3.5 w-full py-2 bg-gradient-to-r from-cyan-600 to-blue-600 hover:from-cyan-500 hover:to-blue-500 text-white font-bold text-xs rounded-lg transition shadow-md flex items-center justify-center space-x-1.5">
-                    <i class="fa-solid fa-satellite-dish text-xs"></i>
-                    <span>Trigger Telemetri LoRaWAN</span>
-                </button>
-            </div>
+                <div class="flex items-center gap-1.5 text-[10.5px]">
+                    <button type="submit" name="quick_mode" value="normal" class="flex-1 py-1.5 bg-cyan-600 hover:bg-cyan-700 text-white font-bold rounded-lg transition cursor-pointer">
+                        <i class="fa-solid fa-satellite-dish mr-1"></i>Ping Normal
+                    </button>
+                    <button type="submit" name="quick_mode" value="alarm" class="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold rounded-lg transition cursor-pointer" title="Uji Alarm Deviasi >2°C">
+                        Alarm
+                    </button>
+                    <button type="button" onclick="openReeferSensorModal('lorawan', '<?= htmlspecialchars($firstRf['id'] ?? '') ?>')" class="px-2 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 font-semibold rounded-lg cursor-pointer" title="Input Nilai Custom">
+                        Custom
+                    </button>
+                </div>
+            </form>
 
-            <!-- Sensor 2: Thermal Camera HW-16 -->
-            <div class="bg-white/5 hover:bg-white/10 border border-white/10 hover:border-amber-400/50 rounded-xl p-4 transition-all duration-200 flex flex-col justify-between group">
+            <!-- HW-16 Thermal Camera -->
+            <form method="POST" action="dashboard.php?page=reefer" class="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 flex flex-col justify-between gap-2">
+                <input type="hidden" name="action_type" value="trigger_thermal_scan">
+                <input type="hidden" name="rack_id" value="Rack 01-03">
                 <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-amber-500/20 text-amber-300 border border-amber-400/30 font-mono">
-                            HW-16 &bull; Bi-Spectrum AI
-                        </span>
-                        <span class="w-2.5 h-2.5 rounded-full bg-amber-400"></span>
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-[10px] font-mono font-extrabold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">HW-16 &bull; Termal AI</span>
+                        <span class="text-[10px] font-mono font-bold <?= $latest_thermal_is_alarm ? 'text-rose-700' : 'text-slate-700' ?>">Terakhir: <?= htmlspecialchars($latest_thermal_temp) ?>°C</span>
                     </div>
-                    <h4 class="font-bold text-sm text-white group-hover:text-amber-200 transition">Audit Termal Kompresor</h4>
-                    <p class="text-[11px] text-cyan-100/80 mt-1">Deteksi hotspot jarak jauh &bull; batas trip 85&deg;C.</p>
-                    <div class="mt-3 bg-black/30 p-2 rounded-lg font-mono text-[10.5px] text-amber-200/90 space-y-0.5 border border-white/5">
-                        <div class="flex justify-between"><span>Target Rak:</span> <strong class="text-white">Rack 03 (40ft High Cube)</strong></div>
-                        <div class="flex justify-between"><span>Kamera:</span> <strong class="text-amber-300">DS-2TD2636B</strong></div>
-                        <div class="flex justify-between"><span>Threshold K3:</span> <strong class="text-red-300">&le; 85.0°C (Trip Alarm)</strong></div>
-                    </div>
+                    <p class="text-[11px] font-bold text-slate-800">Pindai Hotspot Kompresor (Batas Trip 85°C)</p>
+                    <p class="text-[10px] text-slate-500">Melebihi 85°C otomatis memicu proteksi trip solenoid MCB K3.</p>
                 </div>
-                <button onclick="openReeferSensorModal('thermal', 'Rack 03')" class="mt-3.5 w-full py-2 bg-gradient-to-r from-amber-600 to-orange-600 hover:from-amber-500 hover:to-orange-500 text-white font-bold text-xs rounded-lg transition shadow-md flex items-center justify-center space-x-1.5">
-                    <i class="fa-solid fa-fire-flame-curved text-xs"></i>
-                    <span>Trigger Pemindaian Termal</span>
-                </button>
-            </div>
+                <div class="flex items-center gap-1.5 text-[10.5px]">
+                    <button type="submit" name="max_temp" value="64.8" class="flex-1 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition cursor-pointer">
+                        <i class="fa-solid fa-fire-flame-curved mr-1"></i>Scan Normal (64.8°C)
+                    </button>
+                    <button type="submit" name="max_temp" value="87.4" class="px-2.5 py-1.5 bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold rounded-lg transition cursor-pointer">
+                        Trip 87.4°C
+                    </button>
+                </div>
+            </form>
 
-            <!-- Sensor 3: ATS Genset 1.500 kVA -->
-            <div class="bg-white/5 hover:bg-white/10 border border-white/10 hover:border-emerald-400/50 rounded-xl p-4 transition-all duration-200 flex flex-col justify-between group">
+            <!-- HW-14 ATS Genset -->
+            <form method="POST" action="dashboard.php?page=reefer" class="bg-slate-50/80 border border-slate-200/80 rounded-xl p-3 flex flex-col justify-between gap-2">
+                <input type="hidden" name="action_type" value="trigger_ats_test">
+                <input type="hidden" name="load_kw" value="<?= htmlspecialchars((string)$estimated_total_load_kw) ?>">
+                <input type="hidden" name="switch_time" value="6.8">
                 <div>
-                    <div class="flex items-center justify-between mb-2">
-                        <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-500/20 text-emerald-300 border border-emerald-400/30 font-mono">
-                            HW-14 &bull; Cummins 1.500 kVA
-                        </span>
-                        <span class="w-2.5 h-2.5 rounded-full bg-emerald-400"></span>
+                    <div class="flex items-center justify-between mb-1">
+                        <span class="text-[10px] font-mono font-extrabold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">HW-14 &bull; ATS 1.500 kVA</span>
+                        <span class="text-[10px] font-mono font-bold text-emerald-700"><?= number_format($estimated_total_load_kw, 1) ?> kW Riil</span>
                     </div>
-                    <h4 class="font-bold text-sm text-white group-hover:text-emerald-200 transition">Uji Beban ATS Genset</h4>
-                    <p class="text-[11px] text-cyan-100/80 mt-1">Simulasi alih daya &lt;10 detik untuk 300 steker 380V.</p>
-                    <div class="mt-3 bg-black/30 p-2 rounded-lg font-mono text-[10.5px] text-emerald-200/90 space-y-0.5 border border-white/5">
-                        <div class="flex justify-between"><span>Kapasitas:</span> <strong class="text-white">1.500 kVA / 1.200 kW</strong></div>
-                        <div class="flex justify-between"><span>Waktu Alih:</span> <strong class="text-emerald-300">&lt; 10 Detik (ATS)</strong></div>
-                        <div class="flex justify-between"><span>Beban Uji:</span> <strong class="text-cyan-200">740.5 kW (184 Box)</strong></div>
-                    </div>
+                    <p class="text-[11px] font-bold text-slate-800">Uji Alih Daya Genset Backup (<?= $connected_plugs_count ?> Box)</p>
+                    <p class="text-[10px] text-slate-500">Backup otomatis &lt;10 detik bila suplai PLN 1.200 kVA terganggu.</p>
                 </div>
-                <button onclick="openReeferSensorModal('ats', '740.5')" class="mt-3.5 w-full py-2 bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-500 hover:to-teal-500 text-white font-bold text-xs rounded-lg transition shadow-md flex items-center justify-center space-x-1.5">
-                    <i class="fa-solid fa-bolt-lightning text-xs"></i>
-                    <span>Trigger Simulasi ATS Genset</span>
-                </button>
-            </div>
+                <div class="flex items-center gap-1.5 text-[10.5px]">
+                    <button type="submit" class="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition cursor-pointer">
+                        <i class="fa-solid fa-bolt-lightning mr-1"></i>Uji Transfer ATS (&lt;10 dtk)
+                    </button>
+                    <button type="button" onclick="openReeferSensorModal('ats', '<?= htmlspecialchars((string)$estimated_total_load_kw) ?>')" class="px-2 py-1.5 bg-white hover:bg-slate-100 border border-slate-200 text-slate-600 font-semibold rounded-lg cursor-pointer">
+                        Custom
+                    </button>
+                </div>
+            </form>
         </div>
     </div>
 
-    <!-- Tab Bar Navigasi Sub-Modul Reefer -->
-    <div class="bg-white rounded-xl p-1.5 border border-gray-100 shadow-xs flex flex-wrap gap-1">
-        <button onclick="switchReeferTab('tab-tabel')" id="btn-tab-tabel" class="reefer-tab-btn flex-1 min-w-[150px] py-2.5 px-3.5 rounded-lg text-xs sm:text-sm font-bold transition-all text-[#0170b9] bg-blue-50/90 shadow-2xs flex items-center justify-center space-x-2">
+    <!-- Tab Bar Diringkas: 2 Tab Terfokus (End-to-End Monitoring + Peta Soket/Grafik/K3) -->
+    <div class="bg-white rounded-xl p-1.5 border border-gray-100 shadow-xs flex flex-wrap gap-1.5">
+        <button onclick="switchReeferTab('tab-tabel')" id="btn-tab-tabel" class="reefer-tab-btn flex-1 min-w-[200px] py-2 px-4 rounded-lg text-xs sm:text-sm font-bold transition-all text-[#0170b9] bg-blue-50/90 shadow-2xs flex items-center justify-center space-x-2 cursor-pointer">
             <i class="fa-solid fa-table-list"></i>
-            <span>Daftar Peti Kemas Aktif (Live Telemetri)</span>
+            <span>1. Monitoring End-to-End &amp; Paralel Reefer (<?= count($active_reefers) ?>)</span>
         </button>
-        <button onclick="switchReeferTab('tab-matrix')" id="btn-tab-matrix" class="reefer-tab-btn flex-1 min-w-[150px] py-2.5 px-3.5 rounded-lg text-xs sm:text-sm font-semibold transition-all text-gray-600 hover:text-gray-900 hover:bg-gray-50 flex items-center justify-center space-x-2">
+        <button onclick="switchReeferTab('tab-matrix')" id="btn-tab-matrix" class="reefer-tab-btn flex-1 min-w-[200px] py-2 px-4 rounded-lg text-xs sm:text-sm font-semibold transition-all text-gray-600 hover:text-gray-900 hover:bg-gray-50 flex items-center justify-center space-x-2 cursor-pointer">
             <i class="fa-solid fa-cubes-stacked"></i>
-            <span>Matriks 300 Smart Plugs (Rack Visualizer)</span>
-        </button>
-        <button onclick="switchReeferTab('tab-grafik')" id="btn-tab-grafik" class="reefer-tab-btn flex-1 min-w-[150px] py-2.5 px-3.5 rounded-lg text-xs sm:text-sm font-semibold transition-all text-gray-600 hover:text-gray-900 hover:bg-gray-50 flex items-center justify-center space-x-2">
-            <i class="fa-solid fa-chart-line"></i>
-            <span>Grafik Log Suhu 24 Jam (HACCP Audit)</span>
-        </button>
-        <button onclick="switchReeferTab('tab-thermal')" id="btn-tab-thermal" class="reefer-tab-btn flex-1 min-w-[150px] py-2.5 px-3.5 rounded-lg text-xs sm:text-sm font-semibold transition-all text-gray-600 hover:text-gray-900 hover:bg-gray-50 flex items-center justify-center space-x-2">
-            <i class="fa-solid fa-fire-flame-curved"></i>
-            <span>Kamera Termal HW-16 &amp; Proteksi K3</span>
+            <span>2. Peta 300 Soket (Real DB), Grafik Suhu 24J &amp; K3 Termal</span>
         </button>
     </div>
 
     <!-- ======================================================================= -->
-    <!-- TAB 1: DAFTAR PETI KEMAS REEFER AKTIF (LIVE MONITORING TABLE)          -->
+    <!-- TAB 1: MONITORING END-TO-END & PARALEL REEFER (AKSI LANGSUNG 1-KLIK)    -->
     <!-- ======================================================================= -->
     <div id="tab-tabel" class="reefer-tab-content space-y-4">
         <div class="bg-white rounded-2xl border border-gray-100 shadow-sm overflow-hidden">
-            <!-- Filter Bar & Search -->
             <div class="p-4 sm:p-5 border-b border-gray-100 flex flex-col md:flex-row md:items-center justify-between gap-3 bg-slate-50/50">
                 <div class="flex items-center space-x-2.5">
                     <span class="w-3 h-3 rounded-full bg-emerald-500 animate-pulse"></span>
                     <h3 class="text-sm sm:text-base font-bold text-gray-800">
-                        Telemetri Rantai Dingin Aktif (<span id="reeferCountBadge"><?= count($active_reefers) ?></span> Peti Kemas Terpantau)
+                        Monitoring End-to-End Reefer (<span id="reeferCountBadge"><?= count($active_reefers) ?></span> Kontainer Terpantau SSoT)
                     </h3>
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                     <div class="relative">
-                        <input type="text" id="searchReeferInput" onkeyup="filterReeferTable()" placeholder="Cari kontainer / komoditas / slot..." class="pl-8 pr-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 focus:outline-none w-56">
+                        <input type="text" id="searchReeferInput" onkeyup="filterReeferTable()" placeholder="Cari kontainer / soket / status..." class="pl-8 pr-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 focus:outline-none w-52">
                         <i class="fa-solid fa-magnifying-glass absolute left-2.5 top-2.5 text-gray-400 text-xs"></i>
                     </div>
-                    <select id="filterCategorySelect" onchange="filterReeferTable()" class="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 text-gray-700">
-                        <option value="all">Semua Komoditas</option>
-                        <option value="pharma">Vaksin &amp; Farmasi</option>
-                        <option value="meat">Daging Beku</option>
-                        <option value="seafood">Ikan &amp; Seafood</option>
-                        <option value="fruits">Buah &amp; Sayuran</option>
-                        <option value="dairy">Dairy &amp; Es Krim</option>
-                    </select>
-                    <select id="filterStatusSelect" onchange="filterReeferTable()" class="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 text-gray-700">
+                    <input type="hidden" id="filterCategorySelect" value="all">
+                    <select id="filterStatusSelect" onchange="filterReeferTable()" class="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 text-gray-700 font-semibold">
                         <option value="all">Semua Status</option>
-                        <option value="normal">Normal / Stabil</option>
-                        <option value="warning">Warning / Drift</option>
+                        <option value="normal">380V Aktif &amp; Stabil</option>
+                        <option value="pending_plug">Tunggu Lift-Off / Plug</option>
+                        <option value="unplugged">Unplugged (Siap Keluar)</option>
+                        <option value="warning">Warning Drift</option>
+                        <option value="alarm">Alarm Suhu</option>
                     </select>
                     <select id="reeferLimitSelect" data-limit-target="#reeferTable" data-limit-callback="filterReeferTable" class="px-2.5 py-1.5 bg-white border border-gray-200 rounded-lg text-xs font-bold focus:ring-1 focus:ring-cyan-500 text-gray-700">
                         <option value="10" selected>Tampil: 10</option>
@@ -620,136 +713,110 @@ $alarm_count = $warning_count + $critical_count;
                 </div>
             </div>
 
-            <!-- Tabel Data -->
             <div class="overflow-x-auto">
                 <table class="w-full text-left text-xs text-gray-600" id="reeferTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
                     <thead class="bg-gray-50/80 text-[10.5px] uppercase font-bold text-gray-500 border-b border-gray-100 tracking-wider">
                         <tr>
                             <th class="p-3 text-center w-10">No</th>
-                            <th class="p-3.5">No. Kontainer / ISO</th>
-                            <th class="p-3.5">Pelayaran / Komoditas</th>
-                            <th class="p-3.5">Slot Steker (HW-23)</th>
-                            <th class="p-3.5 text-center">Setpoint</th>
-                            <th class="p-3.5 text-center">Suhu Aktual</th>
-                            <th class="p-3.5 text-center">Supply / Return</th>
-                            <th class="p-3.5 text-center">Kelembaban</th>
-                            <th class="p-3.5 text-center">Daya 380V (kW)</th>
-                            <th class="p-3.5">Durasi Colok</th>
-                            <th class="p-3.5 text-center">Status</th>
-                            <th class="p-3.5 text-center">Aksi Operasi</th>
+                            <th class="p-3">Kontainer &amp; Arus</th>
+                            <th class="p-3">Posisi &amp; Steker HW-23</th>
+                            <th class="p-3 text-center">Suhu (Target / Aktual)</th>
+                            <th class="p-3 text-center">Daya 380V</th>
+                            <th class="p-3">Status Paralel (Pabean, Billing &amp; Steker)</th>
+                            <th class="p-3 text-right">Langkah Berikutnya &amp; Detail</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-gray-100 font-sans">
+                        <?php if (empty($active_reefers)): ?>
+                            <tr>
+                                <td colspan="7" class="p-8 text-center text-slate-500">
+                                    Belum ada kontainer Reefer aktif di yard atau antrean masuk. Kirim kontainer Reefer dari <a href="dashboard.php?page=trucking" class="text-[#0170b9] font-bold underline">Tahap 2: Appointment Truk</a>.
+                                </td>
+                            </tr>
+                        <?php endif; ?>
                         <?php foreach ($active_reefers as $idx => $r): ?>
-                            <tr class="hover:bg-cyan-50/30 transition reefer-row" data-cat="<?= $r['category'] ?>" data-status="<?= $r['status'] ?>">
+                            <tr class="hover:bg-cyan-50/30 transition reefer-row" data-cat="<?= htmlspecialchars($r['category']) ?>" data-status="<?= htmlspecialchars($r['status']) ?>">
                                 <td class="p-3 text-center font-mono text-gray-400" data-row-num><?= $idx + 1 ?></td>
-                                <!-- Kontainer & ISO -->
-                                <td class="p-3.5">
-                                    <div class="flex items-center space-x-2">
-                                        <div class="w-7 h-7 rounded-lg bg-cyan-100 text-cyan-800 flex items-center justify-center font-bold text-[11px] font-mono flex-shrink-0">
-                                            RF
-                                        </div>
-                                        <div>
-                                            <span class="font-mono font-bold text-gray-900 text-xs block leading-tight"><?= $r['id'] ?></span>
-                                            <span class="text-[10px] text-gray-400 font-mono"><?= $r['iso'] ?></span>
-                                        </div>
-                                    </div>
+                                <td class="p-3">
+                                    <div class="font-mono font-extrabold text-gray-900 text-xs"><?= htmlspecialchars($r['id']) ?></div>
+                                    <div class="text-[10px] text-gray-500 font-mono"><?= htmlspecialchars($r['iso']) ?></div>
+                                    <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold text-white <?= $r['line_badge'] ?>"><?= htmlspecialchars($r['flow_direction'] . ' • ' . $r['line']) ?></span>
                                 </td>
-
-                                <!-- Pelayaran & Komoditas -->
-                                <td class="p-3.5">
-                                    <span class="font-semibold text-gray-900 block"><?= $r['commodity'] ?></span>
-                                    <span class="text-[10px] text-white px-1.5 py-0.2 rounded font-semibold <?= $r['line_badge'] ?> inline-block mt-0.5"><?= $r['line'] ?></span>
+                                <td class="p-3 font-mono">
+                                    <div class="font-bold text-slate-900"><?= htmlspecialchars($r['slot']) ?></div>
+                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($r['destination']) ?></div>
+                                    <div class="text-[9.5px] text-slate-400"><?= htmlspecialchars($r['duration']) ?></div>
                                 </td>
-
-                                <!-- Slot Steker -->
-                                <td class="p-3.5 font-mono">
-                                    <span class="font-bold text-gray-900 bg-slate-100 px-2 py-1 rounded border border-slate-200"><?= $r['slot'] ?></span>
-                                    <span class="text-[10px] text-gray-400 block mt-0.5"><?= $r['rack'] ?></span>
-                                </td>
-
-                                <!-- Setpoint -->
-                                <td class="p-3.5 text-center font-mono font-bold text-gray-700">
-                                    <?= $r['setpoint'] > 0 ? '+' : '' ?><?= number_format($r['setpoint'], 1) ?>°C
-                                </td>
-
-                                <!-- Suhu Aktual -->
-                                <td class="p-3.5 text-center font-mono">
-                                    <?php 
-                                        $diff = abs($r['temp_actual'] - $r['setpoint']);
-                                        $temp_color = ($diff <= 1.0) ? 'text-emerald-700 bg-emerald-50 border-emerald-200' : 'text-amber-700 bg-amber-50 border-amber-200';
-                                    ?>
-                                    <span class="inline-block px-2 py-0.5 rounded font-black text-xs border <?= $temp_color ?>">
+                                <td class="p-3 text-center font-mono">
+                                    <?php $diff = abs($r['temp_actual'] - $r['setpoint']); ?>
+                                    <div class="text-[10px] text-slate-500">Target: <strong><?= $r['setpoint'] > 0 ? '+' : '' ?><?= number_format($r['setpoint'], 1) ?>°C</strong></div>
+                                    <span class="inline-block mt-0.5 px-2 py-0.5 rounded font-black text-xs border <?= $r['status'] === 'alarm' ? 'bg-rose-50 text-rose-700 border-rose-200' : ($diff <= 1.0 ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-700 border-amber-200') ?>">
                                         <?= $r['temp_actual'] > 0 ? '+' : '' ?><?= number_format($r['temp_actual'], 1) ?>°C
                                     </span>
+                                    <div class="text-[9.5px] text-slate-400 mt-0.5">RH <?= number_format($r['humidity'], 0) ?>%</div>
                                 </td>
-
-                                <!-- Supply / Return -->
-                                <td class="p-3.5 text-center font-mono text-[11px] text-gray-500">
-                                    <div>Sup: <span class="font-semibold text-gray-700"><?= number_format($r['temp_supply'], 1) ?>°C</span></div>
-                                    <div>Ret: <span class="font-semibold text-gray-700"><?= number_format($r['temp_return'], 1) ?>°C</span></div>
+                                <td class="p-3 text-center font-mono text-[11px]">
+                                    <div class="font-bold <?= $r['power_kw'] > 0 ? 'text-blue-700' : 'text-slate-400' ?>"><?= number_format($r['power_kw'], 2) ?> kW</div>
+                                    <div class="text-[10px] text-gray-400"><?= number_format($r['voltage'], 0) ?>V &bull; <?= number_format($r['kwh_total'], 1) ?> kWh</div>
                                 </td>
-
-                                <!-- Kelembaban -->
-                                <td class="p-3.5 text-center font-mono text-[11px]">
-                                    <span class="font-semibold text-gray-800"><?= number_format($r['humidity'], 0) ?>%</span>
-                                    <span class="text-[9.5px] text-gray-400 block">RH</span>
-                                </td>
-
-                                <!-- Daya & Energi -->
-                                <td class="p-3.5 text-center font-mono text-[11px]">
-                                    <div class="font-bold text-blue-700"><?= number_format($r['power_kw'], 2) ?> kW</div>
-                                    <div class="text-[10px] text-gray-400"><?= number_format($r['kwh_total'], 1) ?> kWh</div>
-                                </td>
-
-                                <!-- Durasi Colok -->
-                                <td class="p-3.5 text-[11px]">
-                                    <span class="font-semibold text-gray-800 block"><?= $r['duration'] ?></span>
-                                    <span class="text-[9.5px] text-gray-400 block font-mono"><?= $r['plug_time'] ?></span>
-                                </td>
-
-                                <!-- Status -->
-                                <td class="p-3.5 text-center">
-                                    <?php if ($r['status'] === 'normal'): ?>
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 flex items-center justify-center space-x-1">
-                                            <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                                            <span>Normal (380V)</span>
+                                <td class="p-3 text-[10.5px] space-y-1">
+                                    <div class="flex flex-wrap gap-1">
+                                        <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['sppb_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200' ?>">
+                                            SPPB: <?= $r['sppb_ok'] ? 'CLEARED' : htmlspecialchars($r['customs_status']) ?>
                                         </span>
-                                    <?php elseif ($r['status'] === 'unplugged'): ?>
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 flex items-center justify-center space-x-1">
-                                            <span class="w-1.5 h-1.5 rounded-full bg-slate-400"></span>
-                                            <span>Unplugged (Siap Keluar)</span>
+                                        <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['do_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200' ?>">
+                                            D/O: <?= $r['do_ok'] ? 'OK' : htmlspecialchars($r['do_status']) ?>
                                         </span>
-                                    <?php elseif ($r['status'] === 'alarm'): ?>
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300 flex items-center justify-center space-x-1">
-                                            <span class="w-1.5 h-1.5 rounded-full bg-rose-600 animate-ping"></span>
-                                            <span>ALARM SUHU</span>
+                                        <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['paid_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
+                                            Odoo: <?= $r['paid_ok'] ? 'LUNAS' : ($r['unpaid_cnt'] . ' Tagihan') ?>
                                         </span>
-                                    <?php else: ?>
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-200 flex items-center justify-center space-x-1">
-                                            <span class="w-1.5 h-1.5 rounded-full bg-amber-500 animate-pulse"></span>
-                                            <span>Warning Drift</span>
-                                        </span>
-                                    <?php endif; ?>
+                                    </div>
+                                    <div class="text-[10px] font-semibold <?= $r['status'] === 'alarm' ? 'text-rose-700' : ($r['status'] === 'unplugged' ? 'text-slate-600' : 'text-cyan-800') ?>">
+                                        <?= htmlspecialchars($r['status_text']) ?>
+                                    </div>
                                 </td>
-
-                                <!-- Tombol Aksi -->
-                                <td class="p-3.5 text-center">
-                                    <div class="flex items-center justify-center space-x-1">
-                                        <button onclick='showReeferDetailModal(<?= json_encode($r) ?>)' class="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 flex items-center justify-center text-xs transition" title="Lihat Rincian Telemetri Lengkap">
+                                <td class="p-3 text-right whitespace-nowrap">
+                                    <div class="inline-flex items-center gap-1">
+                                        <?php if ($r['status'] === 'pending_plug'): ?>
+                                            <a href="dashboard.php?page=alat&mode=liftoff#alatWorkOrderPanel" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                Lift-Off RS-03 &rarr;
+                                            </a>
+                                            <button type="button" onclick="openPlugInModal('', '<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>')" class="px-2 py-1 bg-cyan-600 hover:bg-cyan-700 text-white font-bold text-[10.5px] rounded-lg cursor-pointer">
+                                                Auto Colok
+                                            </button>
+                                        <?php elseif ($r['status'] === 'unplugged'): ?>
+                                            <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                Siap Lift-On &rarr;
+                                            </a>
+                                            <button type="button" onclick="openPlugInModal('<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>', '<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10.5px] rounded-lg cursor-pointer" title="Colok Steker Lagi">
+                                                Re-Plug
+                                            </button>
+                                        <?php else: ?>
+                                            <?php if ($r['ready_to_unplug']): ?>
+                                                <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] rounded-lg shadow-2xs cursor-pointer">
+                                                    <i class="fa-solid fa-plug-circle-xmark mr-1"></i>Siap Un-Plug K3
+                                                </button>
+                                            <?php elseif (!$r['sppb_ok'] || !$r['do_ok']): ?>
+                                                <a href="dashboard.php?page=customs&search=<?= urlencode($r['id']) ?>" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px] rounded-lg">
+                                                    Bea Cukai &rarr;
+                                                </a>
+                                                <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 inline-flex items-center justify-center text-xs cursor-pointer" title="Lepas Steker Darurat / Manual">
+                                                    <i class="fa-solid fa-plug-circle-xmark"></i>
+                                                </button>
+                                            <?php else: ?>
+                                                <a href="dashboard.php?page=billing&search=<?= urlencode($r['id']) ?>" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px] rounded-lg">
+                                                    Bayar Listrik &rarr;
+                                                </a>
+                                                <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 inline-flex items-center justify-center text-xs cursor-pointer" title="Lepas Steker 380V">
+                                                    <i class="fa-solid fa-plug-circle-xmark"></i>
+                                                </button>
+                                            <?php endif; ?>
+                                        <?php endif; ?>
+                                        <button type="button" onclick='showReeferDetailModal(<?= json_encode($r) ?>)' class="w-7 h-7 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 inline-flex items-center justify-center text-xs cursor-pointer" title="Detail Telemetri">
                                             <i class="fa-solid fa-eye"></i>
                                         </button>
-                                        <a href="dashboard.php?page=kontainer&search=<?= urlencode($r['id']) ?>&open=1" class="w-7 h-7 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 flex items-center justify-center text-xs transition" title="Lacak Siklus &amp; Milestone Kontainer">
-                                            <i class="fa-solid fa-route"></i>
-                                        </a>
-                                        <a href="dashboard.php?page=twin&focus_box=<?= urlencode($r['id']) ?>&view=reefer" class="w-7 h-7 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-700 flex items-center justify-center text-xs transition" title="Sorot Posisi Fisik di Digital Twin 3D">
-                                            <i class="fa-solid fa-cube"></i>
-                                        </a>
-                                        <button onclick='selectReeferGraph("<?= $r['id'] ?>", "<?= $r['commodity'] ?>", <?= $r['setpoint'] ?>)' class="w-7 h-7 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-700 flex items-center justify-center text-xs transition" title="Lihat Grafik Fluktuasi Suhu 24 Jam">
+                                        <button type="button" onclick='selectReeferGraph("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['commodity'], ENT_QUOTES) ?>", <?= (float)$r['setpoint'] ?>)' class="w-7 h-7 rounded-lg bg-cyan-50 hover:bg-cyan-100 text-cyan-700 inline-flex items-center justify-center text-xs cursor-pointer" title="Grafik Suhu 24J">
                                             <i class="fa-solid fa-chart-line"></i>
-                                        </button>
-                                        <button onclick='openUnplugModal("<?= $r['id'] ?>", "<?= $r['slot'] ?>", <?= $r['kwh_total'] ?>)' class="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 flex items-center justify-center text-xs transition" title="Lepas Steker (Un-Plug Peti Kemas)">
-                                            <i class="fa-solid fa-plug-circle-xmark"></i>
                                         </button>
                                     </div>
                                 </td>
@@ -758,47 +825,43 @@ $alarm_count = $warning_count + $critical_count;
                     </tbody>
                 </table>
             </div>
-            
-            <!-- Table Footer -->
+
             <div class="p-3 sm:p-4 bg-gray-50/70 border-t border-gray-100 flex flex-col sm:flex-row items-center justify-between text-xs text-gray-500 gap-2">
-                <span>Menampilkan <strong><?= count($active_reefers) ?></strong> kontainer terhubung steker aktif Marechal Decontactor.</span>
-                <div class="flex items-center space-x-2">
-                    <span class="inline-flex items-center px-2 py-0.5 rounded text-[10.5px] font-medium bg-emerald-100 text-emerald-800">
-                        <i class="fa-solid fa-circle-check mr-1"></i> Standar HACCP &amp; WHO GDP Pharma Terpenuhi
-                    </span>
-                </div>
+                <span>Menampilkan <strong><?= count($active_reefers) ?></strong> peti kemas reefer real MySQL SSoT.</span>
+                <span class="inline-flex items-center px-2 py-0.5 rounded text-[10.5px] font-medium bg-emerald-100 text-emerald-800">
+                    <i class="fa-solid fa-circle-check mr-1"></i> Interlock K3 Aktif: Lift-On &amp; Gate-Out menunggu Un-Plug 380V
+                </span>
             </div>
         </div>
     </div>
 
     <!-- ======================================================================= -->
-    <!-- TAB 2: MATRIKS 300 SMART PLUGS (VISUAL RACK GRID VIEW)                 -->
+    <!-- TAB 2: PETA 300 SOKET (REAL DB), GRAFIK SUHU 24J & K3 TERMAL/GENSET      -->
     <!-- ======================================================================= -->
-    <div id="tab-matrix" class="reefer-tab-content hidden space-y-4">
+    <div id="tab-matrix" class="reefer-tab-content hidden space-y-5">
         <div class="bg-white rounded-2xl p-5 sm:p-6 border border-gray-100 shadow-sm">
             <!-- Header Rack Grid -->
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-gray-100">
                 <div>
-                    <h3 class="text-base font-bold text-gray-900">Matriks 300 Soket Reefer (380V/32A)</h3>
-                    <p class="text-xs text-gray-500 mt-0.5">10 Rak &bull; 30 titik steker Marechal / rak &bull; Modbus RS-485.</p>
+                    <h3 class="text-base font-bold text-gray-900">Peta 300 Soket Reefer Real-Time (380V/32A &bull; SSoT MySQL)</h3>
+                    <p class="text-xs text-gray-500 mt-0.5">10 Rak &times; 30 titik steker Marechal &bull; Klik soket kosong untuk Plug-In atau klik soket aktif untuk rincian.</p>
                 </div>
-                <!-- Legend Status -->
-                <div class="flex flex-wrap items-center gap-3 text-xs font-semibold">
+                <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
                     <span class="inline-flex items-center text-emerald-700 bg-emerald-50 px-2 py-1 rounded-md border border-emerald-200">
                         <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 mr-1.5"></span>
-                        Terhubung &amp; Normal (179)
+                        Terhubung Normal (<?= $sock_normal_cnt ?>)
                     </span>
                     <span class="inline-flex items-center text-amber-700 bg-amber-50 px-2 py-1 rounded-md border border-amber-200">
                         <span class="w-2.5 h-2.5 rounded-full bg-amber-500 mr-1.5"></span>
-                        Warning Drift Suhu (5)
+                        Drift Suhu (<?= $sock_warn_cnt ?>)
                     </span>
                     <span class="inline-flex items-center text-red-700 bg-red-50 px-2 py-1 rounded-md border border-red-200">
                         <span class="w-2.5 h-2.5 rounded-full bg-red-500 mr-1.5"></span>
-                        Power Trip / Alarm (0)
+                        Alarm Deviasi (<?= $sock_alarm_cnt ?>)
                     </span>
-                    <span class="inline-flex items-center text-slate-500 bg-slate-100 px-2 py-1 rounded-md border border-slate-200">
+                    <span class="inline-flex items-center text-slate-600 bg-slate-100 px-2 py-1 rounded-md border border-slate-200">
                         <span class="w-2.5 h-2.5 rounded-full bg-slate-300 mr-1.5"></span>
-                        Standby / Kosong (116)
+                        Tersedia / Standby (<?= $sock_empty_cnt ?>)
                     </span>
                 </div>
             </div>
@@ -806,65 +869,49 @@ $alarm_count = $warning_count + $critical_count;
             <!-- Filter Rak -->
             <div class="flex items-center space-x-2 my-4 overflow-x-auto pb-1">
                 <span class="text-xs font-bold text-gray-600 whitespace-nowrap">Pilih Rak:</span>
-                <button onclick="filterRackDisplay('all')" class="rack-filter-btn px-3 py-1 rounded-lg text-xs font-bold bg-[#0170b9] text-white transition" data-rack="all">Semua Rak (300)</button>
+                <button onclick="filterRackDisplay('all')" class="rack-filter-btn px-3 py-1 rounded-lg text-xs font-bold bg-[#0170b9] text-white transition cursor-pointer" data-rack="all">Semua Rak (300)</button>
                 <?php for ($rk = 1; $rk <= 10; $rk++): ?>
-                    <button onclick="filterRackDisplay('<?= sprintf('%02d', $rk) ?>')" class="rack-filter-btn px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 transition" data-rack="<?= sprintf('%02d', $rk) ?>">
+                    <button onclick="filterRackDisplay('<?= sprintf('%02d', $rk) ?>')" class="rack-filter-btn px-2.5 py-1 rounded-lg text-xs font-semibold bg-gray-100 hover:bg-gray-200 text-gray-700 transition cursor-pointer" data-rack="<?= sprintf('%02d', $rk) ?>">
                         Rack <?= sprintf('%02d', $rk) ?>
                     </button>
                 <?php endfor; ?>
             </div>
 
-            <!-- Grid 10 Rak Penumpukan -->
+            <!-- Grid 10 Rak Penumpukan (100% Real DB Occupancy) -->
             <div class="space-y-4" id="rackGridContainer">
-                <?php for ($r_idx = 1; $r_idx <= 10; $r_idx++): 
+                <?php for ($r_idx = 1; $r_idx <= 10; $r_idx++):
                     $rack_num = sprintf('%02d', $r_idx);
                 ?>
                     <div class="rack-block border border-gray-200/90 rounded-xl p-3.5 bg-slate-50/50" data-rack-id="<?= $rack_num ?>">
                         <div class="flex items-center justify-between mb-2.5">
                             <div class="flex items-center space-x-2">
                                 <span class="px-2 py-0.5 bg-cyan-700 text-white font-mono font-bold text-xs rounded">RACK-<?= $rack_num ?></span>
-                                <span class="text-xs font-bold text-gray-800">Catwalk Platform <?= ($r_idx <= 5) ? 'Zona Inbound / Ekspor' : 'Zona Outbound / Domestik' ?></span>
+                                <span class="text-xs font-bold text-gray-800">Platform <?= ($r_idx <= 5) ? 'Zona Inbound / Impor' : 'Zona Outbound / Ekspor' ?></span>
                                 <span class="text-[10px] text-gray-400 font-mono">(30 Steker 380V/32A)</span>
                             </div>
-                            <span class="text-[11px] text-cyan-700 font-bold font-mono">Panel Distribusi: DB-RF<?= $rack_num ?> (415V/3P)</span>
+                            <span class="text-[11px] text-cyan-700 font-bold font-mono">Panel Distribusi: DB-RF<?= $rack_num ?></span>
                         </div>
 
-                        <!-- 30 Sockets per Rack (Grid 10 col on laptop x 15 col on desktop) -->
                         <div class="grid grid-cols-6 sm:grid-cols-10 md:grid-cols-10 xl:grid-cols-15 gap-1.5">
-                            <?php for ($s_idx = 1; $s_idx <= 30; $s_idx++): 
+                            <?php for ($s_idx = 1; $s_idx <= 30; $s_idx++):
                                 $slot_code = "R{$rack_num}-S" . sprintf('%02d', $s_idx);
-                                
-                                // Cek apakah ada di list aktif kita
-                                $matched_ctr = null;
-                                foreach ($active_reefers as $ar) {
-                                    if ($ar['slot'] === $slot_code) {
-                                        $matched_ctr = $ar;
-                                        break;
-                                    }
-                                }
+                                $matched_ctr = $socket_map[$slot_code] ?? null;
 
-                                // Status acak realistis untuk slot lainnya
                                 if ($matched_ctr) {
                                     $slot_status = $matched_ctr['status'];
-                                    $slot_title = "{$matched_ctr['id']} ({$matched_ctr['commodity']}) | {$matched_ctr['temp_actual']}°C";
-                                    $slot_class = ($slot_status === 'normal') ? 'bg-emerald-500 text-white shadow-xs' : 'bg-amber-500 text-white animate-pulse';
+                                    $slot_title  = "{$matched_ctr['id']} | Target {$matched_ctr['setpoint']}°C | Aktual {$matched_ctr['temp_actual']}°C";
+                                    $slot_class  = ($slot_status === 'alarm')
+                                        ? 'bg-rose-600 text-white animate-pulse shadow-xs'
+                                        : (($slot_status === 'warning') ? 'bg-amber-500 text-white animate-pulse' : 'bg-emerald-500 text-white shadow-xs');
                                 } else {
-                                    // 60% terisi normal, 40% kosong
-                                    $rand = ($r_idx * 30 + $s_idx) % 7;
-                                    if ($rand < 4) {
-                                        $slot_status = 'occupied';
-                                        $slot_class = 'bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200';
-                                        $slot_title = "$slot_code: Terhubung Box Mitra (-20.1°C / Normal)";
-                                    } else {
-                                        $slot_status = 'empty';
-                                        $slot_class = 'bg-white text-gray-400 border border-gray-200 hover:border-cyan-400 hover:text-cyan-600';
-                                        $slot_title = "$slot_code: Tersedia / Siap Plug-In";
-                                    }
+                                    $slot_status = 'empty';
+                                    $slot_class  = 'bg-white text-gray-400 border border-gray-200 hover:border-cyan-400 hover:text-cyan-600';
+                                    $slot_title  = "$slot_code: Standby / Kosong (Klik untuk Plug-In)";
                                 }
                             ?>
-                                <div id="slot-<?= $slot_code ?>" data-slot="<?= $slot_code ?>" onclick="clickSocketSlot('<?= $slot_code ?>', '<?= $slot_status ?>', <?= $matched_ctr ? json_encode($matched_ctr['id']) : 'null' ?>)" 
-                                     class="p-1 rounded text-center cursor-pointer transition select-none <?= $slot_class ?>" 
-                                     title="<?= $slot_title ?>">
+                                <div id="slot-<?= $slot_code ?>" data-slot="<?= $slot_code ?>" onclick="clickSocketSlot('<?= $slot_code ?>', '<?= $slot_status ?>', <?= $matched_ctr ? json_encode($matched_ctr['id']) : 'null' ?>)"
+                                     class="p-1 rounded text-center cursor-pointer transition select-none <?= $slot_class ?>"
+                                     title="<?= htmlspecialchars($slot_title) ?>">
                                     <div class="text-[9px] font-mono font-bold leading-none">S<?= sprintf('%02d', $s_idx) ?></div>
                                     <i class="fa-solid fa-plug text-[9px] mt-0.5 block"></i>
                                 </div>
@@ -874,42 +921,40 @@ $alarm_count = $warning_count + $critical_count;
                 <?php endfor; ?>
             </div>
         </div>
-    </div>
 
-    <!-- ======================================================================= -->
-    <!-- TAB 3: GRAFIK LOG SUHU 24 JAM (CHART.JS & HACCP COMPLIANCE)            -->
-    <!-- ======================================================================= -->
-    <div id="tab-grafik" class="reefer-tab-content hidden space-y-4">
-        <div class="bg-white rounded-2xl p-5 sm:p-6 border border-gray-100 shadow-sm">
+        <!-- BAGIAN GRAFIK LOG SUHU 24 JAM (HACCP & WHO GDP) -->
+        <div id="reeferGrafikSection" class="bg-white rounded-2xl p-5 sm:p-6 border border-gray-100 shadow-sm">
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-gray-100">
                 <div>
                     <h3 class="text-base font-bold text-gray-900">Log Suhu Kontinu 24 Jam (HACCP &amp; WHO GDP)</h3>
                     <p class="text-xs text-gray-500 mt-0.5">Sampling 15 menit: Supply vs Return Air.</p>
                 </div>
-                <!-- Dropdown Pilih Kontainer -->
                 <div class="flex items-center space-x-2">
                     <span class="text-xs font-bold text-gray-600">Pilih Box:</span>
                     <select id="selectReeferGraphBox" onchange="updateReeferChartFromSelect()" class="px-3 py-1.5 bg-slate-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-800 focus:ring-1 focus:ring-cyan-500">
-                        <?php foreach ($active_reefers as $ar): ?>
-                            <option value="<?= $ar['id'] ?>" data-commodity="<?= $ar['commodity'] ?>" data-setpoint="<?= $ar['setpoint'] ?>">
-                                <?= $ar['id'] ?> &bull; <?= $ar['commodity'] ?> (Setpoint: <?= $ar['setpoint'] ?>°C)
-                            </option>
-                        <?php endforeach; ?>
+                        <?php if (empty($active_reefers)): ?>
+                            <option value="" data-commodity="Belum ada kontainer" data-setpoint="-18.0">Belum ada reefer aktif</option>
+                        <?php else: ?>
+                            <?php foreach ($active_reefers as $ar): ?>
+                                <option value="<?= htmlspecialchars($ar['id']) ?>" data-commodity="<?= htmlspecialchars($ar['commodity']) ?>" data-setpoint="<?= (float)$ar['setpoint'] ?>">
+                                    <?= htmlspecialchars($ar['id'] . ' • ' . $ar['slot'] . ' (' . $ar['setpoint'] . '°C)') ?>
+                                </option>
+                            <?php endforeach; ?>
+                        <?php endif; ?>
                     </select>
                 </div>
             </div>
 
-            <!-- Kartu Status Box Terpilih pada Grafik -->
             <div class="grid grid-cols-2 sm:grid-cols-4 gap-3 my-4 bg-cyan-50/50 p-3.5 rounded-xl border border-cyan-100">
                 <div>
                     <span class="text-[10px] text-cyan-800 font-bold uppercase block">Peti Kemas Aktif</span>
-                    <span class="font-mono font-bold text-gray-900 text-sm" id="chartCtrDisplay"><?= $active_reefers[0]['id'] ?></span>
-                    <span class="text-[10.5px] text-gray-500 block truncate" id="chartCommDisplay"><?= $active_reefers[0]['commodity'] ?></span>
+                    <span class="font-mono font-bold text-gray-900 text-sm" id="chartCtrDisplay"><?= htmlspecialchars($firstRf['id'] ?? '-') ?></span>
+                    <span class="text-[10.5px] text-gray-500 block truncate" id="chartCommDisplay"><?= htmlspecialchars($firstRf['commodity'] ?? 'Tidak ada data') ?></span>
                 </div>
                 <div>
                     <span class="text-[10px] text-cyan-800 font-bold uppercase block">Target Setpoint</span>
-                    <span class="font-mono font-bold text-blue-700 text-sm" id="chartSetpointDisplay"><?= $active_reefers[0]['setpoint'] ?>.0°C</span>
-                    <span class="text-[10.5px] text-gray-500 block">Toleransi &plusmn;1.0°C</span>
+                    <span class="font-mono font-bold text-blue-700 text-sm" id="chartSetpointDisplay"><?= number_format((float)($firstRf['setpoint'] ?? -18.0), 1) ?>°C</span>
+                    <span class="text-[10.5px] text-gray-500 block">Toleransi &plusmn;2.0°C</span>
                 </div>
                 <div>
                     <span class="text-[10px] text-cyan-800 font-bold uppercase block">Siklus Defrost Terakhir</span>
@@ -919,143 +964,97 @@ $alarm_count = $warning_count + $critical_count;
                 <div>
                     <span class="text-[10px] text-cyan-800 font-bold uppercase block">Audit Kepatuhan HACCP</span>
                     <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800 border border-emerald-200 inline-block mt-1">
-                        <i class="fa-solid fa-check-double mr-1"></i> PASSED / MEMENUHI SYARAT
+                        <i class="fa-solid fa-check-double mr-1"></i> <?= number_format($haccp_compliant_rate, 1) ?>% PASSED
                     </span>
                 </div>
             </div>
 
-            <!-- Canvas Chart.js -->
-            <div class="w-full h-80 sm:h-96">
+            <div class="w-full h-72 sm:h-80">
                 <canvas id="reeferTempChart"></canvas>
             </div>
 
             <div class="mt-4 pt-3 border-t border-gray-100 flex flex-wrap items-center justify-between text-xs text-gray-500 gap-2">
                 <span>Standar <strong class="text-gray-700">FDA 21 CFR Part 11</strong> &bull; <strong class="text-gray-700">BPOM No. 24/2021</strong></span>
-                <button onclick="downloadChartPDF()" class="px-3 py-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-lg text-xs font-semibold flex items-center space-x-1 shadow-2xs">
+                <button onclick="downloadChartPDF()" class="px-3 py-1 bg-white border border-gray-200 hover:bg-gray-50 text-gray-700 rounded-lg text-xs font-semibold flex items-center space-x-1 shadow-2xs cursor-pointer">
                     <i class="fa-solid fa-file-pdf text-red-600 mr-1"></i> Cetak Dokumen HACCP Suhu
                 </button>
             </div>
         </div>
-    </div>
 
-    <!-- ======================================================================= -->
-    <!-- TAB 4: KAMERA TERMAL HW-16 & PROTEKSI K3 LISTRIK GENSET                -->
-    <!-- ======================================================================= -->
-    <div id="tab-thermal" class="reefer-tab-content hidden space-y-4">
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-5">
-            <!-- Feed Kamera Termal Inframerah HW-16 -->
+        <!-- BAGIAN KAMERA TERMAL HW-16 & PROTEKSI K3 GENSET -->
+        <div id="reeferThermalSection" class="grid grid-cols-1 lg:grid-cols-3 gap-5">
             <div class="lg:col-span-2 bg-white rounded-2xl p-5 sm:p-6 border border-gray-100 shadow-sm">
                 <div class="flex items-center justify-between pb-3 border-b border-gray-100 mb-4 flex-wrap gap-2">
                     <div class="flex items-center space-x-2">
-                        <span class="w-3 h-3 rounded-full bg-red-500 animate-ping"></span>
-                        <h3 class="text-base font-bold text-gray-900">Live Thermal Imaging Feed (HW-16 Hikvision DS-2TD2636B)</h3>
+                        <span class="w-3 h-3 rounded-full <?= $latest_thermal_is_alarm ? 'bg-red-500 animate-ping' : 'bg-emerald-500' ?>"></span>
+                        <h3 class="text-base font-bold text-gray-900">Kamera Termal Inframerah (HW-16 Hikvision DS-2TD2636B)</h3>
                     </div>
-                    <div class="flex items-center space-x-2">
-                        <span class="text-xs font-mono font-bold px-2 py-0.5 bg-red-50 text-red-700 border border-red-200 rounded">
-                            FOV: Menara Pengawas Timur (380m)
-                        </span>
-                        <button onclick="openReeferSensorModal('thermal', 'Rack 03')" class="px-2.5 py-1 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow-xs">
-                            <i class="fa-solid fa-radar text-[10px]"></i>
-                            <span>Uji Pindai Termal</span>
-                        </button>
-                    </div>
+                    <button onclick="openReeferSensorModal('thermal', 'Rack 01-03')" class="px-2.5 py-1 bg-amber-600 hover:bg-amber-700 text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow-xs cursor-pointer">
+                        <i class="fa-solid fa-radar text-[10px]"></i>
+                        <span>Pindai Termal Custom</span>
+                    </button>
                 </div>
 
-                <!-- Simulated Thermal Feed Monitor Display -->
-                <div class="relative w-full h-72 sm:h-80 bg-slate-100 rounded-xl overflow-hidden border-2 border-slate-200 flex items-center justify-center group">
-                    <!-- Thermal Color Gradient Background Overlay -->
+                <div class="relative w-full h-64 bg-slate-900 rounded-xl overflow-hidden border-2 border-slate-200 flex items-center justify-center">
                     <div class="absolute inset-0 bg-gradient-to-tr from-purple-950 via-indigo-900/60 to-amber-900/40 opacity-90"></div>
-                    
-                    <!-- HUD Crosshair & Thermal Measurements -->
                     <div class="absolute inset-0 p-4 flex flex-col justify-between pointer-events-none font-mono text-white text-xs">
                         <div class="flex justify-between items-start">
                             <div>
-                                <span class="bg-black/60 px-2 py-0.5 rounded text-[11px] text-amber-400 font-bold block">CAM-04: REEFER PLATFORM RACK 01-05</span>
-                                <span class="text-[10px] text-slate-300">Optik: Bi-spectrum Thermal + 4MP Optical</span>
+                                <span class="bg-black/60 px-2 py-0.5 rounded text-[11px] text-amber-400 font-bold block">CAM-04: REEFER PLATFORM RACK 01-10</span>
+                                <span class="text-[10px] text-slate-300"><?= htmlspecialchars($latest_thermal_ev['notes'] ?? 'Scan Termal Siaga (Batas Trip 85.0°C)') ?></span>
                             </div>
                             <div class="bg-black/60 px-2 py-1 rounded text-right">
-                                <span class="text-[10px] text-slate-400 block">MAX HOTSPOT:</span>
-                                <span class="text-sm font-black text-amber-400">68.9°C (Rack 03 Comp.)</span>
+                                <span class="text-[10px] text-slate-400 block">HOTSPOT TERAKHIR:</span>
+                                <span class="text-sm font-black <?= $latest_thermal_is_alarm ? 'text-rose-400' : 'text-amber-400' ?>"><?= htmlspecialchars($latest_thermal_temp) ?>°C</span>
                             </div>
                         </div>
 
-                        <!-- Center Reticle Marker -->
                         <div class="self-center flex flex-col items-center">
                             <div class="w-12 h-12 border border-red-400/80 rounded-full flex items-center justify-center animate-pulse">
                                 <div class="w-2 h-2 bg-red-500 rounded-full"></div>
                             </div>
-                            <span class="text-[10px] bg-red-600/90 px-1.5 py-0.2 rounded mt-1 font-bold">SP01: 52.8°C (Normal)</span>
+                            <span class="text-[10px] bg-red-600/90 px-1.5 py-0.2 rounded mt-1 font-bold">SP01: <?= htmlspecialchars($latest_thermal_temp) ?>°C (<?= $latest_thermal_is_alarm ? 'ALARM >85°C' : 'Aman' ?>)</span>
                         </div>
 
                         <div class="flex justify-between items-end">
                             <span class="text-[10px] text-slate-400">PALETTE: IRONBOW THERMAL | RANGE: -20°C s/d 150°C</span>
-                            <span class="text-[10px] text-emerald-400 bg-black/60 px-2 py-0.5 rounded font-bold">PROTEKSI TRIP K3: NORMAL</span>
+                            <span class="text-[10px] <?= $latest_thermal_is_alarm ? 'text-rose-300' : 'text-emerald-400' ?> bg-black/60 px-2 py-0.5 rounded font-bold">
+                                PROTEKSI TRIP K3: <?= $latest_thermal_is_alarm ? 'TRIP ALARM AKTIF' : 'NORMAL' ?>
+                            </span>
                         </div>
-                    </div>
-                </div>
-
-                <div class="grid grid-cols-3 gap-3 mt-4 text-center">
-                    <div class="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80">
-                        <span class="text-[10px] text-gray-500 uppercase font-bold block">Ambang Batas Alarm</span>
-                        <span class="text-base font-extrabold text-red-600 font-mono">&gt; 85.0°C</span>
-                    </div>
-                    <div class="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80">
-                        <span class="text-[10px] text-gray-500 uppercase font-bold block">Deteksi Kebocoran Gas</span>
-                        <span class="text-base font-extrabold text-emerald-600 font-mono">0.00 PPM (Aman)</span>
-                    </div>
-                    <div class="p-2.5 bg-slate-50 rounded-xl border border-slate-200/80">
-                        <span class="text-[10px] text-gray-500 uppercase font-bold block">Sistem Interlock Relay</span>
-                        <span class="text-base font-extrabold text-blue-600 font-mono">SIAP SIAGA</span>
                     </div>
                 </div>
             </div>
 
-            <!-- Fasilitas Pendukung Listrik Genset & Damkar -->
             <div class="space-y-4">
-                <!-- Kartu Genset Shelter Cadangan 1.500 kVA -->
                 <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm">
                     <div class="flex items-center space-x-3 mb-3">
                         <div class="w-10 h-10 rounded-xl bg-amber-50 text-amber-700 flex items-center justify-center text-lg font-bold">
                             <i class="fa-solid fa-charging-station"></i>
                         </div>
                         <div>
-                            <h4 class="font-bold text-gray-900 text-sm">Genset Shelter 1.500 kVA</h4>
+                            <h4 class="font-bold text-gray-900 text-sm">Genset Shelter 1.500 kVA (HW-14)</h4>
                             <span class="text-[10px] text-emerald-600 font-bold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">ATS Standby Otomatis</span>
                         </div>
                     </div>
-                    <p class="text-xs text-gray-600">Cummins 1.500 kVA &bull; Alih daya otomatis (ATS) dalam <strong>8 detik</strong>.</p>
-                    <div class="mt-3.5 space-y-2 text-xs border-t border-gray-100 pt-3">
-                        <div class="flex justify-between">
-                            <span class="text-gray-500">Kapasitas Bahan Bakar:</span>
-                            <span class="font-bold font-mono text-gray-800">4.500 Liter (92%)</span>
-                        </div>
-                        <div class="flex justify-between">
-                            <span class="text-gray-500">Daya Dukung Mandiri:</span>
-                            <span class="font-bold font-mono text-gray-800">24 Jam Kontinu</span>
-                        </div>
-                        <div class="flex justify-between">
-                            <span class="text-gray-500">Pemanasan Otomatis:</span>
-                            <span class="font-bold text-emerald-600 font-mono">Tiap Senin 08:00</span>
-                        </div>
+                    <p class="text-xs text-gray-600"><?= htmlspecialchars($latest_ats_ev['notes'] ?? 'Cummins 1.500 kVA siap alih daya otomatis < 10 detik saat listrik padam.') ?></p>
+                    <div class="mt-3.5 space-y-1.5 text-xs border-t border-gray-100 pt-3 font-mono">
+                        <div class="flex justify-between"><span class="text-gray-500">Beban Aktif:</span><strong><?= number_format($estimated_total_load_kw, 1) ?> kW</strong></div>
+                        <div class="flex justify-between"><span class="text-gray-500">Soket Aktif:</span><strong><?= $connected_plugs_count ?> / 300</strong></div>
                     </div>
                 </div>
 
-                <!-- Kartu Integrasi Pos Damkar K3 -->
                 <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm">
-                    <div class="flex items-center space-x-3 mb-3">
+                    <div class="flex items-center space-x-3 mb-2">
                         <div class="w-10 h-10 rounded-xl bg-red-50 text-red-700 flex items-center justify-center text-lg font-bold">
                             <i class="fa-solid fa-fire-extinguisher"></i>
                         </div>
                         <div>
-                            <h4 class="font-bold text-gray-900 text-sm">Proteksi Kebakaran K3</h4>
-                            <span class="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">Hydrant Pilar #06 &amp; #07</span>
+                            <h4 class="font-bold text-gray-900 text-sm">Interlock K3 &amp; Hydrant</h4>
+                            <span class="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">Trip &gt;85°C + Wajib Un-Plug</span>
                         </div>
                     </div>
-                    <p class="text-xs text-gray-600">Terhubung ke Pos Damkar &amp; Hydrant Pilar #06/#07: trigger &gt;85&deg;C selama 30 detik memutus solenoid steker otomatis.</p>
-                    <div class="mt-3.5 flex items-center justify-between text-xs pt-2">
-                        <span class="text-gray-500">Tekanan Pompa Air:</span>
-                        <span class="font-bold font-mono text-emerald-600">8.2 Bar (Stabil)</span>
-                    </div>
+                    <p class="text-xs text-gray-600">Kontainer di Blok REEFER dengan steker 380V aktif otomatis ditahan sebelum Lift-On sampai teknisi melakukan Un-Plug.</p>
                 </div>
             </div>
         </div>
@@ -1088,17 +1087,22 @@ $alarm_count = $warning_count + $critical_count;
 
             <div>
                 <label class="block font-bold text-gray-700 mb-1">Nomor Peti Kemas (ISO 6346) *</label>
-                <input type="text" name="container_number" required placeholder="Contoh: MSKU9182374" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold uppercase focus:ring-1 focus:ring-cyan-500 focus:outline-none">
+                <input type="text" name="container_number" id="modalInputCtr" list="reeferDbCtrList" required placeholder="Pilih dari daftar DB atau ketik kode kontainer" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold uppercase focus:ring-1 focus:ring-cyan-500 focus:outline-none">
+                <datalist id="reeferDbCtrList">
+                    <?php foreach ($active_reefers as $ar): ?>
+                    <option value="<?= htmlspecialchars($ar['id']) ?>"><?= htmlspecialchars($ar['id'] . ' • ' . $ar['slot'] . ' (' . $ar['status_text'] . ')') ?></option>
+                    <?php endforeach; ?>
+                </datalist>
             </div>
 
             <div class="grid grid-cols-2 gap-3">
                 <div>
-                    <label class="block font-bold text-gray-700 mb-1">Pilih Slot Steker (HW-23) *</label>
-                    <input type="text" name="slot_id" id="modalInputSlot" required placeholder="Contoh: R03-S09" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold focus:ring-1 focus:ring-cyan-500 focus:outline-none">
+                    <label class="block font-bold text-gray-700 mb-1">Slot Steker HW-23 (Opsional = Auto)</label>
+                    <input type="text" name="slot_id" id="modalInputSlot" placeholder="Kosongkan untuk Alokasi Otomatis" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold focus:ring-1 focus:ring-cyan-500 focus:outline-none">
                 </div>
                 <div>
                     <label class="block font-bold text-gray-700 mb-1">Suhu Target Setpoint (°C) *</label>
-                    <input type="number" step="0.1" name="setpoint_temp" required value="-20.0" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold focus:ring-1 focus:ring-cyan-500 focus:outline-none">
+                    <input type="number" step="0.1" name="setpoint_temp" required value="-18.0" class="w-full p-2.5 bg-slate-50 border border-gray-200 rounded-lg font-mono font-bold focus:ring-1 focus:ring-cyan-500 focus:outline-none">
                 </div>
             </div>
 
@@ -1322,25 +1326,29 @@ $alarm_count = $warning_count + $critical_count;
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Peti Kemas Target:</label>
                         <select name="container_number" id="reeferSensorCtrInput" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono font-bold focus:ring-1 focus:ring-cyan-500">
-                            <?php foreach ($active_reefers as $ar): ?>
-                                <option value="<?= $ar['id'] ?>"><?= $ar['id'] ?> (<?= $ar['slot'] ?> - <?= $ar['commodity'] ?>)</option>
-                            <?php endforeach; ?>
+                            <?php if (empty($active_reefers)): ?>
+                                <option value="">-- Belum ada reefer aktif --</option>
+                            <?php else: ?>
+                                <?php foreach ($active_reefers as $ar): ?>
+                                    <option value="<?= htmlspecialchars($ar['id']) ?>"><?= htmlspecialchars($ar['id'] . ' (' . $ar['slot'] . ' • ' . $ar['temp_actual'] . '°C)') ?></option>
+                                <?php endforeach; ?>
+                            <?php endif; ?>
                         </select>
                     </div>
                     <div>
-                        <label class="block font-bold text-gray-700 mb-1">Slot Steker (HW-23):</label>
-                        <input type="text" name="slot_id" value="R01-S04" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono focus:ring-1 focus:ring-cyan-500">
+                        <label class="block font-bold text-gray-700 mb-1">Slot Steker HW-23 (Kosong = Auto):</label>
+                        <input type="text" name="slot_id" value="<?= htmlspecialchars($firstRf['slot'] ?? '') ?>" placeholder="Otomatis dari DB" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono focus:ring-1 focus:ring-cyan-500">
                     </div>
                 </div>
 
                 <div class="grid grid-cols-3 gap-2.5">
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Suhu Aktual (°C):</label>
-                        <input type="number" step="0.1" name="temp_actual" value="-20.4" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono font-bold text-cyan-800 focus:ring-1 focus:ring-cyan-500">
+                        <input type="number" step="0.1" name="temp_actual" value="<?= htmlspecialchars((string)($firstRf['temp_actual'] ?? -18.2)) ?>" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono font-bold text-cyan-800 focus:ring-1 focus:ring-cyan-500">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Setpoint (°C):</label>
-                        <input type="number" step="0.1" name="setpoint" value="-20.0" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono text-gray-700 focus:ring-1 focus:ring-cyan-500">
+                        <input type="number" step="0.1" name="setpoint" value="<?= htmlspecialchars((string)($firstRf['setpoint'] ?? -18.0)) ?>" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono text-gray-700 focus:ring-1 focus:ring-cyan-500">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Kelembaban (%RH):</label>
@@ -1434,7 +1442,7 @@ $alarm_count = $warning_count + $critical_count;
                 <div class="grid grid-cols-2 gap-3">
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Beban Daya Uji (kW):</label>
-                        <input type="number" step="0.1" name="load_kw" value="740.5" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono font-bold text-gray-800 focus:ring-1 focus:ring-emerald-500">
+                        <input type="number" step="0.1" name="load_kw" value="<?= htmlspecialchars((string)$estimated_total_load_kw) ?>" class="w-full p-2 bg-slate-50 border border-gray-200 rounded-lg text-xs font-mono font-bold text-gray-800 focus:ring-1 focus:ring-emerald-500">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Waktu Alih Daya (Detik):</label>
@@ -1498,25 +1506,43 @@ function switchReeferSensorTab(type) {
     }
 }
 
-// Switch Tabs
+// Switch Tabs (2 Tab Terpadu: Monitoring Tabel & Peta Soket/Grafik/K3)
 function switchReeferTab(tabId) {
+    const scrollTarget = (tabId === 'tab-grafik')
+        ? 'reeferGrafikSection'
+        : ((tabId === 'tab-thermal') ? 'reeferThermalSection' : null);
+    const actualTab = (tabId === 'tab-grafik' || tabId === 'tab-thermal') ? 'tab-matrix' : tabId;
+
     document.querySelectorAll('.reefer-tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.reefer-tab-btn').forEach(btn => {
         btn.classList.remove('text-[#0170b9]', 'bg-blue-50/90', 'shadow-2xs');
         btn.classList.add('text-gray-600');
     });
 
-    const targetTab = document.getElementById(tabId);
+    const targetTab = document.getElementById(actualTab);
     if (targetTab) targetTab.classList.remove('hidden');
 
-    const activeBtn = document.getElementById('btn-' + tabId);
+    const activeBtn = document.getElementById('btn-' + actualTab);
     if (activeBtn) {
         activeBtn.classList.add('text-[#0170b9]', 'bg-blue-50/90', 'shadow-2xs');
         activeBtn.classList.remove('text-gray-600');
     }
 
-    if (tabId === 'tab-grafik' && !window.reeferChartInstance) {
-        setTimeout(initReeferChart, 100);
+    if (actualTab === 'tab-matrix' && !window.reeferChartInstance) {
+        setTimeout(() => {
+            if (typeof updateReeferChartFromSelect === 'function' && document.getElementById('selectReeferGraphBox')) {
+                updateReeferChartFromSelect();
+            } else {
+                initReeferChart();
+            }
+        }, 120);
+    }
+
+    if (scrollTarget) {
+        setTimeout(() => {
+            const sec = document.getElementById(scrollTarget);
+            if (sec) sec.scrollIntoView({ behavior: 'smooth', block: 'start' });
+        }, 140);
     }
 }
 
@@ -1579,15 +1605,15 @@ function clickSocketSlot(slotCode, status, ctrId) {
 }
 
 // Modals Handling
-function openPlugInModal(prefillSlot = '') {
+function openPlugInModal(prefillSlot = '', prefillCtr = '') {
     const modal = document.getElementById('modalPlugIn');
     if (!modal) return;
     modal.classList.remove('hidden');
     modal.classList.add('flex');
-    if (prefillSlot) {
-        const slotInput = document.getElementById('modalInputSlot');
-        if (slotInput) slotInput.value = prefillSlot;
-    }
+    const slotInput = document.getElementById('modalInputSlot');
+    if (slotInput) slotInput.value = prefillSlot || '';
+    const ctrInput = document.getElementById('modalInputCtr');
+    if (ctrInput) ctrInput.value = prefillCtr || '';
 }
 function closePlugInModal() {
     const modal = document.getElementById('modalPlugIn');
@@ -1674,7 +1700,7 @@ function printReeferMonitoringSheet() {
 
 // Chart.js Telemetri Suhu 24 Jam
 window.reeferChartInstance = null;
-function initReeferChart(setpoint = -20.0, ctrName = 'EITU9823102') {
+function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?>, ctrName = <?= json_encode($firstRf['id'] ?? 'REEFER') ?>) {
     const ctx = document.getElementById('reeferTempChart');
     if (!ctx) return;
 

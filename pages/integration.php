@@ -81,8 +81,8 @@ $init_stats = [
             <button type="button" onclick="openPreGateModal()" class="px-3.5 py-2 rounded-xl bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
                 <i class="fa-solid fa-plus text-amber-300"></i> + Daftar Booking Pre-Advice
             </button>
-            <a href="dashboard.php?page=gate" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5">
-                <span>Ke Tahap 2: Gerbang &amp; Timbang</span>
+            <a href="dashboard.php?page=trucking" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5">
+                <span>Ke Tahap 2: Appointment Truk</span>
                 <i class="fa-solid fa-arrow-right text-[10px]"></i>
             </a>
         </div>
@@ -1467,12 +1467,11 @@ function renderPreadviceFiltered() {
             `;
         } else if (isSched) {
             actionsHtml += `
-                <button type="button" onclick="triggerStep(1, '${r.pre_gate_code}')" class="px-2.5 py-1 rounded-lg bg-sky-600 hover:bg-sky-500 text-white text-[11px] font-bold cursor-pointer" title="Kirim Truk ke Gate-In (Tahap 2)">Terima Gate-In</button>
-                <a href="dashboard.php?page=gate" class="px-2 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold inline-flex items-center gap-1" title="Buka Halaman Gerbang & Timbang">Ke Gate &rarr;</a>
+                <a href="dashboard.php?page=trucking&search=${encodeURIComponent(r.container_number || r.truck_plate)}" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[11px] font-bold inline-flex items-center gap-1" title="Pilih &amp; Jadwalkan Truk di Tahap 2 Appointment">Tahap 2: Appointment &rarr;</a>
             `;
         } else {
             actionsHtml += `
-                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold inline-flex items-center gap-1">Stacking Yard &rarr;</a>
+                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold inline-flex items-center gap-1">Tahap 4: Yard &rarr;</a>
             `;
         }
 

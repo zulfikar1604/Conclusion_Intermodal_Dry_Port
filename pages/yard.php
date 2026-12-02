@@ -360,9 +360,9 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 <i class="fa-solid fa-cubes text-[#0170b9] text-[10px]"></i>
                 <span>Digital Twin 3D</span>
             </a>
-            <a href="dashboard.php?page=alat" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5">
+            <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5">
                 <i class="fa-solid fa-dolly text-amber-300 text-[10px]"></i>
-                <span>Ke Tahap 4: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
+                <span>Ke Tahap 5: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
             </a>
             <button onclick="openModalYardRelocate()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
                 <i class="fa-solid fa-arrows-up-down-left-right text-[10px]"></i>
@@ -404,12 +404,12 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                         <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">Meja Kerja Yard Planner — Alokasi Koordinat Slot Kosong (Blok &ndash; Bay &ndash; Row &ndash; Tier)</h3>
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-100 text-amber-900 border border-amber-200"><?= count($slot_unassigned_rows) ?> Menunggu Slot</span>
                     </div>
-                    <p class="text-[11px] text-slate-500">Halaman ini khusus menetapkan koordinat lokasi tumpuk; eksekusi fisik angkat dilakukan oleh operator di halaman <strong>4. Alat Berat</strong>.</p>
+                    <p class="text-[11px] text-slate-500"><strong>Fokus Tahap 4:</strong> Khusus menetapkan koordinat lokasi tumpuk (re-slotting/blok tujuan); eksekusi angkat dilakukan oleh operator di <strong>Tahap 5: Alat Berat</strong>.</p>
                 </div>
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
-                <a href="dashboard.php?page=alat" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold flex items-center gap-1.5">
-                    <span>4. Buka Alat Berat (Eksekusi Lift-Off)</span>
+                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold flex items-center gap-1.5">
+                    <span>Tahap 5: Buka Alat Berat (Work Order)</span>
                     <span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono text-[9.5px]"><?= count($slot_assigned_rows) ?></span>
                     <i class="fa-solid fa-arrow-right text-[9px]"></i>
                 </a>
@@ -427,7 +427,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     </span>
                 <?php endforeach; ?>
             </div>
-            <a href="dashboard.php?page=alat" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
+            <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
                 Eksekusi di Alat Berat &rarr;
             </a>
         </div>
@@ -438,12 +438,12 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             <div class="flex items-center gap-2.5">
                 <span class="w-8 h-8 rounded-lg bg-blue-50 text-[#0170b9] flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-check"></i></span>
                 <div>
-                    <strong class="text-slate-800 block">Tidak ada kontainer baru yang menunggu alokasi koordinat slot.</strong>
-                    <span class="text-slate-500 text-[11px]">Terima truk masuk di <strong>Tahap 2 (Gerbang &amp; Timbang)</strong> agar kontainer masuk ke meja alokasi slot Yard Planner ini.</span>
+                    <strong class="text-slate-800 block">Semua kontainer masuk sudah memiliki koordinat slot.</strong>
+                    <span class="text-slate-500 text-[11px]">Lakukan <strong>Trigger Gate-In</strong> pada <strong>Tahap 3 (Gate &amp; EIR)</strong> terlebih dahulu agar kontainer baru masuk ke meja alokasi Yard Planner ini.</span>
                 </div>
             </div>
-            <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
-                <i class="fa-solid fa-door-open mr-1"></i>Ke 2. Gerbang &amp; Timbang
+            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
+                <i class="fa-solid fa-door-open mr-1"></i>Tahap 3: Gate-In
             </a>
         </div>
         <?php else: ?>
@@ -1990,21 +1990,6 @@ window.executeRowSlotAssign = function(ctr, rowKey, btnEl) {
         btn: btnEl,
         endpoint: 'api/yard_action.php',
         payload: { action: 'assign_slot', container_number: ctr, operator_name: 'Yard Planner CIDP', to_block: blk, to_bay: bay, to_row: row, to_tier: tier }
-    });
-};
-
-window.executeRowPicking = function(ctr, pkKey, btnEl) {
-    const eqId   = document.getElementById(pkKey + '_eq')?.value || 'RS-01';
-    const opName = document.getElementById(pkKey + '_op')?.value || 'Budi Santoso';
-    return window.cidpTriggerAction({
-        title: 'Picu Pemuatan Keluar (Lift-On)',
-        target: `${ctr} (${eqId})`,
-        message: `Tugaskan unit ${eqId} (${opName}) memuat kontainer ${ctr} tanpa me-refresh halaman?`,
-        confirmText: 'Ya, Proses',
-        cancelText: 'Tidak',
-        btn: btnEl,
-        endpoint: 'api/yard_action.php',
-        payload: { action: 'pick_for_outbound', container_number: ctr, equipment_id: eqId, operator_name: opName }
     });
 };
 

@@ -2,8 +2,8 @@
 /**
  * =============================================================================
  * FILE: pages/empty_depot.php
- * MODUL UTAMA: MANAJEMEN KONTAINER KOSONG (EMPTY CONTAINER MANAGEMENT)
- * Mencakup Alur 3.3 (Empty Return), 3.4 (Empty Release), & 3.5 (Street Turn & Reposisi)
+ * MODUL UTAMA: DEPO KONTAINER KOSONG (1 LAYAR SEDERHANA & TERINTEGRASI)
+ * Alur lurus: Box Kosong Masuk -> Cek Cuci/Repair -> Siap Pakai (AVAILABLE) -> Dipakai Ekspor
  * =============================================================================
  */
 
@@ -19,458 +19,465 @@ $analytics = cidp_compute_dryport_kpis_and_alerts($pdo);
 $kpis      = $analytics['kpis'];
 $stockRows = $analytics['stock_by_line'];
 
-$active_tab = $_GET['tab'] ?? 'stock';
-if (!in_array($active_tab, ['stock', 'inspection', 'release', 'street_turn', 'reposition'], true)) {
-    $active_tab = 'stock';
-}
-
-$empty_containers = $pdo->query("SELECT * FROM containers WHERE load_status = 'EMPTY' ORDER BY FIELD(status,'in_yard','in_transit','expected','on_rail','gate_out'), id DESC")->fetchAll(PDO::FETCH_ASSOC);
+$empty_containers = $pdo->query("SELECT * FROM containers WHERE load_status = 'EMPTY' ORDER BY FIELD(status,'in_yard','in_transit','expected','on_rail','gate_out'), FIELD(lifecycle_state,'CLEANING','REPAIR','DAMAGED_HOLD','AVAILABLE','RESERVED','EMPTY_GATE_IN','EXPECTED','EMPTY_GATE_OUT','REPOSITION_OUTBOUND'), id DESC")->fetchAll(PDO::FETCH_ASSOC);
 $repair_orders    = $pdo->query("SELECT * FROM repair_orders ORDER BY (status <> 'COMPLETED_AVAILABLE') DESC, id DESC")->fetchAll(PDO::FETCH_ASSOC);
-$empty_eirs       = $pdo->query("SELECT * FROM gate_eir WHERE load_status = 'EMPTY' ORDER BY id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
-$release_orders   = $pdo->query("SELECT * FROM release_orders ORDER BY (status = 'OPEN') DESC, id DESC")->fetchAll(PDO::FETCH_ASSOC);
-$street_turns     = $pdo->query("SELECT * FROM street_turns ORDER BY FIELD(status,'CANDIDATE','APPROVED_RESERVED','DISPATCHED_TO_SHIPPER','REJECTED'), id DESC")->fetchAll(PDO::FETCH_ASSOC);
-$repo_orders      = $pdo->query("SELECT * FROM reposition_orders ORDER BY id DESC")->fetchAll(PDO::FETCH_ASSOC);
-$return_insts     = $pdo->query("SELECT * FROM return_instructions ORDER BY id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
+$release_orders   = $pdo->query("SELECT * FROM release_orders ORDER BY (status = 'OPEN') DESC, id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
+$street_turns     = $pdo->query("SELECT * FROM street_turns ORDER BY FIELD(status,'CANDIDATE','APPROVED_RESERVED','DISPATCHED_TO_SHIPPER','REJECTED'), id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+$repo_orders      = $pdo->query("SELECT * FROM reposition_orders ORDER BY id DESC LIMIT 8")->fetchAll(PDO::FETCH_ASSOC);
 
-// Hitung distribusi State Machine Kontainer Kosong (Section 5)
-$sm = [
-    'EMPTY_GATE_IN'       => 0,
-    'INSPECTION'          => 0,
-    'CLEAN_REPAIR'        => 0,
-    'AVAILABLE'           => 0,
-    'RESERVED'            => 0,
-    'EMPTY_GATE_OUT'      => 0,
-    'REPOSITION_OUTBOUND' => 0,
-];
-foreach ($empty_containers as $ec) {
-    $ls = $ec['lifecycle_state'] ?? '';
-    if ($ls === 'EMPTY_GATE_IN') $sm['EMPTY_GATE_IN']++;
-    elseif ($ls === 'INSPECTION') $sm['INSPECTION']++;
-    elseif (in_array($ls, ['CLEANING','REPAIR','DAMAGED_HOLD'], true)) $sm['CLEAN_REPAIR']++;
-    elseif ($ls === 'AVAILABLE') $sm['AVAILABLE']++;
-    elseif ($ls === 'RESERVED') $sm['RESERVED']++;
-    elseif ($ls === 'EMPTY_GATE_OUT') $sm['EMPTY_GATE_OUT']++;
-    elseif ($ls === 'REPOSITION_OUTBOUND') $sm['REPOSITION_OUTBOUND']++;
+// Peta cepat order cuci/repair terbuka per nomor kontainer
+$open_repair_by_ctr = [];
+$open_repairs       = [];
+$done_repairs       = [];
+foreach ($repair_orders as $rp) {
+    $cnKey = strtoupper(trim((string)($rp['container_number'] ?? '')));
+    if (($rp['status'] ?? '') !== 'COMPLETED_AVAILABLE') {
+        $open_repairs[] = $rp;
+        if ($cnKey !== '' && !isset($open_repair_by_ctr[$cnKey])) {
+            $open_repair_by_ctr[$cnKey] = $rp;
+        }
+    } else {
+        $done_repairs[] = $rp;
+    }
 }
 
-$open_repairs_cnt = count(array_filter($repair_orders, fn($r) => $r['status'] !== 'COMPLETED_AVAILABLE'));
-$cand_st_cnt      = count(array_filter($street_turns, fn($s) => $s['status'] === 'CANDIDATE'));
-$open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] === 'OPEN'));
+// Ringkasan jumlah filter & pastikan box berstatus repair yang belum punya row repair_orders tetap muncul di Bagian 1
+$emp_counts = ['ALL' => 0, 'AVAILABLE' => 0, 'RESERVED' => 0, 'REPAIR' => 0, 'OUT' => 0];
+foreach ($empty_containers as $ec) {
+    $cnKey = strtoupper(trim((string)($ec['container_number'] ?? '')));
+    $ls = strtoupper((string)($ec['lifecycle_state'] ?? ''));
+    $st = strtolower((string)($ec['status'] ?? 'in_yard'));
+    $emp_counts['ALL']++;
+    if ($st === 'gate_out' || in_array($ls, ['EMPTY_GATE_OUT', 'REPOSITION_OUTBOUND'], true)) {
+        $emp_counts['OUT']++;
+    } elseif (in_array($ls, ['CLEANING', 'REPAIR', 'DAMAGED_HOLD', 'INSPECTION'], true) || isset($open_repair_by_ctr[$cnKey])) {
+        $emp_counts['REPAIR']++;
+        if ($cnKey !== '' && !isset($open_repair_by_ctr[$cnKey])) {
+            $synth = [
+                'id'                 => 0,
+                'order_no'           => 'EIR-YARD',
+                'container_number'   => $cnKey,
+                'shipping_line'      => $ec['shipping_line'] ?? '-',
+                'service_type'       => $ls === 'CLEANING' ? 'CLEANING' : 'STRUCTURAL_REPAIR',
+                'damage_description' => 'Temuan inspeksi EIR (butuh penanganan sebelum Siap Pakai)',
+                'estimated_cost'     => ($ls === 'CLEANING' ? 300000 : 850000),
+                'liable_party'       => 'CONSIGNEE',
+                'status'             => 'OPEN',
+            ];
+            $open_repairs[] = $synth;
+            $open_repair_by_ctr[$cnKey] = $synth;
+        }
+    } elseif ($ls === 'RESERVED') {
+        $emp_counts['RESERVED']++;
+    } elseif ($ls === 'AVAILABLE') {
+        $emp_counts['AVAILABLE']++;
+    }
+}
+
+// Ringkasan stok per Shipping Line (gabungan ukuran agar mudah dibaca sekilas)
+$line_chips = [];
+foreach ($stockRows as $sr) {
+    $sln = (string)($sr['shipping_line'] ?? '');
+    if ($sln === '') continue;
+    if (!isset($line_chips[$sln])) {
+        $line_chips[$sln] = ['line' => $sln, 'avail' => 0, 'res' => 0, 'rep' => 0, 'min' => 0, 'max' => 0];
+    }
+    $line_chips[$sln]['avail'] += (int)($sr['available'] ?? 0);
+    $line_chips[$sln]['res']   += (int)($sr['reserved'] ?? 0);
+    $line_chips[$sln]['rep']   += (int)($sr['repair'] ?? 0);
+    $line_chips[$sln]['min']   += (int)($sr['min_stock'] ?? 0);
+    $line_chips[$sln]['max']   += (int)($sr['max_stock'] ?? 0);
+}
+
+$open_ro_cnt = count(array_filter($release_orders, fn($r) => ($r['status'] ?? '') === 'OPEN'));
+$cand_st_cnt = count(array_filter($street_turns, fn($s) => ($s['status'] ?? '') === 'CANDIDATE'));
+$url_tab     = trim((string)($_GET['tab'] ?? ''));
 ?>
 
-<div class="space-y-4">
+<div class="space-y-4 pb-10">
 
-    <!-- HEADER MODUL UTAMA EMPTY CONTAINER MANAGEMENT -->
-    <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-3">
+    <!-- HEADER RINGKAS DEPO KONTAINER KOSONG -->
+    <div class="bg-white rounded-xl px-4 py-3 border border-slate-200/90 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div class="flex items-center gap-3">
-            <div class="w-10 h-10 rounded-xl bg-emerald-700 text-white flex items-center justify-center text-lg shrink-0 shadow-xs">
+            <div class="w-9 h-9 rounded-xl bg-emerald-700 text-white flex items-center justify-center text-base shrink-0 shadow-xs">
                 <i class="fa-solid fa-box-open"></i>
             </div>
             <div>
                 <div class="flex flex-wrap items-center gap-2">
-                    <h1 class="text-base sm:text-lg font-extrabold text-slate-900">Manajemen Kontainer Kosong (Empty Depot, Street Turn &amp; Reposisi)</h1>
-                    <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-800 border border-emerald-200">MODUL INTI DRY PORT</span>
+                    <h1 class="text-sm sm:text-base font-extrabold text-slate-900">Depo Kontainer Kosong (Blok EMPTY)</h1>
+                    <span class="px-2 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
+                        1 Layar Sederhana
+                    </span>
                 </div>
-                <p class="text-[11px] text-slate-500">Siklus penuh kontainer kosong: Instruksi Return &rarr; Inspeksi EIR &amp; Repair &rarr; Stok per Pelayaran (Min/Max) &rarr; Alokasi FIFO Release Order &rarr; Street Turn &amp; Reposisi.</p>
+                <p class="text-[11px] text-slate-500">Pantau stok peti kemas kosong, selesaikan cuci/perbaikan agar <strong>Siap Pakai</strong>, lalu alokasikan untuk kebutuhan Ekspor atau Reposisi.</p>
             </div>
         </div>
-        <div class="flex flex-wrap items-center gap-2">
-            <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-bold transition flex items-center gap-1.5">
+        <div class="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
+            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold transition flex items-center gap-1.5">
                 <i class="fa-solid fa-archway text-[#0170b9]"></i>
-                <span>Gate-In / Out Empty</span>
+                <span>Gate-In / Out</span>
             </a>
-            <a href="dashboard.php?page=yard" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-bold transition flex items-center gap-1.5">
-                <i class="fa-solid fa-layer-group text-amber-300"></i>
-                <span>Lihat Blok EMPTY di Yard</span>
+            <a href="dashboard.php?page=twin&zone=YARD_BLOCK&block=EMPTY" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-bold transition flex items-center gap-1.5 shadow-2xs">
+                <i class="fa-solid fa-cube text-amber-300"></i>
+                <span>Lihat 3D Blok EMPTY</span>
             </a>
         </div>
     </div>
 
-    <!-- STATE MACHINE KONTAINER KOSONG (SECTION 5) -->
-    <div class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
-        <div class="text-[10px] font-extrabold uppercase tracking-wider text-slate-500 mb-2 flex items-center justify-between">
-            <span><i class="fa-solid fa-diagram-project text-emerald-600 mr-1"></i>State Machine Kontainer Kosong (Real-Time)</span>
-            <span class="font-mono text-slate-700">Total Tercatat: <?= count($empty_containers) ?> Kontainer</span>
-        </div>
-        <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-7 gap-2 text-xs">
-            <?php
-            $smCards = [
-                ['lbl' => '1. Empty Gate-In',    'cnt' => $sm['EMPTY_GATE_IN'],       'cls' => 'bg-sky-50 border-sky-200 text-sky-900'],
-                ['lbl' => '2. Inspection EIR',   'cnt' => $sm['INSPECTION'],          'cls' => 'bg-indigo-50 border-indigo-200 text-indigo-900'],
-                ['lbl' => '3. Cleaning / Repair','cnt' => $sm['CLEAN_REPAIR'],        'cls' => 'bg-amber-50 border-amber-200 text-amber-900'],
-                ['lbl' => '4. Available (Siap)', 'cnt' => $sm['AVAILABLE'],           'cls' => 'bg-emerald-50 border-emerald-300 text-emerald-900'],
-                ['lbl' => '5. Reserved Booking', 'cnt' => $sm['RESERVED'],            'cls' => 'bg-blue-50 border-blue-200 text-[#004b87]'],
-                ['lbl' => '6. Empty Gate-Out',   'cnt' => $sm['EMPTY_GATE_OUT'],      'cls' => 'bg-slate-50 border-slate-200 text-slate-800'],
-                ['lbl' => '7. Reposisi Port',    'cnt' => $sm['REPOSITION_OUTBOUND'], 'cls' => 'bg-purple-50 border-purple-200 text-purple-900'],
-            ];
-            foreach ($smCards as $sc): ?>
-                <div class="p-2.5 rounded-xl border <?= $sc['cls'] ?> flex items-center justify-between">
-                    <span class="text-[10.5px] font-bold leading-tight"><?= $sc['lbl'] ?></span>
-                    <span class="text-lg font-black font-mono"><?= (int)$sc['cnt'] ?></span>
-                </div>
-            <?php endforeach; ?>
-        </div>
-    </div>
-
-    <!-- KPI KHUSUS EMPTY CONTAINER (SECTION 10) -->
-    <div class="grid grid-cols-2 lg:grid-cols-5 gap-2.5">
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Empty Dwell Time</div>
-            <div class="text-lg font-black text-slate-900 mt-0.5"><?= number_format($kpis['empty_dwell_days'], 1) ?> Hari</div>
-            <div class="text-[10px] text-emerald-700 font-semibold">Target perputaran &le; 4 hari</div>
-        </div>
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Street Turn Rate</div>
-            <div class="text-lg font-black text-emerald-700 mt-0.5"><?= number_format($kpis['street_turn_rate_pct'], 1) ?>%</div>
-            <div class="text-[10px] text-slate-500 font-semibold">Hemat Rp <?= number_format($kpis['street_turn_saved_idr'] / 1000000, 2, ',', '.') ?> Jt</div>
-        </div>
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Empty Trip Ratio</div>
-            <div class="text-lg font-black text-[#004b87] mt-0.5"><?= number_format($kpis['empty_trip_ratio_pct'], 1) ?>%</div>
-            <div class="text-[10px] text-slate-500 font-semibold">Ditekan lewat Street Turn</div>
-        </div>
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Damage Rate &amp; Waktu Repair</div>
-            <div class="text-lg font-black text-amber-700 mt-0.5"><?= number_format($kpis['damage_rate_pct'], 1) ?>% <span class="text-xs font-bold text-slate-500">(<?= number_format($kpis['avg_repair_hours'], 1) ?> jam)</span></div>
-            <div class="text-[10px] text-slate-500 font-semibold">Sesuai inspeksi EIR masuk</div>
-        </div>
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs col-span-2 lg:col-span-1">
-            <div class="text-[10px] font-bold uppercase text-slate-400">Rasio Impor vs Ekspor</div>
-            <div class="text-lg font-black text-indigo-700 mt-0.5"><?= htmlspecialchars($kpis['import_export_ratio']) ?></div>
-            <div class="text-[10px] text-slate-500 font-semibold">Indikator kebutuhan reposisi</div>
-        </div>
-    </div>
-
-    <!-- 5 TAB OPERASIONAL KONTAINER KOSONG -->
-    <div class="bg-white rounded-xl p-1.5 border border-slate-200 shadow-2xs flex flex-wrap gap-1.5">
-        <button type="button" onclick="switchEmptyTab('stock')" id="empBtn_stock" class="emp-tab-btn px-3 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 <?= $active_tab === 'stock' ? 'bg-[#004b87] text-white' : 'text-slate-700 hover:bg-slate-100' ?>">
-            <i class="fa-solid fa-boxes-stacked"></i>
-            <span>1. Stok per Pelayaran &amp; Kuota Min/Max</span>
-        </button>
-        <button type="button" onclick="switchEmptyTab('inspection')" id="empBtn_inspection" class="emp-tab-btn px-3 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 <?= $active_tab === 'inspection' ? 'bg-[#004b87] text-white' : 'text-slate-700 hover:bg-slate-100' ?>">
-            <i class="fa-solid fa-screwdriver-wrench"></i>
-            <span>2. Inspeksi EIR, Cleaning &amp; Repair</span>
-            <?php if ($open_repairs_cnt > 0): ?><span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 text-[10px] font-black"><?= $open_repairs_cnt ?></span><?php endif; ?>
-        </button>
-        <button type="button" onclick="switchEmptyTab('release')" id="empBtn_release" class="emp-tab-btn px-3 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 <?= $active_tab === 'release' ? 'bg-[#004b87] text-white' : 'text-slate-700 hover:bg-slate-100' ?>">
-            <i class="fa-solid fa-truck-ramp-box"></i>
-            <span>3. Empty Release Order (FIFO Ekspor)</span>
-            <?php if ($open_ro_cnt > 0): ?><span class="px-1.5 py-0.2 rounded-full bg-sky-300 text-slate-950 text-[10px] font-black"><?= $open_ro_cnt ?></span><?php endif; ?>
-        </button>
-        <button type="button" onclick="switchEmptyTab('street_turn')" id="empBtn_street_turn" class="emp-tab-btn px-3 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 <?= $active_tab === 'street_turn' ? 'bg-[#004b87] text-white' : 'text-slate-700 hover:bg-slate-100' ?>">
-            <i class="fa-solid fa-arrows-spin"></i>
-            <span>4. Street Turn Matching</span>
-            <?php if ($cand_st_cnt > 0): ?><span class="px-1.5 py-0.2 rounded-full bg-emerald-400 text-slate-950 text-[10px] font-black"><?= $cand_st_cnt ?></span><?php endif; ?>
-        </button>
-        <button type="button" onclick="switchEmptyTab('reposition')" id="empBtn_reposition" class="emp-tab-btn px-3 py-2 rounded-lg text-xs font-extrabold transition cursor-pointer flex items-center gap-1.5 <?= $active_tab === 'reposition' ? 'bg-[#004b87] text-white' : 'text-slate-700 hover:bg-slate-100' ?>">
-            <i class="fa-solid fa-train-tram"></i>
-            <span>5. Reposisi Stok (Pelabuhan / Depo)</span>
-        </button>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- TAB 1: STOK PER SHIPPING LINE, UKURAN/TIPE & INSTRUKSI RETURN       -->
-    <!-- =================================================================== -->
-    <div id="empPane_stock" class="emp-pane <?= $active_tab === 'stock' ? '' : 'hidden' ?> space-y-4">
-        <div class="grid grid-cols-1 xl:grid-cols-2 gap-4">
-            <!-- Tabel Kuota Min/Max per Shipping Line -->
-            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
-                <div class="flex items-center justify-between">
-                    <h3 class="text-sm font-extrabold text-slate-900">Stok Empty per Shipping Line &amp; Batas Min/Max</h3>
-                    <span class="text-[10.5px] text-slate-500">Dipisah per Pelayaran &amp; Ukuran</span>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="6">
-                        <thead>
-                            <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                                <th class="py-2 px-2.5">Shipping Line</th>
-                                <th class="py-2 px-2.5">Tipe</th>
-                                <th class="py-2 px-2.5 text-center">Available</th>
-                                <th class="py-2 px-2.5 text-center">Reserved</th>
-                                <th class="py-2 px-2.5 text-center">Repair</th>
-                                <th class="py-2 px-2.5 text-center">Min / Max</th>
-                                <th class="py-2 px-2.5">Status Kuota</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100">
-                            <?php foreach ($stockRows as $sr):
-                                if ($sr['size_group'] === 'REEFER' && $sr['total'] === 0) continue;
-                                $qBadge = $sr['quota_status'] === 'BELOW_MIN'
-                                    ? ['bg-amber-100 text-amber-900', 'DI BAWAH MIN']
-                                    : ($sr['quota_status'] === 'ABOVE_MAX' ? ['bg-purple-100 text-purple-900', 'SURPLUS > MAX'] : ['bg-emerald-50 text-emerald-800', 'IDEAL']);
-                            ?>
-                            <tr class="hover:bg-slate-50">
-                                <td class="py-1.5 px-2.5 font-bold text-slate-900"><?= htmlspecialchars($sr['shipping_line']) ?></td>
-                                <td class="py-1.5 px-2.5 font-mono text-[11px]"><?= htmlspecialchars($sr['size_group']) ?></td>
-                                <td class="py-1.5 px-2.5 text-center font-mono font-black text-emerald-700"><?= $sr['available'] ?></td>
-                                <td class="py-1.5 px-2.5 text-center font-mono font-bold text-blue-700"><?= $sr['reserved'] ?></td>
-                                <td class="py-1.5 px-2.5 text-center font-mono font-bold text-amber-700"><?= $sr['repair'] ?></td>
-                                <td class="py-1.5 px-2.5 text-center font-mono text-slate-500"><?= $sr['min_stock'] ?> / <?= $sr['max_stock'] ?></td>
-                                <td class="py-1.5 px-2.5">
-                                    <span class="px-2 py-0.5 rounded text-[9.5px] font-extrabold <?= $qBadge[0] ?>"><?= $qBadge[1] ?></span>
-                                </td>
-                            </tr>
-                            <?php endforeach; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            <!-- Daftar Fisik Kontainer Kosong di Blok EMPTY -->
-            <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
-                <div class="flex items-center justify-between">
-                    <h3 class="text-sm font-extrabold text-slate-900">Daftar Kontainer Kosong &amp; Lokasi Stacking</h3>
-                    <span class="text-[10.5px] font-mono text-[#004b87] font-bold">Blok EMPTY</span>
-                </div>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="6">
-                        <thead>
-                            <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                                <th class="py-2 px-2.5">Kontainer</th>
-                                <th class="py-2 px-2.5">Pelayaran &amp; Tipe</th>
-                                <th class="py-2 px-2.5">Slot Blok EMPTY</th>
-                                <th class="py-2 px-2.5">Klasifikasi EIR</th>
-                                <th class="py-2 px-2.5">Lifecycle State</th>
-                            </tr>
-                        </thead>
-                        <tbody class="divide-y divide-slate-100">
-                            <?php if (empty($empty_containers)): ?>
-                                <tr><td colspan="5" class="py-4 text-center text-slate-400">Belum ada kontainer kosong.</td></tr>
-                            <?php else: foreach ($empty_containers as $ec): ?>
-                                <tr class="hover:bg-slate-50">
-                                    <td class="py-2 px-2.5 font-mono font-black text-slate-900"><?= htmlspecialchars($ec['container_number']) ?></td>
-                                    <td class="py-2 px-2.5">
-                                        <div class="font-bold text-slate-800"><?= htmlspecialchars($ec['shipping_line'] ?: '-') ?></div>
-                                        <div class="text-[10px] text-slate-500"><?= htmlspecialchars($ec['size_type'] ?: '40FT HC') ?></div>
-                                    </td>
-                                    <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]">
-                                        <?= $ec['bay'] ? sprintf('%s-B%02d-R%02d-T%02d', $ec['block'], (int)$ec['bay'], (int)$ec['row'], (int)$ec['tier']) : htmlspecialchars($ec['block'] ?: 'OUTSIDE') ?>
-                                    </td>
-                                    <td class="py-2 px-2.5 text-[10.5px] font-bold"><?= htmlspecialchars($ec['empty_grade']) ?></td>
-                                    <td class="py-2 px-2.5">
-                                        <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold <?= $ec['lifecycle_state'] === 'AVAILABLE' ? 'bg-emerald-100 text-emerald-800' : ($ec['lifecycle_state'] === 'RESERVED' ? 'bg-blue-100 text-blue-800' : 'bg-amber-100 text-amber-900') ?>">
-                                            <?= htmlspecialchars($ec['lifecycle_state']) ?>
-                                        </span>
-                                    </td>
-                                </tr>
-                            <?php endforeach; endif; ?>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- TAB 2: INSPEKSI EIR DIGITAL, CLEANING & REPAIR WORKSHOP             -->
-    <!-- =================================================================== -->
-    <div id="empPane_inspection" class="emp-pane <?= $active_tab === 'inspection' ? '' : 'hidden' ?> space-y-4">
-        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div>
-                    <h3 class="text-sm font-extrabold text-slate-900">Order Pencucian &amp; Perbaikan Kontainer Kosong (Workshop EOR)</h3>
-                    <p class="text-[11px] text-slate-500">Biaya kerusakan otomatis dibebankan ke pihak penanggung jawab yang tercatat pada <strong>EIR Digital</strong> (Consignee / Trucking / Shipping Line).</p>
-                </div>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse" data-cidp-grid="1" data-grid-limit="8">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                            <th class="py-2 px-2.5">No. Order &amp; EIR</th>
-                            <th class="py-2 px-2.5">Kontainer &amp; Pelayaran</th>
-                            <th class="py-2 px-2.5">Jenis Layanan &amp; Temuan</th>
-                            <th class="py-2 px-2.5">Biaya &amp; Penanggung (EIR)</th>
-                            <th class="py-2 px-2.5">Status</th>
-                            <th class="py-2 px-2.5 text-right">Tindakan Workshop</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php if (empty($repair_orders)): ?>
-                            <tr><td colspan="6" class="py-4 text-center text-slate-400">Tidak ada kontainer kosong yang sedang membutuhkan pencucian atau perbaikan.</td></tr>
-                        <?php else: foreach ($repair_orders as $rp): ?>
-                            <tr class="hover:bg-slate-50">
-                                <td class="py-2 px-2.5 font-mono">
-                                    <div class="font-bold text-[#004b87]"><?= htmlspecialchars($rp['order_no']) ?></div>
-                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($rp['eir_number'] ?: '-') ?></div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($rp['container_number']) ?></div>
-                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($rp['shipping_line']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <span class="px-1.5 py-0.5 rounded bg-amber-100 text-amber-900 text-[10px] font-bold"><?= htmlspecialchars($rp['service_type']) ?></span>
-                                    <div class="text-[11px] text-slate-700 mt-0.5"><?= htmlspecialchars($rp['damage_description']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <div class="font-mono font-bold text-rose-700">Rp <?= number_format((float)$rp['estimated_cost'], 0, ',', '.') ?></div>
-                                    <span class="text-[10px] font-extrabold text-slate-600">Beban: <?= htmlspecialchars($rp['liable_party']) ?></span>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $rp['status'] === 'COMPLETED_AVAILABLE' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900' ?>">
-                                        <?= htmlspecialchars($rp['status']) ?>
-                                    </span>
-                                </td>
-                                <td class="py-2 px-2.5 text-right">
-                                    <?php if ($rp['status'] !== 'COMPLETED_AVAILABLE'): ?>
-                                        <button type="button" onclick="finishEmptyRepair(<?= (int)$rp['id'] ?>, '<?= htmlspecialchars($rp['container_number'], ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] cursor-pointer">
-                                            Selesai Repair &rarr; AVAILABLE
-                                        </button>
-                                    <?php else: ?>
-                                        <span class="text-[11px] font-bold text-emerald-700"><i class="fa-solid fa-check-circle mr-1"></i>Siap Pakai</span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- TAB 3: EMPTY RELEASE ORDER & ALOKASI FIFO UNTUK EKSPOR (ALUR 3.4)   -->
-    <!-- =================================================================== -->
-    <div id="empPane_release" class="emp-pane <?= $active_tab === 'release' ? '' : 'hidden' ?> space-y-4">
-        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div>
-                    <h3 class="text-sm font-extrabold text-slate-900">Daftar Release Order (Alokasi Kontainer Kosong untuk Booking Ekspor)</h3>
-                    <p class="text-[11px] text-slate-500">Sistem mencari stok <code>AVAILABLE</code> yang cocok (Pelayaran + Ukuran/Tipe) dengan prioritas <strong>FIFO</strong> lalu mengubah statusnya menjadi <code>RESERVED</code>.</p>
-                </div>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                            <th class="py-2 px-2.5">No. Release Order &amp; Booking</th>
-                            <th class="py-2 px-2.5">Shipping Line &amp; Shipper</th>
-                            <th class="py-2 px-2.5">Ukuran &amp; Kuota</th>
-                            <th class="py-2 px-2.5">Kontainer Terikat (RESERVED)</th>
-                            <th class="py-2 px-2.5">Batas Pickup</th>
-                            <th class="py-2 px-2.5">Status</th>
-                            <th class="py-2 px-2.5 text-right">Alokasi Sistem</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php foreach ($release_orders as $ro): ?>
-                            <tr class="hover:bg-slate-50">
-                                <td class="py-2 px-2.5 font-mono">
-                                    <div class="font-bold text-[#004b87]"><?= htmlspecialchars($ro['ro_number']) ?></div>
-                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($ro['booking_number']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <div class="font-bold text-slate-900"><?= htmlspecialchars($ro['shipping_line']) ?></div>
-                                    <div class="text-[10.5px] text-slate-500"><?= htmlspecialchars($ro['shipper']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5 font-mono">
-                                    <span class="font-bold"><?= htmlspecialchars($ro['size_type']) ?></span>
-                                    <div class="text-[10px] text-slate-500"><?= (int)$ro['qty_allocated'] ?> / <?= (int)$ro['qty_requested'] ?> dialokasikan (<?= htmlspecialchars($ro['allocation_strategy']) ?>)</div>
-                                </td>
-                                <td class="py-2 px-2.5 font-mono font-bold text-emerald-700"><?= htmlspecialchars($ro['allocated_containers_csv'] ?: '-') ?></td>
-                                <td class="py-2 px-2.5 font-mono text-[11px]"><?= htmlspecialchars($ro['pickup_deadline']) ?></td>
-                                <td class="py-2 px-2.5">
-                                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $ro['status'] === 'ALLOCATED' || $ro['status'] === 'PICKED_UP' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900' ?>">
-                                        <?= htmlspecialchars($ro['status']) ?>
-                                    </span>
-                                </td>
-                                <td class="py-2 px-2.5 text-right">
-                                    <?php if ((int)$ro['qty_allocated'] < (int)$ro['qty_requested']): ?>
-                                        <button type="button" onclick="allocateReleaseFifo(<?= (int)$ro['id'] ?>, this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer">
-                                            Alokasi FIFO &rarr; RESERVED
-                                        </button>
-                                    <?php else: ?>
-                                        <a href="dashboard.php?page=gate" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10.5px]">
-                                            Siap Empty Gate-Out &rarr;
-                                        </a>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- TAB 4: STREET TURN MATCHING & PERSETUJUAN SHIPPING LINE (ALUR 3.5)  -->
-    <!-- =================================================================== -->
-    <div id="empPane_street_turn" class="emp-pane <?= $active_tab === 'street_turn' ? '' : 'hidden' ?> space-y-4">
-        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
-            <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div>
-                    <h3 class="text-sm font-extrabold text-slate-900">Pencocokan Otomatis Street Turn (Eks-Impor Langsung Dipakai Ekspor)</h3>
-                    <p class="text-[11px] text-slate-500">Syarat wajib: (1) Persetujuan Shipping Line, (2) Kondisi lolos inspeksi EIR (<code>CLEAN_AVAILABLE</code>), (3) Ukuran/tipe cocok, &amp; (4) Jarak masuk akal. Menghemat 1 perjalanan kosong ke pelabuhan!</p>
-                </div>
-            </div>
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                            <th class="py-2 px-2.5">Kode Street Turn</th>
-                            <th class="py-2 px-2.5">Kontainer &amp; Pelayaran</th>
-                            <th class="py-2 px-2.5">Asal Impor &rarr; Tujuan Booking Ekspor</th>
-                            <th class="py-2 px-2.5">4 Syarat Kelayakan</th>
-                            <th class="py-2 px-2.5">Penghematan</th>
-                            <th class="py-2 px-2.5 text-right">Persetujuan Pelayaran</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php if (empty($street_turns)): ?>
-                            <tr><td colspan="6" class="py-4 text-center text-slate-400">Belum ada pasangan Street Turn yang cocok saat ini.</td></tr>
-                        <?php else: foreach ($street_turns as $st): ?>
-                            <tr class="hover:bg-slate-50">
-                                <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($st['st_number']) ?></td>
-                                <td class="py-2 px-2.5">
-                                    <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($st['container_number']) ?></div>
-                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($st['shipping_line'] . ' • ' . $st['size_type']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <div class="text-[11px] text-slate-700">Eks: <strong><?= htmlspecialchars($st['from_consignee']) ?></strong></div>
-                                    <div class="text-[11px] text-emerald-800 font-bold">&rarr; Ke: <?= htmlspecialchars($st['to_shipper']) ?> (<?= htmlspecialchars($st['to_export_booking']) ?>)</div>
-                                </td>
-                                <td class="py-2 px-2.5">
-                                    <div class="flex flex-wrap gap-1 text-[9.5px] font-bold">
-                                        <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800">EIR Lolos</span>
-                                        <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800">Tipe Cocok</span>
-                                        <span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800"><?= (float)$st['distance_km'] ?> km</span>
-                                        <span class="px-1.5 py-0.5 rounded <?= $st['line_approval'] === 'APPROVED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-900' ?>">Line: <?= htmlspecialchars($st['line_approval']) ?></span>
-                                    </div>
-                                </td>
-                                <td class="py-2 px-2.5 font-mono font-bold text-emerald-700">Rp <?= number_format((float)$st['saved_cost_idr'], 0, ',', '.') ?></td>
-                                <td class="py-2 px-2.5 text-right">
-                                    <?php if ($st['status'] === 'CANDIDATE'): ?>
-                                        <button type="button" onclick="approveStreetTurn(<?= (int)$st['id'] ?>, this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] cursor-pointer">
-                                            Setujui Street Turn
-                                        </button>
-                                    <?php else: ?>
-                                        <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold"><?= htmlspecialchars($st['status']) ?></span>
-                                    <?php endif; ?>
-                                </td>
-                            </tr>
-                        <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
-            </div>
-        </div>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- TAB 5: REPOSISI STOK EMPTY KE/DARI PELABUHAN ATAU DEPO (ALUR 3.5)   -->
-    <!-- =================================================================== -->
-    <div id="empPane_reposition" class="emp-pane <?= $active_tab === 'reposition' ? '' : 'hidden' ?> space-y-4">
-        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
+    <!-- 4 KARTU ANGKA UTAMA (MUDAH DIBACA SEKILAS) -->
+    <div class="grid grid-cols-2 lg:grid-cols-4 gap-2.5">
+        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs flex items-center justify-between">
             <div>
-                <h3 class="text-sm font-extrabold text-slate-900">Order Reposisi Kontainer Kosong (Penyeimbangan Surplus &gt; Max / Defisit &lt; Min)</h3>
-                <p class="text-[11px] text-slate-500">Jika stok melebihi maksimum, kirim empty ke pelabuhan/depo lewat kereta atau truk; jika kurang dari minimum, ajukan permintaan pasokan ke Shipping Line.</p>
+                <div class="text-[10px] font-bold uppercase text-slate-400">Stok Kosong di Blok EMPTY</div>
+                <div class="text-lg font-black text-slate-900 mt-0.5"><?= (int)($kpis['in_yard_empty'] ?? 0) ?> <span class="text-xs font-bold text-slate-500">Box</span></div>
+                <div class="text-[10px] text-slate-500">Termasuk bekas bongkar LCL</div>
+            </div>
+            <div class="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center text-sm"><i class="fa-solid fa-cubes"></i></div>
+        </div>
+
+        <div class="bg-white rounded-xl p-3 border border-emerald-200 shadow-2xs flex items-center justify-between">
+            <div>
+                <div class="text-[10px] font-bold uppercase text-emerald-700">Siap Pakai (Bersih)</div>
+                <div class="text-lg font-black text-emerald-700 mt-0.5"><?= (int)($kpis['empty_available'] ?? 0) ?> <span class="text-xs font-bold">Box</span></div>
+                <div class="text-[10px] text-slate-500">Boleh langsung dipesan ekspor</div>
+            </div>
+            <div class="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-sm"><i class="fa-solid fa-circle-check"></i></div>
+        </div>
+
+        <div class="bg-white rounded-xl p-3 border <?= count($open_repairs) > 0 ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200' ?> shadow-2xs flex items-center justify-between">
+            <div>
+                <div class="text-[10px] font-bold uppercase text-amber-700">Perlu Cuci / Repair</div>
+                <div class="text-lg font-black text-amber-700 mt-0.5"><?= count($open_repairs) ?> <span class="text-xs font-bold">Box</span></div>
+                <div class="text-[10px] text-slate-500">Klik Selesai agar Siap Pakai</div>
+            </div>
+            <div class="w-8 h-8 rounded-lg bg-amber-100 text-amber-700 flex items-center justify-center text-sm"><i class="fa-solid fa-screwdriver-wrench"></i></div>
+        </div>
+
+        <div class="bg-white rounded-xl p-3 border border-blue-200 shadow-2xs flex items-center justify-between">
+            <div>
+                <div class="text-[10px] font-bold uppercase text-[#004b87]">Sudah Dipesan Ekspor</div>
+                <div class="text-lg font-black text-[#004b87] mt-0.5"><?= (int)($kpis['empty_reserved'] ?? 0) ?> <span class="text-xs font-bold">Box</span></div>
+                <div class="text-[10px] text-slate-500">Siap dijemput truk via Gate</div>
+            </div>
+            <div class="w-8 h-8 rounded-lg bg-blue-50 text-[#0170b9] flex items-center justify-center text-sm"><i class="fa-solid fa-truck-pickup"></i></div>
+        </div>
+    </div>
+
+    <!-- PITA ALUR SEDERHANA 3 LANGKAH -->
+    <div class="bg-white rounded-xl border border-slate-200 shadow-2xs px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
+        <div class="flex flex-wrap items-center gap-1.5">
+            <span class="font-black text-[#004b87] uppercase tracking-wider mr-1"><i class="fa-solid fa-route text-emerald-600 mr-1"></i>Alur Mudah:</span>
+            <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-bold">1. Box Kosong Masuk (Return / Selesai Bongkar LCL)</span>
+            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+            <span class="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-bold">2. Jika Kotor/Rusak &rarr; Cuci/Repair; Jika Baik &rarr; Siap Pakai</span>
+            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
+            <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold">3. Pesan Ekspor / Street Turn &rarr; Truk Jemput di Gate</span>
+        </div>
+        <span class="text-[10px] text-slate-500">Hemat Street Turn: <strong><?= number_format((float)($kpis['street_turn_saved_idr'] ?? 0), 0, ',', '.') ?> IDR</strong></span>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- BAGIAN 1: BOX YANG PERLU CUCI / PERBAIKAN (MUNCUL JIKA ADA ANTREAN) -->
+    <!-- =================================================================== -->
+    <div id="sectionRepair" class="bg-white rounded-2xl border <?= count($open_repairs) > 0 ? 'border-amber-300 shadow-xs' : 'border-slate-200 shadow-2xs' ?> overflow-hidden">
+        <?php if (empty($open_repairs)): ?>
+        <div class="px-4 py-3 flex flex-wrap items-center justify-between gap-2 bg-emerald-50/50 text-xs">
+            <div class="flex items-center gap-2 text-emerald-900 font-bold">
+                <i class="fa-solid fa-circle-check text-emerald-600"></i>
+                <span>1. Cuci &amp; Perbaikan: Semua kontainer kosong di depo sudah bersih dan Siap Pakai.</span>
+            </div>
+            <?php if (!empty($done_repairs)): ?>
+            <span class="text-[10.5px] font-mono text-slate-500"><?= count($done_repairs) ?> riwayat cuci/perbaikan sudah tuntas</span>
+            <?php endif; ?>
+        </div>
+        <?php else: ?>
+        <div class="px-4 py-3 border-b border-amber-200 bg-amber-50/70 flex flex-wrap items-center justify-between gap-2">
+            <div>
+                <h2 class="text-sm font-extrabold text-amber-950 flex items-center gap-2">
+                    <i class="fa-solid fa-screwdriver-wrench text-amber-600"></i>
+                    <span>1. Perlu Cuci / Perbaikan Sebelum Bisa Dipakai (<?= count($open_repairs) ?> Box)</span>
+                </h2>
+                <p class="text-[11px] text-amber-900/80">Klik <strong>Selesai Cuci/Repair</strong> setelah dikerjakan agar box langsung berubah menjadi <strong>Siap Pakai</strong> (biaya EoR otomatis masuk ke Billing).</p>
+            </div>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse">
+                <thead class="bg-slate-50 text-[10px] uppercase text-slate-600 border-b border-slate-200">
+                    <tr>
+                        <th class="py-2 px-3">No. Kontainer &amp; Pelayaran</th>
+                        <th class="py-2 px-3">Jenis Penanganan</th>
+                        <th class="py-2 px-3">Temuan Kerusakan / Kebersihan</th>
+                        <th class="py-2 px-3">Biaya &amp; Penanggung</th>
+                        <th class="py-2 px-3 text-right">Aksi 1 Klik</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php foreach ($open_repairs as $rp):
+                        $isClean = stripos((string)($rp['service_type'] ?? ''), 'CLEAN') !== false;
+                    ?>
+                    <tr class="hover:bg-amber-50/30">
+                        <td class="py-2.5 px-3">
+                            <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($rp['container_number']) ?></div>
+                            <div class="text-[10px] text-slate-500"><?= htmlspecialchars($rp['shipping_line']) ?> &bull; <?= htmlspecialchars($rp['order_no']) ?></div>
+                        </td>
+                        <td class="py-2.5 px-3">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold <?= $isClean ? 'bg-sky-100 text-sky-900' : 'bg-rose-100 text-rose-900' ?>">
+                                <?= $isClean ? 'Perlu Cuci' : 'Perlu Perbaikan' ?>
+                            </span>
+                        </td>
+                        <td class="py-2.5 px-3 text-slate-700"><?= htmlspecialchars($rp['damage_description'] ?: '-') ?></td>
+                        <td class="py-2.5 px-3">
+                            <div class="font-mono font-bold text-rose-700">Rp <?= number_format((float)$rp['estimated_cost'], 0, ',', '.') ?></div>
+                            <div class="text-[10px] text-slate-500">Beban: <?= htmlspecialchars($rp['liable_party']) ?></div>
+                        </td>
+                        <td class="py-2.5 px-3 text-right">
+                            <button type="button" onclick="finishEmptyRepair(<?= (int)$rp['id'] ?>, '<?= htmlspecialchars($rp['container_number'], ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] cursor-pointer shadow-2xs">
+                                <i class="fa-solid fa-check mr-1"></i>Selesai &rarr; Siap Pakai
+                            </button>
+                        </td>
+                    </tr>
+                    <?php endforeach; ?>
+                </tbody>
+            </table>
+        </div>
+        <?php endif; ?>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- BAGIAN 2: DAFTAR STOK KONTAINER KOSONG DI BLOK EMPTY (FILTER JELAS) -->
+    <!-- =================================================================== -->
+    <div id="sectionStock" class="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
+        <div class="p-4 border-b border-slate-100 space-y-3 bg-slate-50/40">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
+                <div>
+                    <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
+                        <i class="fa-solid fa-boxes-stacked text-emerald-700"></i>
+                        <span>2. Daftar Stok Kontainer Kosong (<span id="emptyCountBadge"><?= count($empty_containers) ?></span> Box)</span>
+                    </h2>
+                    <p class="text-[11px] text-slate-500">Ringkasan stok per Pelayaran &amp; daftar fisik kontainer kosong di Blok EMPTY.</p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-1.5 text-xs">
+                    <div class="flex items-center gap-1 bg-white p-1 rounded-xl border border-slate-200 flex-wrap">
+                        <button type="button" onclick="setEmptyFilter('ALL')" data-emp-filter="ALL" class="emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] font-extrabold bg-[#004b87] text-white cursor-pointer">Semua (<?= $emp_counts['ALL'] ?>)</button>
+                        <button type="button" onclick="setEmptyFilter('AVAILABLE')" data-emp-filter="AVAILABLE" class="emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-emerald-800 hover:bg-emerald-50 cursor-pointer">Siap Pakai (<?= $emp_counts['AVAILABLE'] ?>)</button>
+                        <button type="button" onclick="setEmptyFilter('RESERVED')" data-emp-filter="RESERVED" class="emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-blue-800 hover:bg-blue-50 cursor-pointer">Dipesan (<?= $emp_counts['RESERVED'] ?>)</button>
+                        <button type="button" onclick="setEmptyFilter('REPAIR')" data-emp-filter="REPAIR" class="emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-amber-800 hover:bg-amber-50 cursor-pointer">Cuci / Repair (<?= $emp_counts['REPAIR'] ?>)</button>
+                        <button type="button" onclick="setEmptyFilter('OUT')" data-emp-filter="OUT" class="emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] font-bold text-slate-600 hover:bg-slate-100 cursor-pointer">Sudah Keluar (<?= $emp_counts['OUT'] ?>)</button>
+                    </div>
+                    <div class="relative">
+                        <input type="text" id="searchEmptyInput" oninput="applyEmptyFilter()" placeholder="Cari nomor box / pelayaran..." class="pl-8 pr-3 py-1.5 bg-white border border-slate-200 rounded-xl text-xs w-48 focus:outline-none focus:ring-1 focus:ring-emerald-600">
+                        <i class="fa-solid fa-magnifying-glass text-slate-400 text-xs absolute left-2.5 top-2.5"></i>
+                    </div>
+                </div>
             </div>
 
-            <form onsubmit="submitRepositionOrder(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+            <!-- Chip Ringkas Stok per Pelayaran (Menggantikan Tabel Kuota Min/Max Terpisah) -->
+            <?php if (!empty($line_chips)): ?>
+            <div class="flex flex-wrap items-center gap-1.5 text-[10.5px]">
+                <span class="font-bold text-slate-500 mr-0.5">Stok per Pelayaran:</span>
+                <?php foreach ($line_chips as $lc):
+                    $isLow  = ($lc['min'] > 0 && $lc['avail'] < $lc['min']);
+                    $isHigh = ($lc['max'] > 0 && $lc['avail'] > $lc['max']);
+                    $chipCls = $isLow
+                        ? 'bg-amber-50 border-amber-300 text-amber-900'
+                        : ($isHigh ? 'bg-purple-50 border-purple-300 text-purple-900' : 'bg-white border-slate-200 text-slate-700');
+                ?>
+                <span class="px-2 py-0.5 rounded-lg border font-semibold <?= $chipCls ?>">
+                    <strong><?= htmlspecialchars($lc['line']) ?>:</strong>
+                    <span class="text-emerald-700 font-bold"><?= $lc['avail'] ?> Siap</span>
+                    <?php if ($lc['res'] > 0): ?> &bull; <span class="text-blue-700"><?= $lc['res'] ?> Dipesan</span><?php endif; ?>
+                    <?php if ($lc['rep'] > 0): ?> &bull; <span class="text-amber-700"><?= $lc['rep'] ?> Repair</span><?php endif; ?>
+                    <?php if ($isLow): ?> <span class="text-[9px] font-black text-amber-800">(Kurang)</span><?php elseif ($isHigh): ?> <span class="text-[9px] font-black text-purple-800">(Surplus)</span><?php endif; ?>
+                </span>
+                <?php endforeach; ?>
+            </div>
+            <?php endif; ?>
+        </div>
+
+        <div class="overflow-x-auto">
+            <table class="w-full text-left text-xs border-collapse" id="emptyStockTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
+                <thead class="bg-slate-50 text-[10px] uppercase font-extrabold text-slate-500 border-b border-slate-200">
+                    <tr>
+                        <th class="py-2.5 px-3">No. Kontainer &amp; Ukuran</th>
+                        <th class="py-2.5 px-3">Pelayaran</th>
+                        <th class="py-2.5 px-3">Lokasi Blok</th>
+                        <th class="py-2.5 px-3">Status &amp; Kondisi Fisik</th>
+                        <th class="py-2.5 px-3">Booking / Catatan</th>
+                        <th class="py-2.5 px-3 text-right">Langkah Berikutnya</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100">
+                    <?php if (empty($empty_containers)): ?>
+                    <tr><td colspan="6" class="py-6 text-center text-slate-400">Belum ada kontainer kosong tercatat.</td></tr>
+                    <?php else: foreach ($empty_containers as $ec):
+                        $cn     = strtoupper((string)$ec['container_number']);
+                        $ls     = strtoupper((string)($ec['lifecycle_state'] ?? 'AVAILABLE'));
+                        $stRaw  = strtolower((string)($ec['status'] ?? 'in_yard'));
+                        $repRow = $open_repair_by_ctr[$cn] ?? null;
+
+                        if ($stRaw === 'gate_out' || in_array($ls, ['EMPTY_GATE_OUT', 'REPOSITION_OUTBOUND'], true)) {
+                            $fKey = 'OUT';
+                            $stBadge = ['bg-slate-100 text-slate-600 border-slate-200', 'Sudah Keluar'];
+                        } elseif (in_array($ls, ['CLEANING', 'REPAIR', 'DAMAGED_HOLD', 'INSPECTION'], true) || $repRow) {
+                            $fKey = 'REPAIR';
+                            $stBadge = ['bg-amber-100 text-amber-900 border-amber-300', 'Butuh Cuci / Repair'];
+                        } elseif ($ls === 'RESERVED') {
+                            $fKey = 'RESERVED';
+                            $stBadge = ['bg-blue-50 text-[#004b87] border-blue-200', 'Dipesan Ekspor (RESERVED)'];
+                        } elseif ($ls === 'AVAILABLE') {
+                            $fKey = 'AVAILABLE';
+                            $stBadge = ['bg-emerald-50 text-emerald-800 border-emerald-300', 'Siap Pakai (AVAILABLE)'];
+                        } else {
+                            $fKey = 'ALL';
+                            $stBadge = ['bg-sky-50 text-sky-800 border-sky-200', $ls ?: 'Proses Masuk'];
+                        }
+
+                        $gradeRaw = strtoupper((string)($ec['empty_grade'] ?? 'CLEAN_AVAILABLE'));
+                        $gradeLbl = $gradeRaw === 'NEEDS_REPAIR' ? 'Rusak (Perlu Perbaikan)' : ($gradeRaw === 'NEEDS_CLEANING' ? 'Kotor (Perlu Cuci)' : 'Fisik Bersih & Layak');
+                        $slotTxt  = $ec['bay'] ? sprintf('%s-B%02d-R%02d-T%02d', $ec['block'] ?: 'EMPTY', (int)$ec['bay'], (int)$ec['row'], (int)$ec['tier']) : ($ec['block'] ?: 'OUTSIDE');
+                        $sText    = strtolower($cn . ' ' . ($ec['shipping_line'] ?? '') . ' ' . ($ec['booking_bl_number'] ?? '') . ' ' . ($ec['consignee_shipper'] ?? ''));
+                    ?>
+                    <tr class="hover:bg-slate-50/80 emp-stock-row" data-state="<?= $fKey ?>" data-search="<?= htmlspecialchars($sText) ?>">
+                        <td class="py-2.5 px-3">
+                            <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($cn) ?></div>
+                            <div class="text-[10px] text-slate-500"><?= htmlspecialchars($ec['size_type'] ?: '40FT HC') ?></div>
+                        </td>
+                        <td class="py-2.5 px-3 font-bold text-slate-800"><?= htmlspecialchars($ec['shipping_line'] ?: '-') ?></td>
+                        <td class="py-2.5 px-3 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($slotTxt) ?></td>
+                        <td class="py-2.5 px-3">
+                            <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold border <?= $stBadge[0] ?>"><?= $stBadge[1] ?></span>
+                            <div class="text-[10px] text-slate-500 mt-0.5"><?= $gradeLbl ?></div>
+                        </td>
+                        <td class="py-2.5 px-3">
+                            <div class="font-mono text-[11px] font-bold text-slate-700"><?= htmlspecialchars($ec['booking_bl_number'] ?: '-') ?></div>
+                            <div class="text-[10px] text-slate-500 truncate max-w-[180px]"><?= htmlspecialchars($ec['consignee_shipper'] ?: '-') ?></div>
+                        </td>
+                        <td class="py-2.5 px-3 text-right whitespace-nowrap">
+                            <?php if ($fKey === 'REPAIR'): ?>
+                                <button type="button" onclick="finishEmptyRepair(<?= (int)($repRow['id'] ?? 0) ?>, '<?= htmlspecialchars($cn, ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-extrabold cursor-pointer">
+                                    Selesai Cuci/Repair &rarr;
+                                </button>
+                            <?php elseif ($fKey === 'RESERVED'): ?>
+                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white text-[10.5px] font-bold inline-block">
+                                    Jemput di Gate &rarr;
+                                </a>
+                            <?php elseif ($fKey === 'AVAILABLE'): ?>
+                                <a href="#sectionRelease" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold inline-block">
+                                    Siap Dipakai Ekspor
+                                </a>
+                            <?php elseif ($stRaw === 'expected'): ?>
+                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10.5px] font-bold inline-block">
+                                    Gate-In Masuk &rarr;
+                                </a>
+                            <?php else: ?>
+                                <span class="text-[10.5px] text-slate-400 font-semibold">Selesai</span>
+                            <?php endif; ?>
+                        </td>
+                    </tr>
+                    <?php endforeach; endif; ?>
+                </tbody>
+            </table>
+        </div>
+    </div>
+
+    <!-- =================================================================== -->
+    <!-- BAGIAN 3: PERMINTAAN EKSPOR (RELEASE / STREET TURN) & REPOSISI STOK -->
+    <!-- =================================================================== -->
+    <div id="sectionRelease" class="grid grid-cols-1 xl:grid-cols-2 gap-4">
+
+        <!-- KIRI: PERMINTAAN EKSPOR & STREET TURN -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
+            <div class="flex items-center justify-between border-b border-slate-100 pb-2">
                 <div>
-                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Arah Reposisi</label>
-                    <select id="repoDir" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
-                        <option value="SURPLUS_OUT_TO_PORT">Kirim Surplus Empty ke Pelabuhan (&gt;Max)</option>
-                        <option value="DEFICIT_IN_FROM_PORT">Minta Pasokan Empty dari Pelabuhan (&lt;Min)</option>
+                    <h2 class="text-sm font-extrabold text-slate-900">3A. Permintaan Ekspor &amp; Street Turn</h2>
+                    <p class="text-[11px] text-slate-500">Alokasikan box <strong>Siap Pakai</strong> untuk Booking Ekspor (FIFO) atau setujui pemakaian ulang (Street Turn).</p>
+                </div>
+                <div class="flex items-center gap-1 text-[10px] font-bold shrink-0">
+                    <?php if ($open_ro_cnt > 0): ?><span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87] border border-blue-200"><?= $open_ro_cnt ?> Order</span><?php endif; ?>
+                    <?php if ($cand_st_cnt > 0): ?><span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-200"><?= $cand_st_cnt ?> Street Turn</span><?php endif; ?>
+                </div>
+            </div>
+
+            <!-- Release Order Terbuka / Terpenuhi -->
+            <div class="space-y-2">
+                <div class="text-[10.5px] font-extrabold uppercase text-slate-500">Order Peminjaman Box Ekspor (Release Order)</div>
+                <?php if (empty($release_orders)): ?>
+                    <div class="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">Belum ada permintaan Release Order.</div>
+                <?php else: foreach ($release_orders as $ro):
+                    $isDoneRo = ((int)$ro['qty_allocated'] >= (int)$ro['qty_requested']);
+                ?>
+                    <div class="p-2.5 rounded-xl border border-slate-200 bg-slate-50/60 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <span class="font-mono font-black text-[#004b87]"><?= htmlspecialchars($ro['ro_number']) ?></span>
+                                <span class="px-1.5 py-0.2 rounded text-[9.5px] font-bold bg-white border border-slate-200"><?= htmlspecialchars($ro['shipping_line']) ?> &bull; <?= htmlspecialchars($ro['size_type']) ?></span>
+                                <span class="font-mono font-bold <?= $isDoneRo ? 'text-emerald-700' : 'text-amber-700' ?>"><?= (int)$ro['qty_allocated'] ?>/<?= (int)$ro['qty_requested'] ?> Box</span>
+                            </div>
+                            <div class="text-[10.5px] text-slate-600 mt-0.5 truncate">
+                                <?= htmlspecialchars($ro['shipper']) ?> (Booking: <?= htmlspecialchars($ro['booking_number']) ?>)
+                                <?php if (!empty($ro['allocated_containers_csv'])): ?> &bull; Box: <strong class="text-emerald-700"><?= htmlspecialchars($ro['allocated_containers_csv']) ?></strong><?php endif; ?>
+                            </div>
+                        </div>
+                        <div class="shrink-0">
+                            <?php if (!$isDoneRo): ?>
+                                <button type="button" onclick="allocateReleaseFifo(<?= (int)$ro['id'] ?>, this)" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px] cursor-pointer">
+                                    Alokasi Box (FIFO) &rarr;
+                                </button>
+                            <?php else: ?>
+                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[10.5px] inline-block">
+                                    Siap Dijemput &rarr;
+                                </a>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; endif; ?>
+            </div>
+
+            <!-- Street Turn -->
+            <div class="space-y-2 pt-2 border-t border-slate-100">
+                <div class="text-[10.5px] font-extrabold uppercase text-slate-500">Kandidat Pakai Ulang Langsung (Street Turn: Eks-Impor &rarr; Ekspor)</div>
+                <?php if (empty($street_turns)): ?>
+                    <div class="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">Belum ada pasangan Street Turn yang cocok saat ini.</div>
+                <?php else: foreach ($street_turns as $st): ?>
+                    <div class="p-2.5 rounded-xl border border-emerald-200 bg-emerald-50/40 flex flex-col sm:flex-row sm:items-center justify-between gap-2 text-xs">
+                        <div class="min-w-0">
+                            <div class="flex items-center gap-1.5 flex-wrap">
+                                <span class="font-mono font-black text-slate-900"><?= htmlspecialchars($st['container_number']) ?></span>
+                                <span class="text-[10px] font-bold text-slate-600"><?= htmlspecialchars($st['shipping_line']) ?> &bull; <?= htmlspecialchars($st['size_type']) ?></span>
+                                <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-extrabold">Hemat Rp <?= number_format((float)$st['saved_cost_idr'], 0, ',', '.') ?></span>
+                            </div>
+                            <div class="text-[10.5px] text-slate-600 mt-0.5 truncate">
+                                Dari <?= htmlspecialchars($st['from_consignee']) ?> &rarr; <strong><?= htmlspecialchars($st['to_shipper']) ?></strong> (<?= htmlspecialchars($st['to_export_booking']) ?>)
+                            </div>
+                        </div>
+                        <div class="shrink-0">
+                            <?php if (($st['status'] ?? '') === 'CANDIDATE'): ?>
+                                <button type="button" onclick="approveStreetTurn(<?= (int)$st['id'] ?>, this)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer">
+                                    Setujui Pakai Langsung
+                                </button>
+                            <?php else: ?>
+                                <span class="px-2 py-0.5 rounded-full bg-emerald-100 text-emerald-800 text-[10px] font-extrabold">Disetujui</span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                <?php endforeach; endif; ?>
+            </div>
+        </div>
+
+        <!-- KANAN: KIRIM / MINTA STOK KE PELABUHAN (REPOSISI SEDERHANA) -->
+        <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
+            <div class="border-b border-slate-100 pb-2">
+                <h2 class="text-sm font-extrabold text-slate-900">3B. Penyeimbangan Stok (Kirim Surplus / Minta Pasokan)</h2>
+                <p class="text-[11px] text-slate-500">Kirim box kosong berlebih ke Pelabuhan Priok atau datangkan pasokan kosong via Kereta / Truk saat stok kurang.</p>
+            </div>
+
+            <form onsubmit="submitRepositionOrder(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+                <div class="sm:col-span-2">
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Arah Pergerakan</label>
+                    <select id="repoDir" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-bold text-slate-800">
+                        <option value="SURPLUS_OUT_TO_PORT">Kirim Kelebihan Box Kosong ke Pelabuhan</option>
+                        <option value="DEFICIT_IN_FROM_PORT">Minta Tambahan Box Kosong dari Pelabuhan</option>
                     </select>
                 </div>
                 <div>
@@ -482,16 +489,16 @@ $open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] =
                     </select>
                 </div>
                 <div>
-                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Moda Angkut</label>
+                    <label class="block text-[10px] font-bold text-slate-600 mb-1">Angkutan</label>
                     <select id="repoMode" class="w-full px-2.5 py-1.5 rounded-lg bg-white border border-slate-200 font-semibold">
-                        <option value="RAIL">Kereta Intermodal (Siding KA)</option>
+                        <option value="RAIL">Kereta Api (Siding KA)</option>
                         <option value="TRUCK">Truk Trailler</option>
                     </select>
                 </div>
                 <div>
                     <label class="block text-[10px] font-bold text-slate-600 mb-1">Jumlah &amp; Ukuran</label>
                     <div class="grid grid-cols-2 gap-1.5">
-                        <input type="number" id="repoQty" min="1" max="20" value="2" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono">
+                        <input type="number" id="repoQty" min="1" max="20" value="2" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold">
                         <select id="repoSize" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
                             <option value="40FT HIGH CUBE">40' HC</option>
                             <option value="20FT STANDARD">20' GP</option>
@@ -499,68 +506,72 @@ $open_ro_cnt      = count(array_filter($release_orders, fn($r) => $r['status'] =
                     </div>
                 </div>
                 <div class="flex items-end">
-                    <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold cursor-pointer">
-                        Buat Order Reposisi
+                    <button type="submit" class="w-full py-1.5 px-3 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold cursor-pointer transition">
+                        <i class="fa-solid fa-paper-plane mr-1"></i>Kirim Order Reposisi
                     </button>
                 </div>
             </form>
 
-            <div class="overflow-x-auto">
-                <table class="w-full text-left text-xs border-collapse">
-                    <thead>
-                        <tr class="bg-slate-50 text-slate-600 border-y border-slate-200 text-[10px] uppercase">
-                            <th class="py-2 px-2.5">No. Reposisi</th>
-                            <th class="py-2 px-2.5">Arah &amp; Rute</th>
-                            <th class="py-2 px-2.5">Pelayaran &amp; Moda</th>
-                            <th class="py-2 px-2.5">Jumlah / Kontainer</th>
-                            <th class="py-2 px-2.5">Status</th>
-                        </tr>
-                    </thead>
-                    <tbody class="divide-y divide-slate-100">
-                        <?php if (empty($repo_orders)): ?>
-                            <tr><td colspan="5" class="py-4 text-center text-slate-400">Belum ada order reposisi aktif.</td></tr>
-                        <?php else: foreach ($repo_orders as $rp): ?>
-                            <tr class="hover:bg-slate-50">
-                                <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($rp['repo_number']) ?></td>
-                                <td class="py-2 px-2.5">
-                                    <div class="font-bold text-slate-900"><?= htmlspecialchars($rp['origin']) ?> &rarr; <?= htmlspecialchars($rp['destination']) ?></div>
-                                    <div class="text-[10px] text-slate-500"><?= htmlspecialchars($rp['reason'] ?: $rp['direction']) ?></div>
-                                </td>
-                                <td class="py-2 px-2.5 font-semibold"><?= htmlspecialchars($rp['shipping_line']) ?> (<?= htmlspecialchars($rp['transport_mode']) ?>)</td>
-                                <td class="py-2 px-2.5 font-mono"><?= (int)$rp['qty_containers'] ?>x <?= htmlspecialchars($rp['size_type']) ?> <?= $rp['containers_csv'] ? '(' . htmlspecialchars($rp['containers_csv']) . ')' : '' ?></td>
-                                <td class="py-2 px-2.5"><span class="px-2 py-0.5 rounded-full bg-purple-100 text-purple-900 text-[10px] font-bold"><?= htmlspecialchars($rp['status']) ?></span></td>
-                            </tr>
-                        <?php endforeach; endif; ?>
-                    </tbody>
-                </table>
+            <div class="space-y-1.5">
+                <div class="text-[10.5px] font-extrabold uppercase text-slate-500">Riwayat Order Reposisi Terbaru</div>
+                <?php if (empty($repo_orders)): ?>
+                    <div class="p-3 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-[11px] text-slate-500 text-center">Belum ada order reposisi stok.</div>
+                <?php else: foreach ($repo_orders as $rp): ?>
+                    <div class="p-2 rounded-lg border border-slate-200 flex items-center justify-between gap-2 text-xs">
+                        <div class="min-w-0">
+                            <div class="font-mono font-bold text-[#004b87]"><?= htmlspecialchars($rp['repo_number']) ?> &bull; <span class="text-slate-800 font-sans"><?= htmlspecialchars($rp['shipping_line']) ?> (<?= (int)$rp['qty_containers'] ?>x <?= htmlspecialchars($rp['transport_mode']) ?>)</span></div>
+                            <div class="text-[10px] text-slate-500 truncate"><?= htmlspecialchars($rp['origin']) ?> &rarr; <?= htmlspecialchars($rp['destination']) ?></div>
+                        </div>
+                        <span class="px-2 py-0.5 rounded-full bg-purple-50 text-purple-800 border border-purple-200 text-[9.5px] font-bold shrink-0"><?= htmlspecialchars($rp['status']) ?></span>
+                    </div>
+                <?php endforeach; endif; ?>
             </div>
         </div>
+
     </div>
 
 </div>
 
 <script>
-window.switchEmptyTab = function(tab) {
-    document.querySelectorAll('.emp-pane').forEach(p => p.classList.add('hidden'));
-    document.getElementById('empPane_' + tab)?.classList.remove('hidden');
-    document.querySelectorAll('.emp-tab-btn').forEach(b => {
-        b.classList.remove('bg-[#004b87]', 'text-white');
-        b.classList.add('text-slate-700', 'hover:bg-slate-100');
+window.currentEmptyFilter = 'ALL';
+
+window.setEmptyFilter = function(mode) {
+    window.currentEmptyFilter = mode || 'ALL';
+    document.querySelectorAll('.emp-filter-btn').forEach(btn => {
+        const act = (btn.getAttribute('data-emp-filter') === window.currentEmptyFilter);
+        btn.className = 'emp-filter-btn px-2.5 py-1 rounded-lg text-[11px] cursor-pointer ' + (act ? 'font-extrabold bg-[#004b87] text-white' : 'font-bold text-slate-700 hover:bg-slate-100');
     });
-    const act = document.getElementById('empBtn_' + tab);
-    if (act) {
-        act.classList.remove('text-slate-700', 'hover:bg-slate-100');
-        act.classList.add('bg-[#004b87]', 'text-white');
+    window.applyEmptyFilter();
+};
+
+window.applyEmptyFilter = function() {
+    const q = (document.getElementById('searchEmptyInput')?.value || '').trim().toLowerCase();
+    const st = window.currentEmptyFilter || 'ALL';
+    const rows = document.querySelectorAll('.emp-stock-row');
+    let shown = 0;
+    rows.forEach(r => {
+        const okState = (st === 'ALL' || r.getAttribute('data-state') === st);
+        const okQ = (!q || (r.getAttribute('data-search') || '').includes(q));
+        const ok = (okState && okQ);
+        r.dataset.filteredOut = ok ? '0' : '1';
+        r.classList.toggle('hidden', !ok);
+        if (ok) shown++;
+    });
+    if (window.CIDPTableTools) {
+        const res = window.CIDPTableTools.apply('#emptyStockTable');
+        if (res && typeof res.shownCount === 'number') shown = res.shownCount;
     }
+    const badge = document.getElementById('emptyCountBadge');
+    if (badge) badge.textContent = shown;
 };
 
 window.finishEmptyRepair = function(repId, ctr, btn) {
     return window.cidpTriggerAction({
-        title: 'Konfirmasi Selesai Pencucian / Perbaikan Empty',
+        title: 'Selesaikan Cuci / Perbaikan Box',
         target: ctr,
-        message: 'Nyatakan kontainer kosong ' + ctr + ' lolos inspeksi pasca-perbaikan dan ubah statusnya menjadi AVAILABLE tanpa me-refresh halaman?',
-        confirmText: 'Ya, Jadikan Available',
-        cancelText: 'Tidak',
+        message: 'Nyatakan kontainer kosong ' + ctr + ' sudah bersih/selesai diperbaiki dan langsung berstatus Siap Pakai (AVAILABLE)?',
+        confirmText: 'Ya, Jadikan Siap Pakai',
+        cancelText: 'Batal',
         btn: btn,
         payload: { action: 'complete_repair_cleaning', repair_id: repId, container_number: ctr }
     });
@@ -568,11 +579,11 @@ window.finishEmptyRepair = function(repId, ctr, btn) {
 
 window.allocateReleaseFifo = function(roId, btn) {
     return window.cidpTriggerAction({
-        title: 'Picu Alokasi Otomatis Stok Empty (FIFO)',
+        title: 'Alokasikan Box Kosong untuk Ekspor',
         target: 'Release Order #' + roId,
-        message: 'Alokasikan kontainer kosong berstatus AVAILABLE tertua (FIFO) ke Release Order ini menjadi RESERVED tanpa me-refresh halaman?',
+        message: 'Pilih otomatis box kosong Siap Pakai tertua (FIFO) untuk pesanan ekspor ini agar statusnya menjadi Dipesan (RESERVED)?',
         confirmText: 'Ya, Alokasi FIFO',
-        cancelText: 'Tidak',
+        cancelText: 'Batal',
         btn: btn,
         payload: { action: 'allocate_empty_release', ro_id: roId }
     });
@@ -580,11 +591,11 @@ window.allocateReleaseFifo = function(roId, btn) {
 
 window.approveStreetTurn = function(stId, btn) {
     return window.cidpTriggerAction({
-        title: 'Picu Persetujuan Street Turn Shipping Line',
+        title: 'Setujui Street Turn (Pakai Ulang Langsung)',
         target: 'Street Turn #' + stId,
-        message: 'Setujui penggunaan langsung kontainer kosong eks-impor ini untuk Booking Ekspor (Street Turn) tanpa me-refresh halaman?',
+        message: 'Setujui kontainer kosong eks-impor ini langsung dipakai ulang untuk Booking Ekspor tanpa perlu ke pelabuhan?',
         confirmText: 'Ya, Setujui Street Turn',
-        cancelText: 'Tidak',
+        cancelText: 'Batal',
         btn: btn,
         payload: { action: 'approve_street_turn', st_id: stId }
     });
@@ -596,11 +607,11 @@ window.submitRepositionOrder = function(ev) {
     const dir  = document.getElementById('repoDir').value;
     const qty  = document.getElementById('repoQty').value;
     return window.cidpTriggerAction({
-        title: 'Picu Order Reposisi Kontainer Kosong',
+        title: 'Buat Order Reposisi Box Kosong',
         target: line + ' (' + qty + ' Box)',
-        message: 'Proses order reposisi (' + dir + ') untuk ' + line + ' tanpa me-refresh halaman?',
-        confirmText: 'Ya, Proses Reposisi',
-        cancelText: 'Tidak',
+        message: 'Kirim instruksi reposisi (' + dir + ') untuk ' + qty + ' box milik ' + line + ' sekarang?',
+        confirmText: 'Ya, Kirim Order',
+        cancelText: 'Batal',
         btn: ev.submitter,
         payload: {
             action: 'create_reposition_order',
@@ -612,4 +623,13 @@ window.submitRepositionOrder = function(ev) {
         }
     });
 };
+
+(function() {
+    const tabParam = <?= json_encode($url_tab) ?>;
+    if (tabParam === 'inspection') {
+        document.getElementById('sectionRepair')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+    } else if (tabParam === 'release' || tabParam === 'street_turn' || tabParam === 'reposition') {
+        document.getElementById('sectionRelease')?.scrollIntoView({ behavior: 'smooth', block: 'start' });
+    }
+})();
 </script>

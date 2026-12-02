@@ -1282,9 +1282,8 @@ function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
             <div><span class="text-gray-400 block">Kontainer Asal:</span><strong class="text-blue-700 font-mono">${escapeScannerHtml(matchedPallet.container_origin || '-')}</strong></div>
             <div><span class="text-gray-400 block">Berat / Status:</span><strong class="text-slate-800 font-mono">${Number(matchedPallet.gross_weight_kg || 0).toLocaleString('id-ID')} kg &bull; ${escapeScannerHtml(matchedPallet.status || 'IN_RACK')}</strong></div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                ${!isDisp ? `<button type="button" onclick="scannerDispatchPallet('${escapeScannerHtml(matchedPallet.pallet_sscc)}', this)" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-truck-delivery mr-1"></i>Dispatch Palet Keluar</button>` : ''}
                 <a href="dashboard.php?page=cfs" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center">
-                    <i class="fa-solid fa-warehouse mr-1"></i>Buka Rak di Gudang CFS
+                    <i class="fa-solid fa-warehouse mr-1"></i>Kelola Rak / Dispatch di Gudang CFS &rarr;
                 </a>
                 <a href="dashboard.php?page=twin&view=cfs" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-bold transition flex items-center">
                     <i class="fa-solid fa-cube mr-1"></i>Lihat Gudang 3D Live
@@ -1292,8 +1291,6 @@ function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
             </div>
         `;
     } else if (matchedTruck && !matchedContainer) {
-        const preT = (knownPreadviceDb || []).find(p => String(p.truck_plate || '').replace(/\s+/g,'').toUpperCase() === String(matchedTruck.license_plate || '').replace(/\s+/g,'').toUpperCase());
-        const canGateIn = preT && preT.status === 'SCHEDULED';
         ymsBadge.className = "px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800";
         ymsBadge.textContent = "ARMADA TRUK TERDAFTAR";
         logEntity = matchedTruck.company || matchedTruck.license_plate;
@@ -1304,20 +1301,17 @@ function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
             <div><span class="text-gray-400 block">Nama Pengemudi:</span><span class="text-gray-800 font-medium">${escapeScannerHtml(matchedTruck.driver_name || '-')}</span></div>
             <div><span class="text-gray-400 block">Kontainer / Berat:</span><strong class="text-amber-700 font-mono">${escapeScannerHtml(matchedTruck.container_number || '-')} &bull; ${Number(matchedTruck.weight_gross || 0).toLocaleString('id-ID')} kg</strong></div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                ${canGateIn ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preT.pre_gate_code)}', '${escapeScannerHtml(matchedTruck.container_number || preT.container_number || '')}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Kedatangan Gate-In</button>` : ''}
+                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center">
+                    <i class="fa-solid fa-archway mr-1"></i>Buka Tahap 3: Trigger Gate &rarr;
+                </a>
                 <a href="document.php?type=gate_pass&plate=${encodeURIComponent(matchedTruck.license_plate)}&container=${encodeURIComponent(matchedTruck.container_number || '')}" target="_blank" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-bold transition flex items-center">
                     <i class="fa-solid fa-print mr-1"></i>Cetak Surat Jalan A4
-                </a>
-                <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center">
-                    <i class="fa-solid fa-archway mr-1 text-[#0170b9]"></i>Buka Gerbang &amp; Timbang
                 </a>
             </div>
         `;
     } else if (matchedContainer) {
         const cnUpper = String(matchedContainer.container_number || '').toUpperCase();
         const billInfo = (unpaidBillingByCtr || {})[cnUpper] || null;
-        const preC = (knownPreadviceDb || []).find(p => String(p.container_number || '').toUpperCase() === cnUpper);
-        const canGateInC = preC && preC.status === 'SCHEDULED';
         const isCleared = String(matchedContainer.customs_status || '').toUpperCase() === 'SPPB_CLEARED';
         const billText = billInfo && Number(billInfo.amt) > 0
             ? `<span class="text-rose-700 font-bold">Rp ${Number(billInfo.amt).toLocaleString('id-ID')} (${billInfo.cnt} Faktur)</span>`
@@ -1333,17 +1327,13 @@ function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
             <div><span class="text-gray-400 block">Status Bea Cukai:</span><strong class="${isCleared ? 'text-emerald-700' : 'text-amber-700'} font-semibold">${escapeScannerHtml(matchedContainer.customs_status || 'PENDING')}</strong></div>
             <div><span class="text-gray-400 block">Status Tagihan:</span>${billText}</div>
             <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                ${canGateInC ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preC.pre_gate_code)}', '${escapeScannerHtml(cnUpper)}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Gate-In Sekarang</button>` : ''}
-                ${(billInfo && Number(billInfo.amt) > 0) ? `<button type="button" onclick="scannerPayBilling('${escapeScannerHtml(cnUpper)}', ${Number(billInfo.amt)}, this)" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-cash mr-1"></i>Lunasi Tagihan &amp; Sync Odoo</button>` : ''}
-                ${!isCleared ? `<a href="dashboard.php?page=customs" class="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-bold transition flex items-center"><i class="ti ti-shield-check mr-1"></i>Rilis Bea Cukai</a>` : ''}
-                <a href="dashboard.php?page=kontainer&search=${encodeURIComponent(matchedContainer.container_number)}&open=1" class="px-2.5 py-1 bg-white hover:bg-[#0170b9] text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-boxes-stacked mr-1 text-[#0170b9]"></i>Lacak Perjalanan
+                <a href="dashboard.php?page=kontainer&search=${encodeURIComponent(matchedContainer.container_number)}&open=1" class="px-2.5 py-1 bg-[#0170b9] hover:bg-[#004b87] text-white rounded-lg text-[11px] font-bold transition flex items-center shadow-2xs">
+                    <i class="fa-solid fa-route mr-1"></i>Lacak Kontainer &rarr;
                 </a>
-                <a href="dashboard.php?page=twin&focus_box=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-gray-950 rounded-lg text-[11px] font-bold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-cube mr-1"></i>Sorot Peta 3D Live
-                </a>
-                <a href="dashboard.php?page=billing&search=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-white hover:bg-emerald-600 text-slate-700 hover:text-white border border-slate-200 rounded-lg text-[11px] font-semibold transition flex items-center shadow-2xs">
-                    <i class="fa-solid fa-file-invoice-dollar mr-1 text-emerald-600"></i>Cek Tagihan
+                ${!isCleared ? `<a href="dashboard.php?page=customs&search=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-purple-600 hover:bg-purple-700 text-white rounded-lg text-[11px] font-bold transition flex items-center"><i class="ti ti-shield-check mr-1"></i>Tahap 6: Bea Cukai &rarr;</a>` : ''}
+                ${(billInfo && Number(billInfo.amt) > 0) ? `<a href="dashboard.php?page=billing&search=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-slate-950 rounded-lg text-[11px] font-bold transition flex items-center"><i class="ti ti-cash mr-1"></i>Tahap 7: Bayar di Billing &rarr;</a>` : ''}
+                <a href="dashboard.php?page=twin&focus_box=${encodeURIComponent(matchedContainer.container_number)}" class="px-2.5 py-1 bg-white hover:bg-slate-100 text-slate-700 border border-slate-200 rounded-lg text-[11px] font-bold transition flex items-center shadow-2xs">
+                    <i class="fa-solid fa-cube mr-1 text-amber-600"></i>Sorot Peta 3D
                 </a>
             </div>
         `;
@@ -1363,8 +1353,7 @@ function handleDecodedCode(rawText, formatName = 'AUTO', fromCamera = false) {
                 <div><span class="text-gray-400 block">Pelayaran:</span><span>${escapeScannerHtml(preAny.owner_company || '-')}</span></div>
                 <div><span class="text-gray-400 block">Rencana Blok:</span><strong class="font-mono text-slate-800">Blok ${escapeScannerHtml(preAny.target_block || 'B')} (${escapeScannerHtml(preAny.cargo_type || 'dry')})</strong></div>
                 <div class="col-span-2 pt-2 mt-1 border-t border-slate-200 flex flex-wrap gap-1.5">
-                    ${preAny.status === 'SCHEDULED' ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preAny.pre_gate_code)}', '${escapeScannerHtml(preAny.container_number)}', this)" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-[11px] font-bold transition flex items-center cursor-pointer"><i class="ti ti-barrier-block mr-1"></i>Catat Kedatangan Gate-In Sekarang</button>` : ''}
-                    <a href="dashboard.php?page=gate" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center"><i class="fa-solid fa-door-open mr-1"></i>Buka Halaman Gate</a>
+                    <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-800 text-white rounded-lg text-[11px] font-semibold transition flex items-center"><i class="fa-solid fa-door-open mr-1"></i>Lanjut ke Tahap 3: Trigger Gate-In &rarr;</a>
                 </div>
             `;
         } else {
@@ -1996,8 +1985,6 @@ function renderScanLogTable() {
         const tr = document.createElement('tr');
         tr.className = "hover:bg-slate-50/70 transition-colors";
         const safeCode = escapeScannerHtml(item.code || '');
-        const isExpected = String(item.status || '').toUpperCase() === 'EXPECTED';
-        const preMatch = (knownPreadviceDb || []).find(p => String(p.container_number || '').toUpperCase() === String(item.code || '').toUpperCase() && p.status === 'SCHEDULED');
         const dbBadge = item.dbSaved
             ? '<span class="block text-[9.5px] font-mono text-emerald-700 font-bold mt-0.5"><i class="ti ti-database-check"></i> Terekam DB</span>'
             : '<span class="block text-[9.5px] font-mono text-slate-400 mt-0.5">Menyimpan...</span>';
@@ -2019,11 +2006,10 @@ function renderScanLogTable() {
                 ${dbBadge}
             </td>
             <td class="py-2.5 px-3.5 text-right whitespace-nowrap space-x-1">
-                <button type="button" onclick="inspectFromScanLog('${safeCode}')" class="px-2 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1" title="Buka detail & tombol aksi di Inspector atas">
-                    <i class="ti ti-focus-2 text-xs"></i> Aksi
+                <button type="button" onclick="inspectFromScanLog('${safeCode}')" class="px-2 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1" title="Lihat detail hasil pindai pada panel atas">
+                    <i class="ti ti-focus-2 text-xs"></i> Detail
                 </button>
-                ${(isExpected && preMatch) ? `<button type="button" onclick="scannerTriggerGateIn('${escapeScannerHtml(preMatch.pre_gate_code)}', '${safeCode}', this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold cursor-pointer inline-flex items-center gap-1"><i class="ti ti-barrier-block text-xs"></i> Gate-In</button>` : ''}
-                <a href="dashboard.php?page=gate&ctr=${encodeURIComponent(item.code || '')}" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold inline-flex items-center" title="Proses di modul Gate"><i class="ti ti-arrow-right text-xs"></i></a>
+                <a href="dashboard.php?page=kontainer&search=${encodeURIComponent(item.code || '')}&open=1" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold inline-flex items-center" title="Lacak status kontainer"><i class="ti ti-route text-xs"></i></a>
             </td>
         `;
         tbody.appendChild(tr);
@@ -2055,112 +2041,6 @@ function toggleCameraMirror() {
     const lbl = document.getElementById('mirrorStateLabel');
     if (readerEl) readerEl.classList.toggle('cidp-flip-x', cameraFlipHorizontal);
     if (lbl) lbl.textContent = cameraFlipHorizontal ? 'Un-Mirror' : 'Normal';
-}
-
-async function scannerDispatchPallet(sscc, btn) {
-    if (window.cidpConfirm) {
-        const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Dispatch Palet CFS',
-            target: sscc,
-            message: 'Keluarkan palet ' + sscc + ' dari rak gudang CFS (status menjadi DISPATCHED)?',
-            confirmText: 'Ya, Dispatch Palet',
-            cancelText: 'Tidak',
-            tone: 'primary'
-        });
-        if (!ok) return;
-    }
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('api/cfs_action.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'dispatch_pallet', pallet_sscc: sscc })
-        });
-        const d = await res.json();
-        if (res.ok && d.success) {
-            (knownPalletsDb || []).forEach(p => {
-                if (String(p.pallet_sscc || '').includes(sscc.replace(/\D/g, '').slice(-18))) {
-                    p.status = 'DISPATCHED';
-                }
-            });
-            if (window.cidpToast) cidpToast('Palet Berhasil Di-Dispatch', d.message || 'Status palet diperbarui.', 'success');
-            handleDecodedCode(sscc, 'ACTION_UPDATED', false);
-        } else {
-            if (window.cidpToast) cidpToast('Dispatch Gagal', d.message || 'Periksa status SPPB/palet.', 'warning');
-        }
-    } catch (e) {
-        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
-}
-
-async function scannerTriggerGateIn(preCode, containerNo, btn) {
-    if (window.cidpConfirm) {
-        const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Gate-In Armada',
-            target: (preCode || '-') + ' • ' + (containerNo || '-'),
-            message: 'Catat kedatangan & buka palang Gate-In untuk kontainer ' + (containerNo || preCode) + '?',
-            confirmText: 'Ya, Proses Gate-In',
-            cancelText: 'Tidak',
-            tone: 'primary'
-        });
-        if (!ok) return;
-    }
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('api/edge_simulator.php?action=run_step&step_id=1&code=' + encodeURIComponent(preCode), { method: 'POST' });
-        const d = await res.json();
-        if (d && d.success) {
-            (knownPreadviceDb || []).forEach(p => {
-                if (p.pre_gate_code === preCode) p.status = 'ARRIVED';
-            });
-            if (window.cidpToast) cidpToast('Gate-In Berhasil', d.message || ('Kontainer ' + containerNo + ' masuk ke gerbang.'), 'success');
-            handleDecodedCode(containerNo || preCode, 'GATE_IN_OK', false);
-        } else {
-            if (window.cidpToast) cidpToast('Interlock Gate', (d && (d.error || d.message)) || 'Tertahan validasi gate.', 'warning');
-        }
-    } catch (e) {
-        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
-}
-
-async function scannerPayBilling(containerNo, amount, btn) {
-    if (window.cidpConfirm) {
-        const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Pelunasan Tagihan',
-            target: containerNo + ' • Rp ' + Number(amount || 0).toLocaleString('id-ID'),
-            message: 'Lunasi seluruh tagihan tertunggak kontainer ' + containerNo + ' dan sinkronkan otomatis ke Odoo ERP?',
-            confirmText: 'Ya, Lunasi & Sync Odoo',
-            cancelText: 'Tidak',
-            tone: 'primary'
-        });
-        if (!ok) return;
-    }
-    if (btn) btn.disabled = true;
-    try {
-        const res = await fetch('api/dryport_action.php', {
-            method: 'POST',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({ action: 'pay_invoice_smart', container_number: containerNo })
-        });
-        const d = await res.json();
-        if (res.ok && d.success) {
-            if (unpaidBillingByCtr && unpaidBillingByCtr[containerNo]) {
-                delete unpaidBillingByCtr[containerNo];
-            }
-            if (window.cidpToast) cidpToast('Tagihan Lunas & Tersinkron', d.message || 'Faktur lunas dan didorong ke Odoo.', 'success');
-            handleDecodedCode(containerNo, 'BILLING_PAID', false);
-        } else {
-            if (window.cidpToast) cidpToast('Gagal Pelunasan', d.message || 'Periksa status faktur.', 'warning');
-        }
-    } catch (e) {
-        if (window.cidpToast) cidpToast('Kesalahan Jaringan', e.message, 'error');
-    } finally {
-        if (btn) btn.disabled = false;
-    }
 }
 
 async function logCurrentScan() {

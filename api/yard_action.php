@@ -194,23 +194,33 @@ try {
             cidp_recompute_container_holds($pdo, $ctr);
         }
 
-        // LOGIKA FISIK REALISTIS: Begitu kontainer diturunkan (Lift-Off) ke Yard, truk pengantar (drop_off) langsung keluar sebagai CHASSIS KOSONG!
-        $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = 'OUT-03', gate_out_time = NOW(), weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = 'Selesai Antar -> Keluar Chassis Kosong', container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
-            ->execute([$ctr]);
+        // LOGIKA TRIGGER GATE-OUT: Begitu kontainer diturunkan (Lift-Off) ke Yard, truk pengantar menuju antrean tunggu Trigger Gate-Out (status = 'at_gate')!
+        $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
+            ->execute(["Menunggu Trigger Gate-Out (Selesai Antar {$ctr})", $ctr]);
         $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') AND status <> 'COMPLETED'")
             ->execute([$eqId, $opName, $ctr]);
+
+        if (strtoupper((string)$val['block']) === 'REEFER' && function_exists('cidp_reefer_auto_plugin')) {
+            cidp_reefer_auto_plugin($pdo, $ctr, ['source' => "Auto Lift-Off {$eqId} -> Blok REEFER"]);
+        } elseif (strtoupper((string)$val['block']) === 'CFS' && function_exists('cidp_cfs_assign_free_ramp_auto')) {
+            cidp_cfs_assign_free_ramp_auto($pdo, [
+                'container_number' => $ctr,
+                'job_type'         => 'STRIPPING',
+                'source'           => "Auto Lift-Off {$eqId} -> Gudang CFS",
+            ]);
+        }
 
         $updateEquipGps($pdo, $eqId, $val['block'], $toBay, $toRow);
         $stackFee = 325000.0;
         $invNo = accrue_billing($pdo, $ctr, "Lift-Off Alat Berat ({$eqId}) & Stacking Blok {$val['block']}", 'storage_amount', $stackFee);
 
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('STACKING', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
-            ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $val['block'], $val['bay'], $val['row'], $val['tier'], $opName, $stackFee, "Lift-Off oleh {$eqId} ({$opName}) ke {$val['code']}. Truk pengantar selesai tugas & langsung keluar sebagai chassis kosong."]);
+            ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $val['block'], $val['bay'], $val['row'], $val['tier'], $opName, $stackFee, "Lift-Off oleh {$eqId} ({$opName}) ke {$val['code']}. Truk pengantar kini menunggu konfirmasi Trigger Gate-Out."]);
 
         $state = get_live_twin_state($pdo, true);
         yard_json_out([
             'success' => true,
-            'message' => "Lift-Off selesai: {$ctr} ditumpuk di {$val['code']} oleh {$eqId}. Truk pengantar langsung keluar kosong (tugas antar selesai).",
+            'message' => "Lift-Off selesai: {$ctr} ditumpuk di {$val['code']} oleh {$eqId}. Truk pengantar kini menunggu di Trigger Gate-Out (Chassis Kosong).",
             'slot' => $val['code'],
             'gravity_warning' => $val['gravity_warning'],
             'state' => $state
@@ -225,6 +235,10 @@ try {
         $updateEquipGps($pdo, $eqId, $fromBlock, (int)$fromBay, (int)$fromRow);
         $pickFee = 250000.0;
         $invNo = accrue_billing($pdo, $ctr, "Lift-On ({$eqId}) dari {$fromStr} ke Chassis Truk Outbound", 'lolo_amount', $pickFee);
+        $pdo->prepare("UPDATE trucks SET status = 'at_gate', destination = ? WHERE container_number = ? AND job_type = 'pick_up' AND status <> 'gate_out'")
+            ->execute(["Menunggu Trigger Gate-Out (Bawa {$ctr})", $ctr]);
+        $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_TRUCK' AND status <> 'COMPLETED'")
+            ->execute([$eqId, $opName, $ctr]);
 
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, operator_name, billable_amount, notes, created_at) VALUES ('LIFT_ON_OUTBOUND', ?, ?, ?, ?, ?, ?, 'GATE_OUT', ?, ?, ?, NOW())")
             ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $opName, $pickFee, "Lift-On muat keluar oleh {$eqId} ({$opName}) dari slot {$fromStr} ke chassis truk menuju Gate-Out (Faktur {$invNo})"]);

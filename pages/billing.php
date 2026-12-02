@@ -63,8 +63,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
 
             $billing_alert = [
                 'type' => 'success',
-                'title' => 'Tahap 6 Selesai: Tagihan Terminal Lunas (PAID)',
-                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 7A: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
+                'title' => 'Tahap 7 Selesai: Tagihan Terminal Lunas (PAID)',
+                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 5: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
             ];
         } catch (Exception $e) {
             $billing_alert = ['type' => 'error', 'title' => 'Gagal Pembayaran Faktur', 'msg' => $e->getMessage()];
@@ -194,9 +194,14 @@ $billing_info = [
                 </h2>
                 <p class="text-[11px] text-slate-500">Dihitung otomatis dari selisih timestamp Event terhadap Free Time; biaya kerusakan/cuci dibebankan langsung ke pihak yang tercatat pada <strong>EIR Digital</strong>.</p>
             </div>
-            <a href="dashboard.php?page=gate" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold shrink-0">
-                Ke Rilis Gate-Out &rarr;
-            </a>
+            <div class="flex items-center gap-1.5 shrink-0">
+                <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold">
+                    Tahap 5: Lift-On Alat Berat &rarr;
+                </a>
+                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                    Tahap 8: Rilis Gate-Out &rarr;
+                </a>
+            </div>
         </div>
 
         <div class="overflow-x-auto">
@@ -691,6 +696,62 @@ $billing_info = [
                         </div>
                     </div>
                 </details>
+
+                <!-- Katalog Produk Jasa Odoo Cloud (product.product) — Gate-In Auto-Paid, Tanpa Timbangan -->
+                <div class="bg-white rounded-xl shadow-2xs border border-slate-200/80 p-3.5">
+                    <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+                        <h3 class="text-[12px] font-extrabold text-slate-900 flex items-center">
+                            <i class="fa-solid fa-boxes-stacked text-emerald-600 mr-2 text-[11px]"></i>Katalog Produk Jasa Odoo (`product.product` Live)
+                        </h3>
+                        <span class="px-2 py-0.5 rounded-full bg-emerald-50 text-emerald-800 border border-emerald-200 text-[9.5px] font-bold">
+                            Gate-In Auto-Paid &bull; Gate-Out &amp; Timbangan Rp 0
+                        </span>
+                    </div>
+                    <div class="overflow-x-auto">
+                        <table class="w-full text-left border-collapse text-[11px]">
+                            <thead>
+                                <tr class="bg-slate-50 text-slate-500 uppercase tracking-wider border-b border-slate-200/80 text-[9.5px] font-bold">
+                                    <th class="px-2.5 py-1.5">Kode SKU Odoo</th>
+                                    <th class="px-2.5 py-1.5">Nama Produk Jasa (`product.template`)</th>
+                                    <th class="px-2.5 py-1.5 text-right">Tarif Dasar</th>
+                                    <th class="px-2.5 py-1.5 text-center">Aturan Trigger Billing</th>
+                                </tr>
+                            </thead>
+                            <tbody id="odoo-products-tbody" class="divide-y divide-slate-100 text-slate-700">
+                                <tr class="bg-emerald-50/40">
+                                    <td class="px-2.5 py-1.5 font-mono font-extrabold text-emerald-700">SRV-GATE-IN</td>
+                                    <td class="px-2.5 py-1.5 font-bold text-slate-900">Jasa Gate-In Terminal</td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 50.000</td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[9.5px]">AUTO-PAID SAAT GATE-IN (OUT RP 0)</span></td>
+                                </tr>
+                                <tr>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-LOLO-20</td>
+                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">Jasa Lift-Off Peti Kemas 20ft</td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 275.000</td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">HANDLING LOLO 20FT</span></td>
+                                </tr>
+                                <tr>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-LOLO-40</td>
+                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">Jasa Lift-Off Peti Kemas 40ft</td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 425.000</td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">HANDLING LOLO 40FT</span></td>
+                                </tr>
+                                <tr>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-REEFER-DAY</td>
+                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">SRV-REEFER-DAY</td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 450.000</td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-cyan-50 text-cyan-800 font-bold text-[9.5px]">LISTRIK REEFER 380V</span></td>
+                                </tr>
+                                <tr>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-STORAGE-DAY</td>
+                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">SRV-STORAGE-DAY</td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 75.000</td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[9.5px]">SEWA PENUMPUKAN (&gt;FREE)</span></td>
+                                </tr>
+                            </tbody>
+                        </table>
+                    </div>
+                </div>
 
                 <!-- Preview Invoices Hasil Sinkronisasi -->
                 <div id="odoo-synced-box" class="bg-white rounded-xl shadow-2xs border border-slate-200/80 p-3.5">
@@ -1239,8 +1300,27 @@ $billing_info = [
                 alertBox.className = 'p-3 mb-4 rounded-xl text-xs bg-emerald-50 border border-emerald-200 text-emerald-800 flex items-start space-x-2';
                 alertMsg.innerHTML = `<strong>Sinkronisasi Selesai!</strong> Berhasil menarik ${data.synced_count} invoice ASLI dari Odoo Enterprise (${data.server_host}). Latensi: ${data.latency_ms} ms ${srcLabel}`;
 
-                reqPayload.textContent = JSON.stringify(data.request_payload, null, 2);
-                resPayload.textContent = JSON.stringify(data.response_payload, null, 2);
+                reqPayload.textContent = JSON.stringify(data.request_payload || {}, null, 2);
+                resPayload.textContent = JSON.stringify(data.response_payload || data, null, 2);
+
+                const prodTbody = document.getElementById('odoo-products-tbody');
+                if (prodTbody && Array.isArray(data.products) && data.products.length > 0) {
+                    prodTbody.innerHTML = data.products
+                        .filter(p => !/timbang|vgm/i.test(String(p.name || '')))
+                        .map(p => {
+                            const isGateIn = /gate-in|srv-gate-in/i.test(String(p.name || '') + ' ' + String(p.default_code || ''));
+                            const sku = p.default_code || (isGateIn ? 'SRV-GATE-IN' : ('PROD-' + p.id));
+                            const ruleBadge = isGateIn
+                                ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[9.5px]">AUTO-PAID SAAT GATE-IN (OUT RP 0)</span>'
+                                : '<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">LAYANAN AKTIF ODOO</span>';
+                            return `<tr class="${isGateIn ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}">
+                                <td class="px-2.5 py-1.5 font-mono font-bold ${isGateIn ? 'text-emerald-700' : 'text-slate-600'}">${sku}</td>
+                                <td class="px-2.5 py-1.5 font-bold text-slate-900">${p.name}</td>
+                                <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">${formatIDR(p.list_price || 0)}</td>
+                                <td class="px-2.5 py-1.5 text-center">${ruleBadge}</td>
+                            </tr>`;
+                        }).join('');
+                }
 
                 if (data.invoices && data.invoices.length > 0) {
                     tbody.innerHTML = data.invoices.map((inv, idx) => {
