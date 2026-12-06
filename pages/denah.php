@@ -1426,15 +1426,6 @@ foreach ($zones_data as $z) {
 </div>
             </div>
 
-            <!-- Petunjuk Navigasi Cepat Peta -->
-            <div class="mt-3 flex flex-wrap items-center justify-between text-[11px] text-slate-400">
-                <span class="flex items-center">
-                    <i class="fa-solid fa-hand-pointer mr-1.5 text-blue-400"></i>
-                    <strong>Petunjuk:</strong> Klik salah satu pin lingkaran nomor atau kotak fasilitas pada denah untuk memeriksa detail foto & spesifikasi di panel bawah.
-                </span>
-                <span class="font-mono text-slate-500">26 Hardware • 25 Fasilitas • 35 Hektar</span>
-            </div>
-
         </div>
 
     <!-- =================================================================== -->
@@ -1446,7 +1437,6 @@ foreach ($zones_data as $z) {
             <div class="flex items-center space-x-2.5">
                 <span class="w-2.5 h-2.5 rounded-full bg-blue-500 animate-pulse"></span>
                 <span class="text-xs font-bold uppercase tracking-wider text-gray-800">Inspector Lapangan &bull; Detail Terpilih</span>
-                <span class="text-[11px] text-gray-400 font-normal hidden sm:inline">(Klik fasilitas atau pin hardware pada denah untuk melihat foto & informasi)</span>
             </div>
             <span id="inspTypeBadge" class="px-2.5 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                 LIVE SOFTWARE

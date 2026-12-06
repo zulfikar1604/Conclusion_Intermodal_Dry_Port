@@ -568,9 +568,8 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-train-subway text-[#0170b9]"></i>
-                    <span>Konsolidasi Ekspor Berdasar Closing Time Kapal, Manifest &amp; Konfirmasi Pelabuhan</span>
+                    <span>Konsolidasi Ekspor &amp; Manifest Pelabuhan</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Kontainer ekspor berstatus NPE diprioritaskan muat ke Kereta/Truk sesuai <strong>Closing Time</strong> agar tidak <em>Rolled</em>; konfirmasi Gate-In di Pelabuhan Laut menutup siklus &amp; memicu billing.</p>
             </div>
             <div class="flex flex-wrap gap-1.5 shrink-0">
                 <button type="button" onclick="dispatchPortManifest('RAIL', this)" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold cursor-pointer flex items-center gap-1.5">
@@ -718,8 +717,7 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
     <!-- Form Aksi Operator Siding KA (Berjalan Tanpa Bergantung Hardware Sensor) -->
     <div class="bg-white rounded-xl p-3 border border-slate-200/80 shadow-2xs flex flex-col lg:flex-row lg:items-center justify-between gap-2.5">
         <div class="flex items-center space-x-2">
-            <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold uppercase">Eksekusi Manual Operator Siding</span>
-            <span class="text-[11px] text-slate-600">Muat / bongkar kontainer ke gerbong datar KA secara langsung bila tanpa pemicu sensor gandar otomatis:</span>
+            <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-700 border border-indigo-200 text-[10px] font-extrabold uppercase">Eksekusi Operator Siding KA</span>
         </div>
         <form method="POST" data-confirm-title="Konfirmasi Aksi Siding KA" class="flex flex-wrap items-center gap-2">
             <select name="container_number" required class="px-2.5 py-1.5 text-xs font-mono border border-slate-300 rounded-lg bg-slate-50">
@@ -969,7 +967,6 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                         Leaflet.js + OpenStreetMap
                     </span>
                 </div>
-                <p class="text-xs text-gray-500 mt-1">Pelacakan real-time <strong class="text-emerald-700">KA 2518 (Impor)</strong> &amp; <strong class="text-blue-700">KA 2519 (Ekspor)</strong> di koridor Daop 1.</p>
             </div>
 
             <!-- Toolbar Kontrol GIS & Animasi -->
@@ -1081,52 +1078,6 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                 </button>
             </div>
         </div>
-
-        <!-- Lampiran Kajian SRS: Matriks Perbandingan Moda (Collapsible agar layar operator tetap ringkas) -->
-        <details class="bg-gradient-to-r from-slate-50 via-blue-50/40 to-slate-50 rounded-xl border border-blue-100 text-xs group">
-            <summary class="p-3.5 cursor-pointer select-none flex items-center justify-between flex-wrap gap-2 list-none">
-                <h4 class="font-bold text-gray-900 flex items-center">
-                    <i class="fa-solid fa-chart-simple text-blue-600 mr-2"></i>
-                    Lampiran Kajian SRS: Analisis Kelayakan Alih Moda (KA Barang vs Truk Jalan Raya)
-                </h4>
-                <span class="text-[10px] font-semibold text-blue-700 bg-white px-2.5 py-0.5 rounded-full border border-blue-200 font-mono">Lihat Referensi SRS <i class="fa-solid fa-chevron-down ml-1 text-[9px]"></i></span>
-            </summary>
-
-            <div class="px-4 pb-4 pt-1 grid grid-cols-1 md:grid-cols-3 gap-3 text-slate-700">
-                <div class="bg-white p-3 rounded-lg border border-gray-200/80 shadow-2xs space-y-1">
-                    <div class="flex items-center justify-between">
-                        <span class="text-gray-500 font-semibold text-[11px]">Kepastian Waktu Tempuh</span>
-                        <i class="fa-solid fa-clock text-blue-600"></i>
-                    </div>
-                    <div class="text-base font-bold text-gray-900">110 Menit <span class="text-xs font-normal text-emerald-600 font-semibold">(vs 4-6 Jam Truk)</span></div>
-                    <p class="text-[10.5px] text-gray-500 leading-relaxed">
-                        KA memiliki jalur rel khusus bebas hambatan kemacetan Tol Jakarta-Cikampek &amp; Cikunir.
-                    </p>
-                </div>
-
-                <div class="bg-white p-3 rounded-lg border border-gray-200/80 shadow-2xs space-y-1">
-                    <div class="flex items-center justify-between">
-                        <span class="text-gray-500 font-semibold text-[11px]">Kapasitas Muat Sekali Jalan</span>
-                        <i class="fa-solid fa-boxes-stacked text-indigo-600"></i>
-                    </div>
-                    <div class="text-base font-bold text-gray-900">60 TEU / Rangkaian <span class="text-xs font-normal text-indigo-600 font-semibold">(Setara 60 Truk)</span></div>
-                    <p class="text-[10.5px] text-gray-500 leading-relaxed">
-                        1 lokomotif CC 206 menggantikan 30-60 unit truk trailer di jalan raya, mengurangi beban jalan Pantura.
-                    </p>
-                </div>
-
-                <div class="bg-white p-3 rounded-lg border border-gray-200/80 shadow-2xs space-y-1">
-                    <div class="flex items-center justify-between">
-                        <span class="text-gray-500 font-semibold text-[11px]">Reduksi Emisi Karbon (Green ICD)</span>
-                        <i class="fa-solid fa-leaf text-emerald-600"></i>
-                    </div>
-                    <div class="text-base font-bold text-emerald-700">-76.4% Emisi CO₂ <span class="text-xs font-normal text-gray-500">/ Ton-KM</span></div>
-                    <p class="text-[10.5px] text-gray-500 leading-relaxed">
-                        Memenuhi standar global Green Logistics &amp; ESG pelayaran internasional (Maersk, CMA CGM, ONE).
-                    </p>
-                </div>
-            </div>
-        </details>
     </div>
 
     <!-- ======================================================================= -->
@@ -1139,7 +1090,6 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                     <i class="fa-solid fa-train-track text-[#0170b9] mr-2"></i>
                     Rangkaian Gerbong Datar (Siding CIDP)
                 </h2>
-                <p class="text-xs text-gray-500 mt-0.5">Pilih sepur rel untuk melihat posisi gerbong &amp; status crane.</p>
             </div>
             <!-- Track Switcher & BAPLIE Button -->
             <div class="flex items-center space-x-2 flex-wrap gap-y-2">
@@ -1410,7 +1360,6 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                         </div>
                         <div>
                             <h3 class="text-sm font-bold text-gray-900">Frauscher Axle Counter RSR180 &amp; ACS2000</h3>
-                            <p class="text-xs text-gray-500">Sensor gandar induktif dual track &bull; Sepur Utara &amp; Sepur Selatan</p>
                         </div>
                     </div>
                     <span class="px-2.5 py-1 bg-emerald-100 text-emerald-800 text-[11px] font-bold rounded-full">
@@ -1459,13 +1408,10 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
 
                 <!-- Diagnostic Hardware Self-Test Controls -->
                 <div class="space-y-2">
-                    <button type="button" onclick="triggerAxlePassSimulation()" id="btn-axle-sim" class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-2 shadow-xs">
+                    <button type="button" onclick="triggerAxlePassSimulation()" id="btn-axle-sim" class="w-full py-2.5 px-4 bg-indigo-600 hover:bg-indigo-700 text-white font-bold rounded-xl text-xs transition-colors flex items-center justify-center space-x-2 shadow-xs cursor-pointer">
                         <i class="fa-solid fa-microchip"></i>
                         <span>Uji Diagnostik Sinyal Sensor Roda Dual Track (Self-Test)</span>
                     </button>
-                    <p class="text-[11px] text-gray-400 text-center">
-                        Uji Frauscher RSR180 Dual Track &bull; Lihat pergerakan 3D di <a href="dashboard.php?page=twin&view=rail" class="text-indigo-600 font-bold underline">Digital Twin 3D</a>.
-                    </p>
                 </div>
             </div>
         </div>
@@ -1481,7 +1427,6 @@ $wagons = !empty($wagons_outbound) ? $wagons_outbound : $wagons_inbound;
                     <i class="fa-solid fa-file-code text-[#0170b9] mr-2"></i>
                     UN/EDIFACT BAPLIE D.95B
                 </h3>
-                <p class="text-xs text-gray-500 mt-0.5">Manifest slot gerbong KA standar SMDG.</p>
             </div>
             <!-- BAPLIE Switcher & Actions -->
             <div class="flex items-center space-x-2 flex-wrap gap-y-2">

@@ -628,8 +628,7 @@ $firstRf = $active_reefers[0] ?? null;
                         <span class="text-[10px] font-mono font-extrabold text-amber-800 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200">HW-16 &bull; Termal AI</span>
                         <span class="text-[10px] font-mono font-bold <?= $latest_thermal_is_alarm ? 'text-rose-700' : 'text-slate-700' ?>">Terakhir: <?= htmlspecialchars($latest_thermal_temp) ?>°C</span>
                     </div>
-                    <p class="text-[11px] font-bold text-slate-800">Pindai Hotspot Kompresor (Batas Trip 85°C)</p>
-                    <p class="text-[10px] text-slate-500">Melebihi 85°C otomatis memicu proteksi trip solenoid MCB K3.</p>
+                    <p class="text-[11px] font-bold text-slate-800">Pindai Hotspot Kompresor (Batas 85°C)</p>
                 </div>
                 <div class="flex items-center gap-1.5 text-[10.5px]">
                     <button type="submit" name="max_temp" value="64.8" class="flex-1 py-1.5 bg-amber-600 hover:bg-amber-700 text-white font-bold rounded-lg transition cursor-pointer">
@@ -651,8 +650,7 @@ $firstRf = $active_reefers[0] ?? null;
                         <span class="text-[10px] font-mono font-extrabold text-emerald-800 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">HW-14 &bull; ATS 1.500 kVA</span>
                         <span class="text-[10px] font-mono font-bold text-emerald-700"><?= number_format($estimated_total_load_kw, 1) ?> kW Riil</span>
                     </div>
-                    <p class="text-[11px] font-bold text-slate-800">Uji Alih Daya Genset Backup (<?= $connected_plugs_count ?> Box)</p>
-                    <p class="text-[10px] text-slate-500">Backup otomatis &lt;10 detik bila suplai PLN 1.200 kVA terganggu.</p>
+                    <p class="text-[11px] font-bold text-slate-800">Uji ATS Genset Backup (<?= $connected_plugs_count ?> Box)</p>
                 </div>
                 <div class="flex items-center gap-1.5 text-[10.5px]">
                     <button type="submit" class="flex-1 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white font-bold rounded-lg transition cursor-pointer">
@@ -843,8 +841,7 @@ $firstRf = $active_reefers[0] ?? null;
             <!-- Header Rack Grid -->
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-gray-100">
                 <div>
-                    <h3 class="text-base font-bold text-gray-900">Peta 300 Soket Reefer Real-Time (380V/32A &bull; SSoT MySQL)</h3>
-                    <p class="text-xs text-gray-500 mt-0.5">10 Rak &times; 30 titik steker Marechal &bull; Klik soket kosong untuk Plug-In atau klik soket aktif untuk rincian.</p>
+                    <h3 class="text-base font-bold text-gray-900">Peta 300 Soket Reefer (380V/32A)</h3>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 text-xs font-semibold">
                     <span class="inline-flex items-center text-emerald-700 bg-emerald-50 px-2 py-1 rounded-md border border-emerald-200">
@@ -927,7 +924,6 @@ $firstRf = $active_reefers[0] ?? null;
             <div class="flex flex-col md:flex-row md:items-center justify-between gap-4 pb-4 border-b border-gray-100">
                 <div>
                     <h3 class="text-base font-bold text-gray-900">Log Suhu Kontinu 24 Jam (HACCP &amp; WHO GDP)</h3>
-                    <p class="text-xs text-gray-500 mt-0.5">Sampling 15 menit: Supply vs Return Air.</p>
                 </div>
                 <div class="flex items-center space-x-2">
                     <span class="text-xs font-bold text-gray-600">Pilih Box:</span>
@@ -1045,16 +1041,17 @@ $firstRf = $active_reefers[0] ?? null;
                 </div>
 
                 <div class="bg-white rounded-2xl p-5 border border-gray-100 shadow-sm">
-                    <div class="flex items-center space-x-3 mb-2">
-                        <div class="w-10 h-10 rounded-xl bg-red-50 text-red-700 flex items-center justify-center text-lg font-bold">
-                            <i class="fa-solid fa-fire-extinguisher"></i>
-                        </div>
-                        <div>
-                            <h4 class="font-bold text-gray-900 text-sm">Interlock K3 &amp; Hydrant</h4>
-                            <span class="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">Trip &gt;85°C + Wajib Un-Plug</span>
+                    <div class="flex items-center justify-between gap-3">
+                        <div class="flex items-center space-x-3">
+                            <div class="w-10 h-10 rounded-xl bg-red-50 text-red-700 flex items-center justify-center text-lg font-bold">
+                                <i class="fa-solid fa-fire-extinguisher"></i>
+                            </div>
+                            <div>
+                                <h4 class="font-bold text-gray-900 text-sm">Interlock K3 &amp; Hydrant</h4>
+                                <span class="text-[10px] text-blue-600 font-bold bg-blue-50 px-1.5 py-0.2 rounded border border-blue-200">Trip &gt;85°C + Wajib Un-Plug</span>
+                            </div>
                         </div>
                     </div>
-                    <p class="text-xs text-gray-600">Kontainer di Blok REEFER dengan steker 380V aktif otomatis ditahan sebelum Lift-On sampai teknisi melakukan Un-Plug.</p>
                 </div>
             </div>
         </div>

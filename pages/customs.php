@@ -222,13 +222,12 @@ $latestXray      = $recent_xray_logs[0] ?? null;
             </div>
             <div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <h1 class="text-sm sm:text-base font-extrabold text-slate-900">Bea Cukai CEISA 4.0 &amp; Rilis D/O (1 Layar Terpadu)</h1>
+                    <h1 class="text-sm sm:text-base font-extrabold text-slate-900">Bea Cukai CEISA 4.0 &amp; Rilis D/O</h1>
                     <span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">KPPBC Cikarang</span>
                     <button type="button" onclick="openVerifyStampModal()" class="px-2 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 hover:bg-blue-100 text-[#004b87] border border-blue-200 cursor-pointer">
                         <i class="fa-solid fa-certificate mr-1"></i>Stempel BSrE
                     </button>
                 </div>
-                <p class="text-[11px] text-slate-500">Evaluasi jalur pabean (Hijau/Merah), pemindaian <strong>Gantry X-Ray 6 MeV (HW #19)</strong>, pengesahan LHP Behandle, rilis e-D/O, dan pantau <strong>Smart GPS E-Seal (HW #26)</strong>.</p>
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
@@ -281,34 +280,14 @@ $latestXray      = $recent_xray_logs[0] ?? null;
         </div>
     </div>
 
-    <!-- PITA ALUR MUDAH BEA CUKAI (3 LANGKAH JELAS) -->
-    <div class="bg-white rounded-xl border border-slate-200 shadow-2xs px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div class="flex flex-wrap items-center gap-1.5">
-            <span class="font-black text-[#004b87] uppercase tracking-wider mr-1"><i class="fa-solid fa-route text-orange-500 mr-1"></i>Alur Jelas:</span>
-            <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-bold">1. Analisis Risiko CEISA (Hijau / Merah)</span>
-            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-            <span class="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-bold">2. Jika Merah: Scan Gantry X-Ray 6 MeV / LHP Blok E</span>
-            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-            <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold">3. SPPB &amp; Rilis D/O &rarr; Lanjut Billing &amp; Gate-Out</span>
-        </div>
-        <div class="flex items-center gap-2 text-[10.5px] font-bold">
-            <a href="#sectionXrayBehandle" class="text-rose-700 hover:underline"><i class="fa-solid fa-x-ray mr-1"></i>Ke X-Ray (HW #19)</a>
-            <span class="text-slate-300">|</span>
-            <a href="#sectionEsealHardware" class="text-[#0170b9] hover:underline"><i class="fa-solid fa-lock mr-1"></i>Ke E-Seal (HW #26)</a>
-        </div>
-    </div>
-
-    <!-- ===================================================================== -->
-    <!-- BAGIAN 1: DAFTAR TUNGGAL KONTAINER, JALUR PABEAN, LHP & RILIS D/O     -->
-    <!-- ===================================================================== -->
+    <!-- BAGIAN 1: DAFTAR TUNGGAL KONTAINER, JALUR PABEAN, LHP & RILIS D/O -->
     <div id="sectionCustomsDocs" class="bg-white rounded-2xl border border-slate-200 shadow-2xs overflow-hidden">
         <div class="p-4 border-b border-slate-100 flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 bg-slate-50/40">
             <div>
                 <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-list-check text-[#0170b9]"></i>
-                    <span>1. Daftar Dokumen Pabean &amp; Rilis SPPB / D/O (<span id="displayedCount"><?= $total_docs ?></span> Box)</span>
+                    <span>1. Dokumen Pabean &amp; Rilis D/O (<span id="displayedCount"><?= $total_docs ?></span> Box)</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Semua aksi pabean (Evaluasi CEISA, LHP Behandle, Cetak SPPB A4, Rilis D/O, dan NHI P2) berada dalam satu tabel ini.</p>
             </div>
 
             <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -460,9 +439,8 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200">
                         <i class="fa-solid fa-radiation mr-1"></i>HARDWARE #19 &bull; ZONA 5 BLOK E
                     </span>
-                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900">2. Gantry X-Ray 6 MeV &amp; 4 Bay Behandle Fisik</h2>
+                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900">2. Gantry X-Ray 6 MeV &amp; Behandle Fisik</h2>
                 </div>
-                <p class="text-[11px] text-slate-500 mt-0.5">Pilih kontainer (prioritas Jalur Merah) lalu klik <strong>Pindai X-Ray</strong>. Hasil pemindaian langsung tercatat ke CEISA 4.0 &amp; menentukan Jalur Merah atau rilis SPPB.</p>
             </div>
 
             <!-- Kartu Presentasi Hardware #19 -->
@@ -624,10 +602,9 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                     <img src="assets/img/hardware/converted/item_26.png" alt="Smart GPS E-Seal JT701" class="w-12 h-12 object-contain bg-slate-50 rounded-xl p-1 border border-slate-200 shrink-0" />
                     <div>
                         <div class="flex items-center gap-1.5">
-                            <h3 class="text-sm font-extrabold text-slate-900">3. Smart GPS E-Seal (Jointech JT701)</h3>
-                            <span class="px-2 py-0.2 rounded bg-blue-50 text-[#0170b9] border border-blue-200 text-[9.5px] font-mono font-bold">Hardware #26</span>
+                            <h3 class="text-sm font-extrabold text-slate-900">3. Smart GPS E-Seal (JT701)</h3>
+                            <span class="px-2 py-0.2 rounded bg-blue-50 text-[#0170b9] border border-blue-200 text-[9.5px] font-mono font-bold">HW #26</span>
                         </div>
-                        <p class="text-[11px] text-slate-500">Kunci segel elektronik pengawasan PLP Pelabuhan Tj. Priok &harr; Cikarang Dry Port (54,8 km).</p>
                     </div>
                 </div>
                 <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold shrink-0">Geofence Aktif</span>

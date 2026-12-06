@@ -146,12 +146,11 @@ $totalExceptions = count($cidpExceptions);
             </div>
             <div>
                 <div class="flex items-center gap-2 flex-wrap">
-                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Pusat Pengecualian Operasional (Daftar Tindakan Terpadu)</h2>
+                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900">Pusat Pengecualian Operasional</h2>
                     <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold <?= $totalExceptions > 0 ? 'bg-rose-600 text-white' : 'bg-emerald-100 text-emerald-800' ?>">
                         <?= $totalExceptions ?> Item Aktif
                     </span>
                 </div>
-                <p class="text-[11px] text-slate-500">Menyatukan Customs Hold, Tagihan Belum Lunas, Alarm Reefer, Antrean/Anomali Gate, &amp; Kegagalan Integrasi dalam satu prioritas tindakan.</p>
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-[11px] font-bold shrink-0">

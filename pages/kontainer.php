@@ -244,37 +244,6 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
         </div>
     </div>
 
-    <!-- RINGKASAN ALUR STATUS KONTAINER ISI & KOSONG (PANDUAN PELACAKAN) -->
-    <div class="grid grid-cols-1 xl:grid-cols-2 gap-2.5 mb-2.5 text-xs">
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
-            <div class="font-extrabold text-[#004b87] flex items-center justify-between">
-                <span><i class="fa-solid fa-box mr-1"></i>Alur Status Kontainer Isi (Impor &amp; Ekspor)</span>
-                <span class="text-[10px] font-mono text-slate-500">HOLD memblokir Gate-Out</span>
-            </div>
-            <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                <span class="px-2 py-0.5 rounded bg-slate-100 text-slate-700">Pre-Gate</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-800">Gate-In</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">Di Yard</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-rose-50 text-rose-800 border border-rose-200">Hold &rightleftarrows; Siap Keluar</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-emerald-50 text-emerald-800">Gate-Out / Kereta</span>
-            </div>
-        </div>
-        <div class="bg-white rounded-xl p-3 border border-slate-200 shadow-2xs space-y-1.5">
-            <div class="font-extrabold text-emerald-800 flex items-center justify-between">
-                <span><i class="fa-solid fa-box-open mr-1"></i>Alur Status Kontainer Kosong (Depo Empty)</span>
-                <a href="dashboard.php?page=empty_depot" class="text-[10.5px] text-[#0170b9] hover:underline">Buka Depo Kosong &rarr;</a>
-            </div>
-            <div class="flex flex-wrap items-center gap-1 text-[10.5px] font-bold">
-                <span class="px-2 py-0.5 rounded bg-sky-50 text-sky-900">Gate-In Empty</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-indigo-50 text-indigo-900">Inspeksi EIR</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-900">Cuci / Perbaikan</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-900">Tersedia</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87]">Reserved</span><span>&rarr;</span>
-                <span class="px-2 py-0.5 rounded bg-purple-50 text-purple-900">Gate-Out / Reposisi</span>
-            </div>
-        </div>
-    </div>
-
     <!-- 4 KPI Summary Cards (Compact Executive Grid) -->
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-2.5">
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-orange-200 transition-all flex items-center justify-between">
@@ -371,9 +340,9 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
     <?php if (!empty($expected_containers)): ?>
     <!-- RINGKASAN READ-ONLY ANTREAN PRE-GATE EKSTERNAL (TANPA TRIGGER DI HALAMAN PELACAKAN) -->
     <div class="bg-slate-50 rounded-xl px-3.5 py-2 border border-slate-200 flex flex-wrap items-center justify-between gap-2 text-xs mb-2.5">
-        <div class="flex items-center gap-2 text-slate-700">
+        <div class="flex items-center gap-2 text-slate-700 font-bold">
             <i class="fa-solid fa-circle-info text-[#0170b9]"></i>
-            <span>Terdapat <strong><?= count($expected_containers) ?> kontainer</strong> berstatus <code>expected</code> masih menunggu kedatangan di luar terminal. Proses masuk dilakukan khusus di modul Gate-In / Appointment.</span>
+            <span><?= count($expected_containers) ?> Kontainer Pre-Gate (expected)</span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 text-[11px]">
             <a href="dashboard.php?page=trucking" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-blue-50 text-[#004b87] font-bold">Tahap 2: Appointment Truk</a>
@@ -414,8 +383,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                     <tr data-empty-row>
                         <td colspan="7" class="py-8 px-4 text-center text-slate-500">
                             <i class="fa-solid fa-boxes-stacked text-2xl text-slate-300 mb-2 block"></i>
-                            <strong class="text-slate-800 block">Di Dalam Terminal Saat Ini Kosong (0 Kontainer)</strong>
-                            <span class="text-xs text-slate-500">Seluruh <strong><?= count($expected_containers) ?> kontainer Pre-Advice</strong> masih berada di luar gerbang. Silakan mulai dari <a href="dashboard.php?page=trucking" class="text-[#0170b9] font-bold underline">Tahap 2: Appointment Truk</a> atau <a href="dashboard.php?page=gate#gateTriggerSection" class="text-[#0170b9] font-bold underline">Tahap 3: Gate-In</a>.</span>
+                            <strong class="text-slate-800 block">Belum Ada Kontainer di Dalam Terminal (<?= count($expected_containers) ?> di Pre-Gate)</strong>
                         </td>
                     </tr>
                     <?php endif; ?>

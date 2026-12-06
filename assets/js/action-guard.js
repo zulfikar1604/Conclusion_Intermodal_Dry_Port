@@ -415,6 +415,7 @@
         const active = {};
         const groups = [
             { fn: 'switchGateTab', sel: '.gate-tab-content:not(.hidden), .tab-content:not(.hidden)' },
+            { fn: 'switchBillingTab', sel: '.tab-content:not(.hidden)' },
             { fn: 'switchCustomsTab', sel: '.customs-tab-content:not(.hidden)' },
             { fn: 'switchReeferTab', sel: '.reefer-tab-content:not(.hidden)' },
             { fn: 'switchSettingsTab', sel: '.settings-tab-content:not(.hidden)' },

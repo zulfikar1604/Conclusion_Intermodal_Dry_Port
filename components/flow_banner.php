@@ -136,11 +136,6 @@ if (!$__cur) return;
             <?php endif; ?>
         </div>
     </div>
-    <?php if (!empty($__cur['focus'])): ?>
-    <div class="px-2.5 py-1 rounded-lg bg-blue-50/70 border border-blue-100 text-[10.5px] text-slate-700 flex items-center justify-between gap-2">
-        <span><i class="fa-solid fa-compass text-[#0170b9] mr-1"></i><strong>Tugas Khusus Halaman Ini:</strong> <?= htmlspecialchars($__cur['focus']) ?></span>
-    </div>
-    <?php endif; ?>
 </section>
 <script>
 window.cidpSeedScenario = function(populate, btn) {

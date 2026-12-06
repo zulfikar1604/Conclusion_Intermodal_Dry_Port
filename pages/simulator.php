@@ -112,9 +112,8 @@ require_once __DIR__ . '/layout_master.php';
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 mb-2">
                 <span class="text-xs font-bold text-gray-700 uppercase tracking-wider flex items-center">
                     <i class="fa-solid fa-compass-drafting text-[#0170b9] mr-2"></i>
-                    Sudut Pandang Kamera (CAD &amp; Operasional)
+                    Sudut Pandang Kamera
                 </span>
-                <span class="text-[11px] text-gray-400 hidden sm:inline">Pilih sudut kamera untuk inspeksi atau gunakan zoom dock di kanvas 3D</span>
             </div>
             <div class="flex flex-wrap items-center gap-1.5" id="cameraPresetsToolbar">
                 <!-- CAD / Mode Khusus -->

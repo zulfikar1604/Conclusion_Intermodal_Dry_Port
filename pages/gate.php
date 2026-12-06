@@ -626,11 +626,11 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         </div>
     </div>
 
-    <!-- Toolbar Navigasi Tahap & Utilitas Gerbang (Khusus Tahap 3 Gate-In & Tahap 8 Gate-Out) -->
+    <!-- Toolbar Navigasi Tahap & Utilitas Gerbang -->
     <div class="bg-white rounded-xl px-3 py-2 border border-slate-200/80 shadow-2xs flex flex-wrap items-center justify-between gap-2 mb-2.5">
         <div class="flex items-center space-x-2">
             <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-            <span class="text-[11px] font-bold text-slate-700">Fokus Halaman Ini: <span class="text-[#004b87]">Khusus Eksekusi Trigger Gate-In (Tahap 3) &amp; Pencocokan Gate-Out (Tahap 8)</span></span>
+            <span class="text-xs font-extrabold text-slate-900">Gate-In &amp; Gate-Out</span>
         </div>
         <div class="flex flex-wrap items-center gap-1.5">
             <a href="dashboard.php?page=trucking" class="px-2.5 py-1 bg-[#0170b9] hover:bg-[#004b87] text-white rounded-lg text-[11px] font-bold transition flex items-center space-x-1.5 shadow-2xs" title="Pilih atau jadwalkan armada truk di Tahap 2 Appointment Truk">
@@ -651,17 +651,17 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         </div>
     </div>
 
-    <!-- Tab Navigation (3 Sub-Halaman Operasional Fokus: Monitoring Arus, Interactive OCR Dinamis, & DCSA Event Log) -->
+    <!-- Tab Navigation -->
     <div class="bg-white rounded-xl p-1 border border-slate-200/80 shadow-2xs flex flex-wrap gap-1 mb-2.5">
-        <button onclick="switchGateTab('tab-simulasi')" id="btn-tab-simulasi" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-bold transition-all text-white bg-gradient-to-r from-orange-500 to-orange-600 shadow-xs shadow-orange-500/20 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button type="button" onclick="switchGateTab('tab-simulasi')" id="btn-tab-simulasi" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-bold text-white bg-[#d9531e] shadow-xs flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-tower-broadcast text-[11px]"></i>
             <span>Monitoring Arus Gerbang</span>
         </button>
-        <button onclick="switchGateTab('tab-ocr-iso')" id="btn-tab-ocr-iso" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button type="button" onclick="switchGateTab('tab-ocr-iso')" id="btn-tab-ocr-iso" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-camera-retro text-[11px]"></i>
             <span>Interactive OCR &amp; ISO 6346</span>
         </button>
-        <button onclick="switchGateTab('tab-dcsa')" id="btn-tab-dcsa" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 flex items-center justify-center space-x-1.5 cursor-pointer">
+        <button type="button" onclick="switchGateTab('tab-dcsa')" id="btn-tab-dcsa" class="tab-btn flex-1 min-w-[140px] py-2 px-3 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-satellite-dish text-[11px]"></i>
             <span>DCSA Event Log</span>
         </button>
@@ -778,15 +778,12 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         }
         ?>
         <div id="gateTriggerSection" class="bg-white rounded-2xl p-5 border border-slate-200 shadow-2xs space-y-4">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-3 border-b border-slate-100">
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                 <div>
                     <h3 class="text-base font-extrabold text-slate-900 flex items-center gap-2">
                         <i class="fa-solid fa-bolt text-amber-500"></i>
-                        <span>Meja Tunggal Eksekusi Gate (Jalur 1: Gate-In Masuk &bull; Jalur 2: Gate-Out Keluar)</span>
+                        <span>Eksekusi Gate-In &amp; Gate-Out</span>
                     </h3>
-                    <p class="text-xs text-slate-500">
-                        <strong>1 Halaman = 1 Tugas Khusus:</strong> Pilih armada di <a href="dashboard.php?page=trucking" class="font-bold text-[#0170b9] underline">Tahap 2: Appointment Truk</a> &rarr; konfirmasi masuk di <strong>Gate-In</strong> &rarr; bongkar/muat di <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="font-bold text-[#0170b9] underline">Tahap 5: Alat Berat</a> &rarr; setelah selesai otomatis siap <strong>Gate-Out</strong> di sini.
-                    </p>
                 </div>
                 <div class="flex items-center gap-2 shrink-0 flex-wrap">
                     <span class="px-3 py-1.5 rounded-xl bg-blue-50 text-[#004b87] border border-blue-200 text-xs font-extrabold">
@@ -981,9 +978,8 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                                 <tbody class="divide-y divide-slate-100">
                                     <?php if (empty($waiting_gate_out_trucks)): ?>
                                         <tr>
-                                            <td colspan="3" class="py-4 px-3 text-center text-slate-500 leading-relaxed">
-                                                <div class="font-bold text-slate-700">Belum ada armada menunggu di Gate-Out.</div>
-                                                <div class="text-[10.5px] text-slate-500 mt-0.5">Truk hanya muncul di sini <strong>setelah selesai bongkar/ambil (Lift-Off / Rampa LCL)</strong> atau <strong>selesai Lift-On</strong>.</div>
+                                            <td colspan="3" class="py-4 px-3 text-center text-slate-500">
+                                                <div class="font-bold text-slate-700">Belum ada armada siap Gate-Out.</div>
                                             </td>
                                         </tr>
                                     <?php else: foreach ($waiting_gate_out_trucks as $wTrk):
@@ -1275,8 +1271,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                         <i class="fa-solid fa-road"></i>
                     </span>
                     <div>
-                        <h3 class="text-sm font-extrabold text-slate-900">Monitor Telemetri Plaza Gate 10 Lajur (6 Gate-In &amp; 4 Gate-Out)</h3>
-                        <p class="text-[11px] text-slate-500">Status palang barrier, kamera ANPR/OCR ISO 6346, serta beban VGM SOLAS 80T secara real-time per lajur.</p>
+                        <h3 class="text-sm font-extrabold text-slate-900">Plaza Gate 10 Lajur</h3>
                     </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
@@ -1520,8 +1515,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                         Sinkron Database MySQL Aktif
                     </span>
                 </div>
-                <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">Portal Kamera OCR Kontainer, ANPR Plat Truk &amp; Kalkulator ISO 6346</h2>
-                <p class="text-xs text-slate-600">Pilih kontainer/truk aktif langsung dari database lapangan, uji deteksi stiker rusak/anomali Pre-Advice, atau ketik nomor kontainer bebas.</p>
+                <h2 class="text-lg sm:text-xl font-extrabold tracking-tight text-slate-900">OCR Kontainer, ANPR &amp; ISO 6346</h2>
             </div>
             <div class="flex flex-wrap items-center gap-2 flex-shrink-0">
                 <button type="button" onclick="refreshOcrCatalogFromLiveDb()" id="btnSyncOcrDb" class="px-3.5 py-2 bg-blue-50 hover:bg-blue-100 text-[#0170b9] border border-blue-200 font-bold rounded-xl text-xs transition flex items-center gap-1.5 cursor-pointer" title="Tarik data kontainer &amp; antrean truk terbaru dari database">
@@ -1541,9 +1535,8 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 <div>
                     <span class="text-xs font-extrabold text-slate-800 uppercase tracking-wider flex items-center gap-1.5">
                         <i class="fa-solid fa-database text-[#0170b9]"></i>
-                        <span>Katalog Sampel OCR &amp; ANPR Dinamis (Live Database CIDP)</span>
+                        <span>Katalog OCR &amp; ANPR</span>
                     </span>
-                    <span class="text-[11px] text-slate-500 block mt-0.5">Klik salah satu kontainer/armada di bawah untuk memindai pintu kontainer, plat nomor, segel, &amp; rumus Modulo-11 secara otomatis.</span>
                 </div>
 
                 <!-- Kotak Pencarian Cepat -->
@@ -1697,9 +1690,8 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                         <div>
                             <h3 class="text-base font-bold text-gray-900 flex items-center">
                                 <i class="fa-solid fa-calculator text-[#0170b9] mr-2"></i>
-                                Kalkulator Standar ISO 6346 &amp; Simulator Salah Baca OCR
+                                Kalkulator ISO 6346
                             </h3>
-                            <p class="text-xs text-gray-500 mt-0.5">Validasi matematis algoritma Modulo-11 dengan pembobotan eksponensial 2<sup>i</sup> secara real-time</p>
                         </div>
                         <span id="iso-badge-status" class="px-3 py-1 bg-emerald-100 text-emerald-800 rounded-full font-bold text-xs self-start sm:self-auto flex items-center space-x-1">
                             <i class="fa-solid fa-circle-check"></i>
@@ -2114,22 +2106,6 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 </div>
                 <pre id="edifact-raw-text" class="font-mono text-xs text-emerald-300 leading-relaxed overflow-x-auto whitespace-pre selection:bg-blue-600 selection:text-white max-h-64"></pre>
             </div>
-
-            <!-- Segment Legend & Technical Explanation -->
-            <div class="bg-blue-50/60 border border-blue-100 rounded-xl p-4 text-xs space-y-2">
-                <h4 class="font-bold text-gray-900 flex items-center">
-                    <i class="fa-solid fa-circle-info text-blue-600 mr-1.5"></i>
-                    Struktur Segmen Standar SMDG CODECO D.95B:
-                </h4>
-                <div class="grid grid-cols-1 md:grid-cols-2 gap-2 text-[11px] text-gray-600 font-mono">
-                    <div><b class="text-blue-800 font-bold">UNA:+.? '</b> — Service String Advice (delimiter format)</div>
-                    <div><b class="text-blue-800 font-bold">UNB+UNOA:2</b> — Interchange Header (Sender, Receiver, Jam)</div>
-                    <div><b class="text-blue-800 font-bold">BGM+34</b> — 34 = Gate In Confirmation Report</div>
-                    <div><b class="text-blue-800 font-bold">TDT+20</b> — Inland Truck Details & Nomor Polisi</div>
-                    <div><b class="text-blue-800 font-bold">EQD+CN</b> — Equipment Details (No Kontainer & Tipe ISO)</div>
-                    <div><b class="text-blue-800 font-bold">MEA+WT</b> — Measurement (Verified Gross Mass / VGM SOLAS)</div>
-                </div>
-            </div>
         </div>
 
         <!-- Footer Actions -->
@@ -2292,12 +2268,12 @@ function printGateRekap() {
 
 // Tab Switching Logic (Executive Pill Buttons Aligned with Sidebar)
 function switchGateTab(tabId) {
-    const activeClasses = ['text-white', 'bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'shadow-xs', 'shadow-orange-500/20', 'font-bold'];
-    const inactiveClasses = ['text-slate-600', 'font-medium', 'hover:text-orange-600', 'hover:bg-orange-50/70'];
+    const activeClasses = ['text-white', 'bg-[#d9531e]', 'shadow-xs', 'font-bold'];
+    const inactiveClasses = ['text-slate-600', 'font-medium', 'hover:bg-slate-100'];
 
     document.querySelectorAll('.tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.tab-btn').forEach(btn => {
-        btn.classList.remove(...activeClasses);
+        btn.classList.remove(...activeClasses, 'bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'hover:text-orange-600', 'hover:bg-orange-50/70');
         btn.classList.add(...inactiveClasses);
     });
 
@@ -2306,8 +2282,8 @@ function switchGateTab(tabId) {
 
     const activeBtn = document.getElementById('btn-' + tabId);
     if (activeBtn) {
+        activeBtn.classList.remove(...inactiveClasses, 'hover:text-orange-600', 'hover:bg-orange-50/70');
         activeBtn.classList.add(...activeClasses);
-        activeBtn.classList.remove(...inactiveClasses);
     }
 }
 

@@ -101,9 +101,6 @@ $initTools = array_map(static fn($d) => [
                     <h2 class="text-xl sm:text-2xl font-extrabold text-slate-900 tracking-tight">
                         Apa yang ingin Anda tanyakan hari ini?
                     </h2>
-                    <p class="text-xs sm:text-sm text-slate-500 max-w-lg mx-auto">
-                        Bebas tanya topik umum apa saja, telusuri Google real-time, analisis grafik, atau jalankan perintah terminal CIDP.
-                    </p>
                 </div>
 
                 <div class="flex flex-wrap items-center justify-center gap-2 max-w-xl mx-auto pt-1">

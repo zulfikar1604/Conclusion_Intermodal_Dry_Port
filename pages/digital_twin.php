@@ -113,9 +113,6 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
             <h1 class="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-1">
                 Dashboard Digital Twin 3D <span class="text-[#0170b9]">WebGL</span> &amp; <span class="text-orange-600">Monitoring Real-Time</span>
             </h1>
-            <p class="text-xs text-slate-500 mt-0.5 max-w-3xl leading-relaxed">
-                Pusat pantau spasial 3D berbasis <strong>Three.js &amp; WebGL</strong> (<em>Event-Driven</em>): alat berat, truk, dan palang gate bergerak murni merespons transaksi nyata yang dijalankan di modul <strong>Gate, Yard, CFS, Bea Cukai, Rail, dan Billing</strong>.
-            </p>
         </div>
 
         <!-- Right Quick Controls: Pure Control Tower Telemetry Actions (Read-Only) -->
@@ -206,10 +203,9 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
             </span>
             <div>
                 <div class="font-extrabold text-slate-800 flex items-center gap-2 flex-wrap">
-                    <span>Injeksi Data Gerak 15 Armada &amp; MHE (Yard &amp; Gudang CFS)</span>
+                    <span>Injeksi Data Gerak 15 Armada &amp; MHE</span>
                     <span class="px-2 py-0.2 rounded text-[9.5px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">POST /api/ingest_event.php</span>
                 </div>
-                <div class="text-[11px] text-slate-500">Pilih unit (Reach Stacker, E-RTG, Forklift Gudang, atau Shuttle) lalu kirim instruksi koordinat atau aksi fisik.</div>
             </div>
         </div>
 
@@ -475,7 +471,6 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         </span>
                         <div>
                             <h3 class="text-xs font-extrabold text-slate-900 uppercase tracking-wider">Work Queues &mdash; Antrean Alat Berat</h3>
-                            <p class="text-[10px] text-slate-500">Klik unit atau tugas untuk fokus kamera 3D &amp; detail kontainer</p>
                         </div>
                     </div>
                     <span id="tosTotalQueueMoves" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-slate-100 text-slate-700 border border-slate-200">

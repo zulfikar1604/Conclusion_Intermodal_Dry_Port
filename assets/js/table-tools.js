@@ -17,6 +17,8 @@
         });
     }
 
+    let _cidpBootSkippingGrid = false;
+
     function parseLimit(selectEl) {
         if (!selectEl) return Infinity;
         const val = String(selectEl.value || 'all').toLowerCase();
@@ -80,7 +82,7 @@
             }
         }
 
-        if (isGridMounted && typeof window.CIDPGrid.refreshForTable === 'function') {
+        if (isGridMounted && !opts.skipGridRefresh && !_cidpBootSkippingGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
             window.CIDPGrid.refreshForTable(table);
         }
 
@@ -93,16 +95,22 @@
             if (sel.dataset.limitBound === '1') return;
             sel.dataset.limitBound = '1';
 
-            const run = function () {
+            const run = function (isInitial) {
                 const cbName = sel.dataset.limitCallback;
                 if (cbName && typeof window[cbName] === 'function') {
-                    window[cbName]();
+                    const prevSkip = _cidpBootSkippingGrid;
+                    _cidpBootSkippingGrid = !!isInitial;
+                    try {
+                        window[cbName]();
+                    } finally {
+                        _cidpBootSkippingGrid = prevSkip;
+                    }
                 } else {
-                    apply(sel.dataset.limitTarget, { selectEl: sel });
+                    apply(sel.dataset.limitTarget, { selectEl: sel, skipGridRefresh: !!isInitial });
                 }
             };
 
-            sel.addEventListener('change', run);
+            sel.addEventListener('change', function () { run(false); });
 
             const table = document.querySelector(sel.dataset.limitTarget);
             if (table) {
@@ -123,7 +131,7 @@
             }
 
             // Apply initial limit cleanly on page load
-            run();
+            run(true);
         });
     }
 

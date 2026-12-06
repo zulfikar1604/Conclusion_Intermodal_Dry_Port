@@ -17,42 +17,42 @@ $yard_info = [
 // Data KPI Yard Lapangan 15 Ha
 $yard_kpis = [
     [
-        'label' => 'Total Kapasitas Lapangan',
+        'label' => 'Kapasitas Yard',
         'val' => '15.000',
         'unit' => 'TEUs',
-        'sub' => 'Kawasan Yard 15 Hektar',
+        'sub' => 'Yard 15 Hektar',
         'icon' => 'fa-cubes-stacked',
         'color' => 'blue'
     ],
     [
-        'label' => 'Okupansi Lapangan (Yard Density)',
+        'label' => 'Okupansi Yard',
         'val' => '68,4%',
         'unit' => '(10.260 TEUs)',
-        'sub' => 'Batas Optimal: Max 75%',
+        'sub' => 'Batas Max 75%',
         'icon' => 'fa-chart-pie',
         'color' => 'emerald'
     ],
     [
-        'label' => 'Rasio Reshuffle (Unproductive Moves)',
+        'label' => 'Rasio Reshuffle',
         'val' => '4,2%',
         'unit' => 'Rasio CRP',
-        'sub' => 'Target Operasional: < 8%',
+        'sub' => 'Target < 8%',
         'icon' => 'fa-arrows-rotate',
         'color' => 'purple'
     ],
     [
-        'label' => 'Rata-rata Dwell Time',
+        'label' => 'Dwell Time',
         'val' => '3,1',
         'unit' => 'Hari',
-        'sub' => 'Kawasan Pabean Dry Port',
+        'sub' => 'Kawasan Pabean',
         'icon' => 'fa-clock-rotate-left',
         'color' => 'amber'
     ],
     [
-        'label' => 'Armada Alat & MHE Aktif (RTK)',
+        'label' => 'Armada MHE',
         'val' => '15',
         'unit' => 'Unit MHE',
-        'sub' => 'RS, E-RTG, Forklift & Shuttle',
+        'sub' => 'RS, RTG, FL & TT',
         'icon' => 'fa-truck-monster',
         'color' => 'cyan'
     ]
@@ -401,10 +401,9 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 </span>
                 <div>
                     <div class="flex items-center gap-2 flex-wrap">
-                        <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">Meja Kerja Yard Planner — Alokasi Koordinat Slot Kosong (Blok &ndash; Bay &ndash; Row &ndash; Tier)</h3>
+                        <h3 class="text-xs sm:text-sm font-extrabold text-slate-900">Alokasi Slot Yard</h3>
                         <span class="px-2 py-0.5 rounded-full text-[10px] font-mono font-black bg-amber-100 text-amber-900 border border-amber-200"><?= count($slot_unassigned_rows) ?> Menunggu Slot</span>
                     </div>
-                    <p class="text-[11px] text-slate-500"><strong>Fokus Tahap 4:</strong> Khusus menetapkan koordinat lokasi tumpuk (re-slotting/blok tujuan); eksekusi angkat dilakukan oleh operator di <strong>Tahap 5: Alat Berat</strong>.</p>
                 </div>
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
@@ -438,8 +437,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             <div class="flex items-center gap-2.5">
                 <span class="w-8 h-8 rounded-lg bg-blue-50 text-[#0170b9] flex items-center justify-center text-sm shrink-0"><i class="fa-solid fa-check"></i></span>
                 <div>
-                    <strong class="text-slate-800 block">Semua kontainer masuk sudah memiliki koordinat slot.</strong>
-                    <span class="text-slate-500 text-[11px]">Lakukan <strong>Trigger Gate-In</strong> pada <strong>Tahap 3 (Gate &amp; EIR)</strong> terlebih dahulu agar kontainer baru masuk ke meja alokasi Yard Planner ini.</span>
+                    <strong class="text-slate-800 block">Semua kontainer sudah dialokasikan slot.</strong>
                 </div>
             </div>
             <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
@@ -521,9 +519,6 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                         <span id="yardLiveStreamText">Live SSE Sync (SSoT)</span>
                     </span>
                 </div>
-                <p class="text-[11px] text-slate-500 mt-1">
-                    Klik <strong class="text-slate-700">Bay (B01–B10)</strong> atau <strong class="text-slate-700">Slot Matrix</strong> untuk inspeksi detail, relokasi VMT, atau stacking dari antrean Gate/Rail.
-                </p>
             </div>
 
             <!-- KPI & Staging Pills -->
@@ -649,8 +644,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     <i class="fa-solid fa-clipboard-list"></i>
                 </div>
                 <div>
-                    <h3 class="font-bold text-sm text-gray-900">Laporan Riwayat Pergerakan Lo-Lo Yard (Lift-Off, Stacking, Shifting &amp; Lift-On)</h3>
-                    <p class="text-xs text-gray-500">Merekam otomatis unit Reach Stacker / RTG, nama operator, slot asal &rarr; tujuan, waktu, serta tarif layanan.</p>
+                    <h3 class="font-bold text-sm text-gray-900">Riwayat Pergerakan Yard</h3>
                 </div>
             </div>
 
@@ -742,7 +736,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     </span>
                     <div>
                         <h3 id="bayMatrixModalTitle" class="font-bold text-base text-gray-900">Penampang 2D Matrix &mdash; Blok A (Bay 01)</h3>
-                        <p id="bayMatrixModalSub" class="text-xs text-gray-500">Data Real-Time SSoT &bull; Klik slot untuk inspeksi atau putaway</p>
+                        <p id="bayMatrixModalSub" class="text-xs text-gray-500"></p>
                     </div>
                 </div>
                 <button onclick="closeBayMatrixModal()" class="w-8 h-8 rounded-lg text-gray-400 hover:text-gray-600 hover:bg-gray-100 flex items-center justify-center cursor-pointer">
@@ -754,8 +748,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 <div id="bayMatrixModalBody" class="min-w-[540px] space-y-2"></div>
             </div>
 
-            <div class="pt-2 border-t border-gray-100 flex items-center justify-between text-xs">
-                <span class="text-[11px] text-slate-500 font-mono">Tersinkronisasi langsung dengan tabel <code class="font-bold text-slate-700">containers</code> &amp; SSE SSoT.</span>
+            <div class="pt-2 border-t border-gray-100 flex items-center justify-end text-xs">
                 <button type="button" onclick="closeBayMatrixModal()" class="px-4 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-xl transition cursor-pointer">Tutup</button>
             </div>
         </div>
@@ -828,8 +821,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                         <i class="fa-solid fa-layer-group"></i>
                     </div>
                     <div>
-                        <h3 class="text-base font-extrabold leading-tight">Alokasi Slot Peti Kemas (Yard Planner)</h3>
-                        <p class="text-[11px] text-blue-100">Tetapkan Koordinat Slot Kosong &amp; Kirim Work Order ke Alat Berat</p>
+                        <h3 class="text-base font-extrabold leading-tight">Alokasi Slot Peti Kemas</h3>
                     </div>
                 </div>
                 <button type="button" onclick="closeModalById('modalYardSlotPutaway')" class="w-8 h-8 rounded-full bg-white/10 hover:bg-white/20 text-white flex items-center justify-center transition cursor-pointer">
@@ -839,9 +831,8 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
 
             <form onsubmit="submitYardPutaway(event)" class="p-5 space-y-4">
                 <div>
-                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Pilih Kontainer (Antrean Gate / On-Rail / Relokasi Yard) *</label>
+                    <label class="block text-[11px] font-bold text-gray-700 mb-1">Pilih Kontainer *</label>
                     <select id="putawayContainerSelect" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl font-mono text-xs font-bold text-gray-900"></select>
-                    <span class="text-[10px] text-slate-500 mt-1 block">Kontainer <code>GATE / RAIL</code> dialokasikan slot kosong lalu <strong>Work Order Lift-Off</strong> otomatis masuk ke halaman <strong>Alat Berat</strong>.</span>
                 </div>
 
                 <div class="bg-slate-50 p-3.5 rounded-2xl border border-slate-200 space-y-2.5">

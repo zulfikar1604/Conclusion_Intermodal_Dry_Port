@@ -57,7 +57,7 @@ $init_stats = [
             </div>
             <div>
                 <div class="flex items-center gap-2 flex-wrap">
-                    <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi API, Booking Pre-Advice &amp; Proteksi Jaringan</h1>
+                    <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi API &amp; Pre-Advice</h1>
                     <?php
                     $connState = ($net_sim_mode === 'SERVER_OFFLINE' || ($odooMeta['status'] ?? '') === 'ERROR')
                         ? 'BERMASALAH'
@@ -70,10 +70,9 @@ $init_stats = [
                         <span class="w-1.5 h-1.5 rounded-full <?= $connState === 'TERHUBUNG' ? 'bg-emerald-500 animate-pulse' : ($connState === 'BUTUH TINDAKAN' ? 'bg-amber-500' : 'bg-rose-600') ?>"></span> <?= $connState ?>
                     </span>
                     <span class="text-[10.5px] font-mono text-slate-500 bg-slate-50 border border-slate-200 px-2 py-0.5 rounded">
-                        Sinkron Terakhir: <strong id="intLastSyncDisplay"><?= !empty($odooMeta['last_sync_at']) ? date('d/m H:i:s', strtotime((string)$odooMeta['last_sync_at'])) : 'Belum Pernah' ?></strong>
+                        Sync: <strong id="intLastSyncDisplay"><?= !empty($odooMeta['last_sync_at']) ? date('d/m H:i:s', strtotime((string)$odooMeta['last_sync_at'])) : 'Belum Pernah' ?></strong>
                     </span>
                 </div>
-                <p class="text-[11px] text-slate-500 font-medium">Pintu Data Awal (Zero Re-Entry) &bull; Anti-Double &amp; Karantina Error DLQ &bull; Koneksi Cloud Odoo</p>
             </div>
         </div>
 
@@ -96,9 +95,8 @@ $init_stats = [
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-server <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'text-rose-600' : ($net_sim_mode === 'SERVER_LAG' ? 'text-amber-600' : 'text-emerald-600') ?>"></i>
-                    <span>Simulator Kondisi Server, Lag Jaringan, Putus Koneksi &amp; Mode Input Manual Ber-Audit</span>
+                    <span>Simulasi Kondisi Jaringan &amp; Server</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Sesuai Bab 11 Exception: uji saat server melambat (Lag 1.500ms), putus koneksi (Offline Buffer), paket ganda, lonjakan trafik, &amp; input manual darurat dengan jejak audit.</p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 shrink-0">
                 <button type="button" onclick="setNetSimMode('ONLINE', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'ONLINE' ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50' ?>">
@@ -247,9 +245,8 @@ $init_stats = [
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-file-signature text-[#0170b9]"></i>
-                    <span>Registrasi Pre-Advice Impor, Booking Ekspor &amp; Instruksi Return Kosong</span>
+                    <span>Registrasi Pre-Advice / Booking</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Data awal dari Shipping Line / Agen sebelum fisik kontainer tiba di Dry Port lewat Kereta atau Truk (Status: <code>EXPECTED</code>).</p>
             </div>
             <a href="dashboard.php?page=trucking" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#004b87] border border-blue-200 text-xs font-bold transition inline-flex items-center gap-1.5 shrink-0">
                 <i class="fa-solid fa-calendar-check"></i>
@@ -534,7 +531,7 @@ $init_stats = [
             <div class="flex flex-wrap items-center justify-between gap-2">
                 <div class="flex items-center gap-1.5">
                     <span class="w-5 h-5 rounded-md bg-rose-600 text-white flex items-center justify-center text-[10px] shrink-0"><i class="fa-solid fa-shield-halved"></i></span>
-                    <span class="text-[11px] font-extrabold text-slate-900">Uji Mitigasi 6 Kasus Anomali EDI/Gate (SOP Tolak / Atasi):</span>
+                    <span class="text-[11px] font-extrabold text-slate-900">Simulasi Anomali:</span>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
                     <button type="button" onclick="triggerAnomalyScenario('doc_expired')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Truk tiba dengan e-DO kadaluarsa & pajak PIB belum lunas">
@@ -561,12 +558,11 @@ $init_stats = [
             <!-- Pintasan Simulasi Lintas Tahap Disimpan Rapi Agar Tidak Tumpang Tindih dengan Halaman Lain -->
             <details class="pt-2 border-t border-slate-100 group">
                 <summary class="text-[11px] font-bold text-slate-500 hover:text-[#0170b9] cursor-pointer select-none flex items-center justify-between">
-                    <span><i class="fa-solid fa-flask text-indigo-500 mr-1"></i>Mode Uji Otomatis API Lintas Tahap (Khusus Demo Cepat — Alur Normal Gunakan Halaman Masing-Masing)</span>
-                    <span class="text-[10px] text-slate-400">Klik untuk buka/tutup</span>
+                    <span><i class="fa-solid fa-flask text-indigo-500 mr-1"></i>Uji Webhook Cepat</span>
+                    <span class="text-[10px] text-slate-400">Buka / Tutup</span>
                 </summary>
                 <div class="mt-2.5 space-y-2.5 pt-2 border-t border-dashed border-slate-200">
-                    <div class="flex flex-wrap items-center justify-between gap-2">
-                        <span class="text-[11px] text-slate-500">Menembak webhook API otomatis tanpa berpindah halaman:</span>
+                    <div class="flex flex-wrap items-center justify-end gap-2">
                         <button type="button" onclick="runAutoCycleNext()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer">
                             <i class="fa-solid fa-bolt"></i> Jalankan Auto 6-Tahap (1 Truk)
                         </button>
@@ -747,8 +743,7 @@ $init_stats = [
         <div id="intSplitLeft" class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2.5 border-b border-slate-100 pb-3">
                 <div>
-                    <h2 class="text-sm font-extrabold text-slate-900">Antrean Truk &amp; Kontainer (Pre-Advice &amp; Skenario Anomali)</h2>
-                    <p class="text-[11px] text-slate-500">Data antrean mencakup truk normal &amp; 6 skenario anomali nyata (e-DO expired, salah kontainer, overload VGM, segel rusak, BC 2.3 mismatch, &amp; OCR error).</p>
+                    <h2 class="text-sm font-extrabold text-slate-900">Antrean Pre-Advice &amp; Anomali</h2>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
                     <select id="preadviceFilterStatus" onchange="loadPreadviceTable()" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 cursor-pointer">
@@ -840,8 +835,7 @@ $init_stats = [
         <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
             <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-3">
                 <div>
-                    <h2 class="text-sm font-extrabold text-slate-900">Isolasi Eror (DLQ), Penanganan Lonjakan &amp; Pemulihan BCP</h2>
-                    <p class="text-[11px] text-slate-500">Eror dikarantina &amp; lonjakan/gangguan ditampung ke Edge Buffer tanpa menghentikan gate.</p>
+                    <h2 class="text-sm font-extrabold text-slate-900">Antrean Error (DLQ) &amp; Edge Buffer</h2>
                 </div>
                 <div class="flex items-center gap-2">
                     <select id="dlqLimitSelect" data-limit-target="#dlqTable" data-observe-body="1" class="px-2.5 py-1.5 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700 cursor-pointer">

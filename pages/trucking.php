@@ -411,9 +411,8 @@ try {
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="ti ti-truck-delivery text-[#0170b9] text-lg"></i>
-                    <span>Tahap 2 &bull; Pemilihan &amp; Penjadwalan Armada Truk (Khusus Kirim ke Gate)</span>
+                    <span>Jadwal &amp; Antrean Armada Truk</span>
                 </h2>
-                <p class="text-[11px] text-slate-500"><strong>Fokus Halaman Ini:</strong> Khusus memilih atau menambah jadwal armada truk (Impor, Ekspor, Empty, Reefer, CFS, DG, atau Chassis Penjemput) untuk dikirim ke <strong>Tahap 3: Gate-In</strong>. Eksekusi buka palang dilakukan khusus di halaman <strong>Gate &amp; EIR</strong>.</p>
             </div>
             <div class="flex items-center gap-2 shrink-0 flex-wrap">
                 <button type="button" onclick="document.getElementById('flexAddTruckForm').classList.toggle('hidden')" class="px-3 py-1.5 rounded-xl bg-gradient-to-r from-[#004b87] to-[#0170b9] hover:from-[#015699] hover:to-[#0284c7] text-white text-xs font-extrabold shadow-xs transition cursor-pointer flex items-center gap-1.5">
@@ -424,31 +423,6 @@ try {
                     <i class="fa-solid fa-door-open text-[11px]"></i>
                     <span>Tahap 3: Gate &amp; EIR &rarr;</span>
                 </a>
-            </div>
-        </div>
-
-        <!-- PANDUAN URUTAN STEP-BY-STEP TANPA TUMPANG TINDIH -->
-        <div class="grid grid-cols-1 lg:grid-cols-3 gap-2 text-[11px] bg-blue-50/50 border border-blue-100 rounded-xl p-2.5">
-            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-blue-200 shadow-2xs">
-                <span class="w-5 h-5 rounded-full bg-[#0170b9] text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">2</span>
-                <div>
-                    <div class="font-extrabold text-[#004b87]">Halaman Ini: Pilih Armada Truk</div>
-                    <div class="text-slate-600 text-[10px]">Pilih truk pengantar muatan atau chassis penjemput kontainer dari tabel di bawah.</div>
-                </div>
-            </div>
-            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200">
-                <span class="w-5 h-5 rounded-full bg-amber-500 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">3</span>
-                <div>
-                    <div class="font-extrabold text-slate-900">Lanjut ke Gate-In &rarr; Alat Berat</div>
-                    <div class="text-slate-500 text-[10px]">Konfirmasi masuk di <strong>Gate-In</strong> (Auto-Paid Odoo), lalu bongkar/muat di <strong>Alat Berat / CFS</strong>.</div>
-                </div>
-            </div>
-            <div class="flex items-start gap-2 p-2 rounded-lg bg-white border border-slate-200">
-                <span class="w-5 h-5 rounded-full bg-emerald-600 text-white font-black text-[10px] flex items-center justify-center shrink-0 mt-0.5">8</span>
-                <div>
-                    <div class="font-extrabold text-slate-900">Gate-Out Hanya Setelah Selesai Bongkar/Muat</div>
-                    <div class="text-slate-500 text-[10px]">Truk baru muncul sebagai <strong>Siap Gate-Out</strong> setelah muatan selesai diturunkan atau selesai dimuat.</div>
-                </div>
             </div>
         </div>
 

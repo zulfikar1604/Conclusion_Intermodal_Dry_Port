@@ -190,9 +190,8 @@ $billing_info = [
             <div>
                 <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-calculator text-[#0170b9]"></i>
-                    <span>Kalkulasi Otomatis Handling, Storage, Demurrage, Detention &amp; Repair (Sesuai EIR)</span>
+                    <span>Kalkulasi &amp; Rincian Biaya Layanan</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Dihitung otomatis dari selisih timestamp Event terhadap Free Time; biaya kerusakan/cuci dibebankan langsung ke pihak yang tercatat pada <strong>EIR Digital</strong>.</p>
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
                 <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold">
@@ -335,19 +334,19 @@ $billing_info = [
 
     <!-- Tab Navigasi (Pill Executive Style Aligned with Sidebar) -->
     <div class="bg-white rounded-xl p-1 border border-slate-200/80 shadow-2xs mb-2.5 flex items-center gap-1 overflow-x-auto">
-        <button class="tab-btn active px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold bg-gradient-to-r from-orange-500 to-orange-600 text-white shadow-xs shadow-orange-500/20 whitespace-nowrap transition-all flex items-center space-x-1.5 cursor-pointer" data-target="tab-monitor">
+        <button type="button" onclick="switchBillingTab('tab-monitor')" id="btn-tab-monitor" class="tab-btn active px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold bg-[#d9531e] text-white shadow-xs whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-monitor">
             <i class="fa-solid fa-file-lines text-[11px]"></i>
             <span>Daftar Faktur &amp; Invoice</span>
         </button>
-        <button class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 whitespace-nowrap transition-all flex items-center space-x-1.5 cursor-pointer" data-target="tab-kalkulator">
+        <button type="button" onclick="switchBillingTab('tab-kalkulator')" id="btn-tab-kalkulator" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-kalkulator">
             <i class="fa-solid fa-calculator text-[11px]"></i>
             <span>Kalkulator Tarif</span>
         </button>
-        <button class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 whitespace-nowrap transition-all flex items-center space-x-1.5 cursor-pointer" data-target="tab-odoo">
+        <button type="button" onclick="switchBillingTab('tab-odoo')" id="btn-tab-odoo" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-odoo">
             <i class="fa-solid fa-server text-[11px]"></i>
             <span>Integrasi Odoo ERP</span>
         </button>
-        <button class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:text-orange-600 hover:bg-orange-50/70 whitespace-nowrap transition-all flex items-center space-x-1.5 cursor-pointer" data-target="tab-laporan">
+        <button type="button" onclick="switchBillingTab('tab-laporan')" id="btn-tab-laporan" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-laporan">
             <i class="fa-solid fa-chart-pie text-[11px]"></i>
             <span>Laporan &amp; Aging</span>
         </button>
@@ -400,8 +399,7 @@ $billing_info = [
                         <tr data-empty-row>
                             <td colspan="8" class="py-8 px-4 text-center text-slate-500">
                                 <i class="fa-solid fa-file-invoice-dollar text-2xl text-slate-300 mb-2 block"></i>
-                                <strong class="text-slate-800 block">Belum Ada Tagihan Layanan Terminal (Rp 0)</strong>
-                                <span class="text-xs text-slate-500">Terminal dimulai dari kondisi kosong. Faktur akan tercatat otomatis saat kontainer diproses mulai dari <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">Gerbang &amp; Timbang</a> dan <a href="dashboard.php?page=yard" class="text-[#0170b9] font-bold underline">Lapangan Yard</a>.</span>
+                                <strong class="text-slate-800 block">Belum Ada Tagihan (Rp 0)</strong>
                             </td>
                         </tr>
                         <?php endif; ?>
@@ -496,26 +494,17 @@ $billing_info = [
                         
                         <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
                             <input type="checkbox" id="calc-lolo" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()" checked>
-                            <div class="ml-2.5 flex-1">
-                                <span class="block text-[11.5px] font-bold text-slate-800">Jasa Bongkar Muat (Lift-On/Lift-Off)</span>
-                                <span class="block text-[9.5px] text-slate-500">Handling kontainer dari truk ke yard atau sebaliknya</span>
-                            </div>
+                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Jasa Bongkar Muat (Lift-On/Lift-Off)</span>
                         </label>
 
                         <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
                             <input type="checkbox" id="calc-strip" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()">
-                            <div class="ml-2.5 flex-1">
-                                <span class="block text-[11.5px] font-bold text-slate-800">Jasa Stripping / Stuffing</span>
-                                <span class="block text-[9.5px] text-slate-500">Pemuatan atau pembongkaran kargo dari dalam kontainer</span>
-                            </div>
+                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Jasa Stripping / Stuffing</span>
                         </label>
                         
                         <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
                             <input type="checkbox" id="calc-customs" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()">
-                            <div class="ml-2.5 flex-1">
-                                <span class="block text-[11.5px] font-bold text-slate-800">Customs Clearance Fee</span>
-                                <span class="block text-[9.5px] text-slate-500">Administrasi pengurusan dokumen pabean BC 2.0 / 2.3</span>
-                            </div>
+                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Customs Clearance Fee</span>
                         </label>
                     </div>
                 </div>
@@ -1055,44 +1044,37 @@ $billing_info = [
 </div>
 
 <script>
-    // Tab Switching Logic (Executive Pill Buttons Aligned with Sidebar)
-    const tabBtns = document.querySelectorAll('.tab-btn');
-    const tabContents = document.querySelectorAll('.tab-content');
+    // Tab Switching Logic (Solid Matte Pill Buttons, Resilient Across Soft Refreshes)
+    window.switchBillingTab = function(targetId) {
+        const activeTabClasses = ['active', 'bg-[#d9531e]', 'text-white', 'font-bold', 'shadow-xs'];
+        const inactiveTabClasses = ['text-slate-600', 'hover:bg-slate-100', 'font-medium'];
 
-    const activeTabClasses = ['active', 'bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'text-white', 'font-bold', 'shadow-xs', 'shadow-orange-500/20'];
-    const inactiveTabClasses = ['text-slate-600', 'hover:text-orange-600', 'hover:bg-orange-50/70', 'font-medium'];
-
-    tabBtns.forEach(btn => {
-        btn.addEventListener('click', () => {
-            // Remove active state from all buttons
-            tabBtns.forEach(b => {
-                b.classList.remove(...activeTabClasses);
-                b.classList.add(...inactiveTabClasses);
-            });
-            // Add active state to clicked button
-            btn.classList.add(...activeTabClasses);
-            btn.classList.remove(...inactiveTabClasses);
-
-            // Hide all tabs
-            tabContents.forEach(content => {
-                content.classList.add('hidden');
-                content.classList.remove('block');
-            });
-
-            // Show target tab
-            const targetId = btn.getAttribute('data-target');
-            const targetEl = document.getElementById(targetId);
-            if (targetEl) {
-                targetEl.classList.remove('hidden');
-                targetEl.classList.add('block');
-            }
-
-            // Auto-check connection when opening Odoo tab
-            if (targetId === 'tab-odoo') {
-                checkOdooLiveConnection();
-            }
+        document.querySelectorAll('.tab-btn').forEach(b => {
+            b.classList.remove(...activeTabClasses, 'bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'hover:text-orange-600', 'hover:bg-orange-50/70');
+            b.classList.add(...inactiveTabClasses);
         });
-    });
+
+        const activeBtn = document.querySelector(`.tab-btn[data-target="${targetId}"]`) || document.getElementById('btn-' + targetId);
+        if (activeBtn) {
+            activeBtn.classList.remove(...inactiveTabClasses, 'hover:text-orange-600', 'hover:bg-orange-50/70');
+            activeBtn.classList.add(...activeTabClasses);
+        }
+
+        document.querySelectorAll('.tab-content').forEach(content => {
+            content.classList.add('hidden');
+            content.classList.remove('block');
+        });
+
+        const targetEl = document.getElementById(targetId);
+        if (targetEl) {
+            targetEl.classList.remove('hidden');
+            targetEl.classList.add('block');
+        }
+
+        if (targetId === 'tab-odoo') {
+            checkOdooLiveConnection();
+        }
+    };
 
     // Tarif Kalkulator
     const tarif = {

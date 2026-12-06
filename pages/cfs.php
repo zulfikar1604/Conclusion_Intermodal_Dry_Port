@@ -460,9 +460,8 @@ foreach ($dock_status as $dk => $dv) {
             <div>
                 <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <span class="w-2.5 h-2.5 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span>1. Operasional 5 Pintu Rampa Gudang LCL (D1 – D5)</span>
+                    <span>1. 5 Pintu Rampa Gudang LCL (D1 – D5)</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Truk LCL yang lolos Gate-In otomatis masuk ke rampa kosong. Klik <strong>Selesai</strong> setelah bongkar/ambil beres agar truk langsung siap keluar di Gate-Out.</p>
             </div>
             <div class="flex items-center gap-1.5 text-[10.5px] flex-wrap">
                 <span class="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-800 border border-amber-200 font-bold">Bongkar LCL (<?= $active_bongkar_cnt ?>)</span>
@@ -582,9 +581,8 @@ foreach ($dock_status as $dk => $dv) {
             <div>
                 <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-boxes-packing text-orange-600"></i>
-                    <span>2. Daftar Muatan LCL di Gudang (<span id="cfsCargoCountBadge"><?= count($cfs_pallets) ?></span> Partai Kargo)</span>
+                    <span>2. Muatan LCL Gudang (<span id="cfsCargoCountBadge"><?= count($cfs_pallets) ?></span> Partai)</span>
                 </h2>
-                <p class="text-[11px] text-slate-500">Tanpa denah rak rumit: muatan hasil bongkar otomatis berstatus <strong>Siap Diambil</strong>. Klik <strong>Ambil via Rampa</strong> saat truk pengambil tiba.</p>
             </div>
 
             <div class="flex flex-wrap items-center gap-2 text-xs">

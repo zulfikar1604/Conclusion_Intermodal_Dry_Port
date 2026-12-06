@@ -116,11 +116,6 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <span id="badgeScadaUptime">SCADA <?= $kpi['scada_uptime'] ?>%</span>
                         </span>
                     </div>
-                    <p class="text-xs font-medium text-slate-600 mt-0.5 leading-snug">
-                        <?= ($current_lang === 'en')
-                            ? 'Real-time physical, customs (CEISA 4.0), and financial (Odoo ERP) terminal operations'
-                            : 'Pemantauan terpadu operasional lapangan, kepabeanan CEISA 4.0, dan finansial terminal' ?>
-                    </p>
                 </div>
             </div>
 
@@ -197,57 +192,51 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
         $dp_alerts = $dp_analytics['alerts'] ?? [];
         ?>
         <div class="bg-white rounded-2xl p-4 shadow-2xs border border-slate-200 space-y-3.5">
-            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
-                <div>
-                    <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-                        <i class="fa-solid fa-compass text-[#0170b9]"></i>
-                        <span>5 Alur Operasional Dry Port Intermodal &amp; Modul Empty Container</span>
-                    </h2>
-                    <p class="text-[11px] text-slate-500">Berbasis objek kontainer, event bertimestamp, dan aturan bisnis tertanam (Klik alur untuk langsung menjalankan prosesnya).</p>
-                </div>
+            <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 border-b border-slate-100 pb-2">
+                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
+                    <i class="fa-solid fa-compass text-[#0170b9]"></i>
+                    <span>5 Alur Operasional</span>
+                </h2>
                 <div class="flex items-center gap-1.5 shrink-0">
                     <a href="dashboard.php?page=empty_depot" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold flex items-center gap-1.5">
                         <i class="fa-solid fa-box-open"></i>
-                        <span>Buka Modul Kontainer Kosong &amp; Street Turn &rarr;</span>
+                        <span>Modul Kontainer Kosong &rarr;</span>
                     </a>
                 </div>
             </div>
 
-            <!-- 5 Alur Operasional Cards -->
-            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2.5 text-xs">
-                <a href="dashboard.php?page=gate" class="p-3 rounded-xl border border-blue-200 bg-blue-50/40 hover:border-blue-400 transition space-y-1">
-                    <div class="font-extrabold text-[#004b87] text-[11px]">3.1 Inbound Impor (Isi)</div>
-                    <p class="text-[10.5px] text-slate-600 leading-snug">Pre-Advice &rarr; Kereta/Truk &rarr; Yard &rarr; PIB/SPPB + D/O &rarr; Appointment &rarr; Gate-Out</p>
+            <!-- 5 Alur Operasional Buttons -->
+            <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-5 gap-2 text-xs">
+                <a href="dashboard.php?page=gate" class="px-3 py-2.5 rounded-xl border border-blue-200 bg-blue-50/40 hover:border-blue-400 transition flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-[#004b87] text-[11px]">1. Inbound Impor</span>
+                    <i class="fa-solid fa-arrow-right text-[10px] text-[#0170b9]"></i>
                 </a>
-                <a href="dashboard.php?page=intermodal" class="p-3 rounded-xl border border-orange-200 bg-orange-50/40 hover:border-orange-400 transition space-y-1">
-                    <div class="font-extrabold text-orange-800 text-[11px]">3.2 Outbound Ekspor (Isi)</div>
-                    <p class="text-[10.5px] text-slate-600 leading-snug">Booking &rarr; Gate-In (VGM+Seal) &rarr; PEB/NPE &rarr; Closing Time &rarr; Manifest &rarr; Pelabuhan</p>
+                <a href="dashboard.php?page=intermodal" class="px-3 py-2.5 rounded-xl border border-orange-200 bg-orange-50/40 hover:border-orange-400 transition flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-orange-800 text-[11px]">2. Outbound Ekspor</span>
+                    <i class="fa-solid fa-arrow-right text-[10px] text-orange-600"></i>
                 </a>
-                <a href="dashboard.php?page=empty_depot&tab=inspection" class="p-3 rounded-xl border border-amber-200 bg-amber-50/40 hover:border-amber-400 transition space-y-1">
-                    <div class="font-extrabold text-amber-900 text-[11px]">3.3 Empty Return</div>
-                    <p class="text-[10.5px] text-slate-600 leading-snug">Validasi Lokasi Return &rarr; EIR &amp; Foto &rarr; Clean/Repair &rarr; Stop Detention &rarr; Blok EMPTY</p>
+                <a href="dashboard.php?page=empty_depot&tab=inspection" class="px-3 py-2.5 rounded-xl border border-amber-200 bg-amber-50/40 hover:border-amber-400 transition flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-amber-900 text-[11px]">3. Empty Return</span>
+                    <i class="fa-solid fa-arrow-right text-[10px] text-amber-600"></i>
                 </a>
-                <a href="dashboard.php?page=empty_depot&tab=release" class="p-3 rounded-xl border border-sky-200 bg-sky-50/40 hover:border-sky-400 transition space-y-1">
-                    <div class="font-extrabold text-sky-900 text-[11px]">3.4 Empty Release</div>
-                    <p class="text-[10.5px] text-slate-600 leading-snug">Release Order &rarr; Alokasi FIFO (Reserved) &rarr; Appointment Pickup &rarr; Empty Gate-Out</p>
+                <a href="dashboard.php?page=empty_depot&tab=release" class="px-3 py-2.5 rounded-xl border border-sky-200 bg-sky-50/40 hover:border-sky-400 transition flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-sky-900 text-[11px]">4. Empty Release</span>
+                    <i class="fa-solid fa-arrow-right text-[10px] text-sky-600"></i>
                 </a>
-                <a href="dashboard.php?page=empty_depot&tab=street_turn" class="p-3 rounded-xl border border-emerald-200 bg-emerald-50/50 hover:border-emerald-400 transition space-y-1">
-                    <div class="font-extrabold text-emerald-900 text-[11px]">3.5 Street Turn &amp; Reposisi</div>
-                    <p class="text-[10.5px] text-slate-600 leading-snug">Matching Eks-Impor ke Ekspor (Approval Pelayaran) &amp; Reposisi Stok Min/Max</p>
+                <a href="dashboard.php?page=empty_depot&tab=street_turn" class="px-3 py-2.5 rounded-xl border border-emerald-200 bg-emerald-50/50 hover:border-emerald-400 transition flex items-center justify-between gap-2">
+                    <span class="font-extrabold text-emerald-900 text-[11px]">5. Street Turn</span>
+                    <i class="fa-solid fa-arrow-right text-[10px] text-emerald-600"></i>
                 </a>
             </div>
 
             <!-- Alert Otomatis Aturan Bisnis (Section 6: Free Time, Closing Time, Stok Empty Min/Max) -->
             <?php if (!empty($dp_alerts)): ?>
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-2 text-xs">
+            <div class="grid grid-cols-1 md:grid-cols-3 gap-2 text-xs">
                 <?php foreach (array_slice($dp_alerts, 0, 3) as $al):
                     $aCls = $al['severity'] === 'critical' ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-amber-50 border-amber-300 text-amber-950';
                 ?>
-                <div class="p-2.5 rounded-xl border <?= $aCls ?> flex items-center justify-between gap-2">
-                    <div class="min-w-0">
-                        <div class="font-extrabold text-[11px] truncate"><i class="fa-solid fa-bell mr-1"></i><?= htmlspecialchars($al['title']) ?></div>
-                        <div class="text-[10px] opacity-85 truncate"><?= htmlspecialchars($al['detail']) ?></div>
-                    </div>
+                <div class="px-2.5 py-2 rounded-xl border <?= $aCls ?> flex items-center justify-between gap-2">
+                    <div class="font-extrabold text-[11px] truncate min-w-0" title="<?= htmlspecialchars($al['detail']) ?>"><i class="fa-solid fa-bell mr-1"></i><?= htmlspecialchars(preg_replace(['/^Risiko Rolled Ekspor:\s*/i', '/\s*\(Closing Terlewat\)/i'], ['Closing: ', ''], (string)$al['title'])) ?></div>
                     <a href="<?= htmlspecialchars($al['href']) ?>" class="px-2.5 py-1 rounded-lg bg-white/90 hover:bg-white text-slate-900 border border-slate-200 font-extrabold text-[10px] shrink-0">
                         <?= htmlspecialchars($al['cta']) ?>
                     </a>
@@ -289,12 +278,11 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
         <!-- 1.2 PETA ALUR & MITIGASI 5-TAHAP (RINGKAS, JELAS, ANTI-BINGUNG)         -->
         <!-- ======================================================================= -->
         <div class="bg-white rounded-xl p-3 shadow-2xs border border-slate-200">
-            <div class="flex items-center justify-between gap-2 mb-2.5 px-1">
+            <div class="flex items-center justify-between gap-2 mb-2 px-1">
                 <div class="flex items-center gap-2">
                     <span class="w-5 h-5 rounded-md bg-orange-600 text-white text-[10px] font-black flex items-center justify-center"><i class="fa-solid fa-route"></i></span>
-                    <span class="text-xs font-extrabold text-slate-900">Alur Kerja Dry Port (Klik Tahap untuk Buka Halaman / Atasi Masalah)</span>
+                    <span class="text-xs font-extrabold text-slate-900">Alur Operasional</span>
                 </div>
-                <span class="text-[10px] font-mono text-slate-400 hidden sm:inline">1. Masuk &rarr; 2. Gerbang &rarr; 3. Simpan &rarr; 4. Pajak &amp; Bayar &rarr; 5. Keluar</span>
             </div>
 
             <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-2 text-xs">
@@ -535,8 +523,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                         <i class="fa-solid fa-brain"></i>
                     </span>
                     <div>
-                        <h3 class="text-xs sm:text-[13px] font-extrabold text-slate-900">Keputusan &amp; Rekomendasi Operasional (Sensor &amp; Rule Engine)</h3>
-                        <p class="text-[10.5px] text-slate-500">Hasil olahan telemetri LoRaWAN, Timbangan 80T, CEISA/E-Seal JT701, Dwell Time &amp; DLQ secara real-time.</p>
+                        <h3 class="text-xs sm:text-[13px] font-extrabold text-slate-900">Keputusan &amp; Rekomendasi Operasional</h3>
                     </div>
                 </div>
                 <span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-indigo-50 text-indigo-700 border border-indigo-200">
@@ -1300,7 +1287,6 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                                 <i class="fa-solid fa-plug-circle-check mr-0.5"></i>XML-RPC CONNECTED (<span id="odooLatencyTxt"><?= $latencies['odoo_erp'] ?></span>ms)
                             </span>
                         </div>
-                        <p class="text-[10px] text-slate-500">Akrual storage, jasa gudang CFS, demurrage &gt;3 hari &amp; status rilis Gate-Out.</p>
                     </div>
                 </div>
                 <div class="flex items-center gap-2">

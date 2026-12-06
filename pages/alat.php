@@ -311,9 +311,8 @@ foreach ($equipment_list as $eq) {
             <div>
                 <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                     <i class="fa-solid fa-clipboard-list text-[#0170b9]"></i>
-                    <span>Tahap 5 &bull; Daftar Tunggal Work Order Alat Berat (Lift-Off, Lift-On, Behandle, &amp; Rel KA)</span>
+                    <span>Work Order Alat Berat</span>
                 </h3>
-                <p class="text-[11px] text-slate-500">Semua perintah kerja VMT disatukan di 1 tabel berprioritas. Selesai <strong>Lift-Off</strong> atau <strong>Lift-On</strong> &rarr; truk pengantar/penjemput otomatis lanjut ke <strong>Tahap 8: Gate-Out</strong>.</p>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] shrink-0">
                 <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"><i class="fa-solid fa-layer-group mr-1"></i>Tahap 4: Yard</a>
@@ -548,9 +547,8 @@ foreach ($equipment_list as $eq) {
         <div class="flex flex-wrap items-center justify-between gap-2 pb-2 mb-2.5 border-b border-slate-200/80">
             <div>
                 <h3 class="font-extrabold text-slate-900 text-xs flex items-center">
-                    <i class="fa-solid fa-map-location-dot mr-1.5 text-orange-600"></i>Pemetaan Zona Live Armada &amp; MHE Terminal (<?= $total_units ?> Unit)
+                    <i class="fa-solid fa-map-location-dot mr-1.5 text-orange-600"></i>Zona Armada &amp; MHE (<?= $total_units ?> Unit)
                 </h3>
-                <p class="text-[9px] text-slate-400 mt-0.5">Sinkron dengan aset 3D Simulator: Reach Stacker, E-RTG Yard/Rail, Forklift Gudang CFS, &amp; Shuttle Tractor.</p>
             </div>
             <div class="flex items-center space-x-2.5 text-[10px]">
                 <span class="flex items-center text-slate-600 font-medium"><span class="w-2 h-2 rounded-full bg-emerald-500 mr-1"></span>Standby</span>
@@ -570,9 +568,9 @@ foreach ($equipment_list as $eq) {
         <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-5 gap-2.5">
             <?php foreach ($zoneGroups as $zg): ?>
                 <div class="bg-slate-50/70 border border-slate-200 rounded-xl p-2.5 space-y-1.5">
-                    <div class="flex items-center justify-between pb-1 border-b border-slate-200/80">
-                        <span class="text-[10px] font-extrabold text-slate-800"><?= $zg['title'] ?></span>
-                        <span class="text-[9px] font-bold px-1.5 py-0.2 rounded border <?= $zg['badge'] ?>"><?= count($zg['ids']) ?> Unit</span>
+                    <div class="flex items-center justify-between gap-1.5 pb-1 border-b border-slate-200/80">
+                        <span class="text-[9.5px] font-extrabold text-slate-800 truncate min-w-0" title="<?= strip_tags($zg['title']) ?>"><?= $zg['title'] ?></span>
+                        <span class="text-[9px] font-bold px-1.5 py-0.2 rounded border shrink-0 whitespace-nowrap <?= $zg['badge'] ?>"><?= count($zg['ids']) ?> Unit</span>
                     </div>
                     <?php foreach ($zg['ids'] as $zid):
                         $u = $eq_map[$zid] ?? null;
@@ -605,8 +603,7 @@ foreach ($equipment_list as $eq) {
                     <i class="fa-solid fa-user-gear"></i>
                 </span>
                 <div>
-                    <h3 class="font-extrabold text-slate-900 text-xs">Aturan Otomatis Operator &amp; Alat Berat per Blok Yard (Auto-Assign SSoT)</h3>
-                    <p class="text-[10.5px] text-slate-500">Setiap pekerjaan pada suatu Blok otomatis menunjuk Unit Alat Berat &amp; Operator yang ditetapkan di sini. Ubah &amp; klik <strong>Simpan</strong> kapan saja.</p>
+                    <h3 class="font-extrabold text-slate-900 text-xs">Auto-Assign Operator per Blok Yard</h3>
                 </div>
             </div>
             <span class="px-2 py-0.5 rounded-full text-[9.5px] font-mono font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">

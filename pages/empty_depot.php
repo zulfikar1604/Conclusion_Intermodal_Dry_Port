@@ -105,11 +105,7 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
             <div>
                 <div class="flex flex-wrap items-center gap-2">
                     <h1 class="text-sm sm:text-base font-extrabold text-slate-900">Depo Kontainer Kosong (Blok EMPTY)</h1>
-                    <span class="px-2 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-800 border border-emerald-200">
-                        1 Layar Sederhana
-                    </span>
                 </div>
-                <p class="text-[11px] text-slate-500">Pantau stok peti kemas kosong, selesaikan cuci/perbaikan agar <strong>Siap Pakai</strong>, lalu alokasikan untuk kebutuhan Ekspor atau Reposisi.</p>
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
@@ -163,21 +159,7 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
         </div>
     </div>
 
-    <!-- PITA ALUR SEDERHANA 3 LANGKAH -->
-    <div class="bg-white rounded-xl border border-slate-200 shadow-2xs px-3.5 py-2.5 flex flex-wrap items-center justify-between gap-2 text-[11px]">
-        <div class="flex flex-wrap items-center gap-1.5">
-            <span class="font-black text-[#004b87] uppercase tracking-wider mr-1"><i class="fa-solid fa-route text-emerald-600 mr-1"></i>Alur Mudah:</span>
-            <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-bold">1. Box Kosong Masuk (Return / Selesai Bongkar LCL)</span>
-            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-            <span class="px-2 py-0.5 rounded-lg bg-amber-50 text-amber-900 border border-amber-200 font-bold">2. Jika Kotor/Rusak &rarr; Cuci/Repair; Jika Baik &rarr; Siap Pakai</span>
-            <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-            <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-extrabold">3. Pesan Ekspor / Street Turn &rarr; Truk Jemput di Gate</span>
-        </div>
-        <span class="text-[10px] text-slate-500">Hemat Street Turn: <strong><?= number_format((float)($kpis['street_turn_saved_idr'] ?? 0), 0, ',', '.') ?> IDR</strong></span>
-    </div>
-
-    <!-- =================================================================== -->
-    <!-- BAGIAN 1: BOX YANG PERLU CUCI / PERBAIKAN (MUNCUL JIKA ADA ANTREAN) -->
+    <!-- BAGIAN 1: BOX YANG PERLU CUCI / PERBAIKAN -->
     <!-- =================================================================== -->
     <div id="sectionRepair" class="bg-white rounded-2xl border <?= count($open_repairs) > 0 ? 'border-amber-300 shadow-xs' : 'border-slate-200 shadow-2xs' ?> overflow-hidden">
         <?php if (empty($open_repairs)): ?>
@@ -195,9 +177,8 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
             <div>
                 <h2 class="text-sm font-extrabold text-amber-950 flex items-center gap-2">
                     <i class="fa-solid fa-screwdriver-wrench text-amber-600"></i>
-                    <span>1. Perlu Cuci / Perbaikan Sebelum Bisa Dipakai (<?= count($open_repairs) ?> Box)</span>
+                    <span>1. Cuci / Repair (<?= count($open_repairs) ?> Box)</span>
                 </h2>
-                <p class="text-[11px] text-amber-900/80">Klik <strong>Selesai Cuci/Repair</strong> setelah dikerjakan agar box langsung berubah menjadi <strong>Siap Pakai</strong> (biaya EoR otomatis masuk ke Billing).</p>
             </div>
         </div>
         <div class="overflow-x-auto">
@@ -252,9 +233,8 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
                 <div>
                     <h2 class="text-sm font-extrabold text-slate-900 flex items-center gap-2">
                         <i class="fa-solid fa-boxes-stacked text-emerald-700"></i>
-                        <span>2. Daftar Stok Kontainer Kosong (<span id="emptyCountBadge"><?= count($empty_containers) ?></span> Box)</span>
+                        <span>2. Stok Kontainer Kosong (<span id="emptyCountBadge"><?= count($empty_containers) ?></span> Box)</span>
                     </h2>
-                    <p class="text-[11px] text-slate-500">Ringkasan stok per Pelayaran &amp; daftar fisik kontainer kosong di Blok EMPTY.</p>
                 </div>
 
                 <div class="flex flex-wrap items-center gap-1.5 text-xs">
@@ -390,8 +370,7 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
         <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
             <div class="flex items-center justify-between border-b border-slate-100 pb-2">
                 <div>
-                    <h2 class="text-sm font-extrabold text-slate-900">3A. Permintaan Ekspor &amp; Street Turn</h2>
-                    <p class="text-[11px] text-slate-500">Alokasikan box <strong>Siap Pakai</strong> untuk Booking Ekspor (FIFO) atau setujui pemakaian ulang (Street Turn).</p>
+                    <h2 class="text-sm font-extrabold text-slate-900">3A. Release Ekspor &amp; Street Turn</h2>
                 </div>
                 <div class="flex items-center gap-1 text-[10px] font-bold shrink-0">
                     <?php if ($open_ro_cnt > 0): ?><span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87] border border-blue-200"><?= $open_ro_cnt ?> Order</span><?php endif; ?>
@@ -468,8 +447,7 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
         <!-- KANAN: KIRIM / MINTA STOK KE PELABUHAN (REPOSISI SEDERHANA) -->
         <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-3">
             <div class="border-b border-slate-100 pb-2">
-                <h2 class="text-sm font-extrabold text-slate-900">3B. Penyeimbangan Stok (Kirim Surplus / Minta Pasokan)</h2>
-                <p class="text-[11px] text-slate-500">Kirim box kosong berlebih ke Pelabuhan Priok atau datangkan pasokan kosong via Kereta / Truk saat stok kurang.</p>
+                <h2 class="text-sm font-extrabold text-slate-900">3B. Penyeimbangan Stok</h2>
             </div>
 
             <form onsubmit="submitRepositionOrder(event)" class="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">

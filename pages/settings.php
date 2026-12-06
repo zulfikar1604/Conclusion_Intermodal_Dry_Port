@@ -321,29 +321,29 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         </div>
     </div>
 
-    <!-- Tab Bar Navigasi 6 Sub-Modul Pengaturan Global (Pill Style) -->
+    <!-- Tab Bar Navigasi 6 Sub-Modul Pengaturan Global -->
     <div class="bg-white rounded-xl p-1 border border-slate-200/80 shadow-2xs flex flex-wrap gap-1">
-        <button onclick="switchSettingsTab('tab-terminal')" id="btn-tab-terminal" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-bold transition-all text-white bg-gradient-to-r from-orange-500 to-orange-600 shadow-xs shadow-orange-500/20 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-terminal')" id="btn-tab-terminal" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-bold text-white bg-[#d9531e] shadow-xs flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-building-columns text-[10px]"></i>
             <span>Fasilitas &amp; SLA</span>
         </button>
-        <button onclick="switchSettingsTab('tab-users')" id="btn-tab-users" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/50 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-users')" id="btn-tab-users" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-user-shield text-[10px]"></i>
             <span>User &amp; RBAC</span>
         </button>
-        <button onclick="switchSettingsTab('tab-integration')" id="btn-tab-integration" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/50 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-integration')" id="btn-tab-integration" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-network-wired text-[10px]"></i>
             <span>Gateway API &amp; EDI</span>
         </button>
-        <button onclick="switchSettingsTab('tab-hardware')" id="btn-tab-hardware" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/50 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-hardware')" id="btn-tab-hardware" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-microchip text-[10px]"></i>
             <span>Hardware &amp; Sensor</span>
         </button>
-        <button onclick="switchSettingsTab('tab-database')" id="btn-tab-database" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/50 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-database')" id="btn-tab-database" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-database text-[10px]"></i>
             <span>Basis Data &amp; Log</span>
         </button>
-        <button onclick="switchSettingsTab('tab-language')" id="btn-tab-language" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium transition-all text-slate-600 hover:text-orange-600 hover:bg-orange-50/50 flex items-center justify-center space-x-1.5">
+        <button type="button" onclick="switchSettingsTab('tab-language')" id="btn-tab-language" class="settings-tab-btn flex-1 min-w-[130px] py-1.5 px-2.5 rounded-lg text-xs font-medium text-slate-600 hover:bg-slate-100 flex items-center justify-center space-x-1.5 cursor-pointer">
             <i class="fa-solid fa-language text-[10px]"></i>
             <span>Bahasa &amp; Lokalisasi</span>
         </button>
@@ -365,7 +365,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         </div>
                         <div>
                             <h3 class="font-bold text-sm text-gray-900">Identitas Resmi &amp; Lokasi Kawasan Pabean</h3>
-                            <p class="text-[11px] text-gray-500">Legalitas fasilitas pelabuhan kering berstandar UN/LOCODE</p>
                         </div>
                     </div>
                     <span class="text-xs font-mono font-bold px-2 py-0.5 bg-blue-50 text-[#0170b9] rounded border border-blue-200">
@@ -409,7 +408,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     </div>
                     <div>
                         <h3 class="font-bold text-sm text-gray-900">Alokasi Kapasitas Fasilitas &amp; Daya Tampung 35 Ha</h3>
-                        <p class="text-[11px] text-gray-500">Parameter daya tampung per zona operasional pelabuhan kering</p>
                     </div>
                 </div>
 
@@ -495,7 +493,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     </div>
                     <div>
                         <h3 class="font-bold text-sm text-gray-900">Target Service Level Agreement (SLA) &amp; Ambang Batas K3</h3>
-                        <p class="text-[11px] text-gray-500">Konfigurasi batas waktu pelayanan dan toleransi keselamatan kerja</p>
                     </div>
                 </div>
 
@@ -545,8 +542,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                                 <i class="fa-solid fa-language"></i>
                             </div>
                             <div>
-                                <h4 class="font-bold text-sm text-gray-900">Pilihan Bahasa Antarmuka Sistem (Language Preference)</h4>
-                                <p class="text-[11px] text-gray-500">Pilih bahasa pengantar antarmuka DPMS (Bahasa Indonesia atau English)</p>
+                                <h4 class="font-bold text-sm text-gray-900">Bahasa Antarmuka Sistem</h4>
                             </div>
                         </div>
                         <span class="text-xs font-bold px-2.5 py-0.5 rounded-full <?= ($cur_lang === 'en') ? 'bg-blue-50 text-blue-700 border border-blue-200' : 'bg-orange-50 text-orange-700 border border-orange-200' ?>">
@@ -702,7 +698,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
         <div class="bg-white rounded-2xl p-6 border border-gray-100 shadow-sm space-y-5">
             <div class="pb-3 border-b border-gray-100">
                 <h3 class="font-bold text-base text-gray-900">Gateway Integrasi API (EDI &amp; IoT)</h3>
-                <p class="text-xs text-gray-500 mt-0.5">Status antarmuka Bea Cukai, Pelabuhan, ERP &amp; Broker LoRaWAN.</p>
             </div>
 
             <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -921,7 +916,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             <div class="flex flex-col sm:flex-row sm:items-center justify-between pb-3 border-b border-gray-100 gap-3">
                 <div>
                     <h3 class="font-bold text-base text-gray-900">Inspektur Tabel MySQL &amp; Backup Basis Data YMS</h3>
-                    <p class="text-xs text-gray-500 mt-0.5">Ringkasan partisi tabel, rekaman transaksi aktif, dan pencadangan basis data</p>
                 </div>
                 <div class="flex items-center space-x-2">
                     <form method="POST" action="dashboard.php?page=settings">
@@ -962,7 +956,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <i class="ti ti-history text-[#0170b9] text-sm"></i>
                             <span>Riwayat Aktivitas &amp; Audit Operasional (<?= count($recent_logs) ?> Entri Terbaru)</span>
                         </h4>
-                        <p class="text-[11px] text-slate-500 mt-0.5">Mencatat perubahan status kontainer, relokasi, keputusan customs, pelunasan billing, dan aksi operator beserta waktu &amp; pengguna.</p>
                     </div>
                     <div class="flex flex-wrap items-center gap-2">
                         <select id="auditEventFilter" onchange="filterSettingsAuditLogs()" class="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-700 cursor-pointer">
@@ -1274,8 +1267,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 function switchSettingsTab(tabId) {
     document.querySelectorAll('.settings-tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.settings-tab-btn').forEach(btn => {
-        btn.classList.remove('bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'text-white', 'font-bold', 'shadow-sm', 'shadow-orange-500/20');
-        btn.classList.add('text-slate-600', 'font-medium', 'hover:text-orange-600', 'hover:bg-orange-50/50');
+        btn.classList.remove('bg-[#d9531e]', 'bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'text-white', 'font-bold', 'shadow-xs', 'shadow-sm', 'shadow-orange-500/20');
+        btn.classList.add('text-slate-600', 'font-medium', 'hover:bg-slate-100');
     });
 
     const targetTab = document.getElementById(tabId);
@@ -1283,8 +1276,8 @@ function switchSettingsTab(tabId) {
 
     const activeBtn = document.getElementById('btn-' + tabId);
     if (activeBtn) {
-        activeBtn.classList.add('bg-gradient-to-r', 'from-orange-500', 'to-orange-600', 'text-white', 'font-bold', 'shadow-sm', 'shadow-orange-500/20');
-        activeBtn.classList.remove('text-slate-600', 'text-gray-600', 'font-medium', 'hover:text-orange-600', 'hover:bg-orange-50/50');
+        activeBtn.classList.remove('text-slate-600', 'text-gray-600', 'font-medium', 'hover:bg-slate-100', 'hover:text-orange-600', 'hover:bg-orange-50/50');
+        activeBtn.classList.add('bg-[#d9531e]', 'text-white', 'font-bold', 'shadow-xs');
     }
 }
 

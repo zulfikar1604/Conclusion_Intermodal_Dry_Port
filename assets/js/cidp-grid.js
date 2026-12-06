@@ -198,6 +198,16 @@
         });
     }
 
+    function computeVisibleSignature(metaRows) {
+        var parts = [];
+        metaRows.forEach(function (item, idx) {
+            if (!item.filteredOut) {
+                parts.push(idx + ':' + item.cellsText.join('|'));
+            }
+        });
+        return parts.join('\n');
+    }
+
     function unmountTable(table, state) {
         if (!table) return;
         if (state && state.grid) {
@@ -244,12 +254,41 @@
             }
         });
 
-        // Self-healing fallback: jika Grid.js gagal memproses pipeline, tampilkan tabel asli agar tidak muncul error UI
-        if (grid && grid.config && grid.config.pipeline && typeof grid.config.pipeline.on === 'function') {
-            grid.config.pipeline.on('error', function () {
-                var curState = registry ? registry.get(table) : table._cidpGridState;
-                if (curState) unmountTable(table, curState);
-            });
+        // Lindungi pipeline Grid.js 6.2.0 dari race condition cache saat Search/Sort/Limit terdaftar asinkron
+        if (grid && grid.config && grid.config.pipeline) {
+            var pipe = grid.config.pipeline;
+            if (typeof pipe.register === 'function') {
+                var origRegister = pipe.register.bind(pipe);
+                pipe.register = function () {
+                    this.lastProcessorIndexUpdated = -1;
+                    return origRegister.apply(this, arguments);
+                };
+            }
+            if (typeof pipe.process === 'function') {
+                var origProcess = pipe.process.bind(pipe);
+                pipe.process = function () {
+                    var steps = this.steps || [];
+                    for (var si = 0; si < steps.length; si++) {
+                        if (!this.cache || !this.cache.has(steps[si].id)) {
+                            this.lastProcessorIndexUpdated = Math.min(
+                                typeof this.lastProcessorIndexUpdated === 'number' ? this.lastProcessorIndexUpdated : -1,
+                                si - 1
+                            );
+                            if (this.lastProcessorIndexUpdated > si || si === 0) {
+                                this.lastProcessorIndexUpdated = -1;
+                            }
+                            break;
+                        }
+                    }
+                    return origProcess.apply(this, arguments);
+                };
+            }
+            if (typeof pipe.on === 'function') {
+                pipe.on('error', function () {
+                    var curState = registry ? registry.get(table) : table._cidpGridState;
+                    if (curState) unmountTable(table, curState);
+                });
+            }
         }
 
         host.innerHTML = '';
@@ -303,7 +342,8 @@
             host: host,
             grid: grid,
             headers: headers,
-            metaRowsRef: metaRowsRef
+            metaRowsRef: metaRowsRef,
+            lastVisibleSig: computeVisibleSignature(metaRows)
         };
 
         if (registry) {
@@ -332,6 +372,12 @@
             unmountTable(table, state);
             return;
         }
+
+        var nextSig = computeVisibleSignature(updatedRows);
+        if (state.lastVisibleSig === nextSig) {
+            return;
+        }
+        state.lastVisibleSig = nextSig;
 
         var prevSearchEl = state.host ? state.host.querySelector('.gridjs-search-input') : null;
         var prevSearchVal = prevSearchEl ? prevSearchEl.value : '';

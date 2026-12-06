@@ -270,8 +270,7 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                         </div>
                         <div>
                             <h3 class="text-sm font-bold text-slate-900">Kamera Belum Aktif</h3>
-                            <p class="text-xs text-slate-500 mt-1">Arahkan barcode balok atau QR ke dalam kotak scan.</p>
-                            <p id="cameraDiagnosticText" class="text-[11px] font-mono text-slate-400 mt-1.5"></p>
+                            <p id="cameraDiagnosticText" class="text-[11px] font-mono text-slate-400 mt-1"></p>
                         </div>
                         <button type="button" onclick="startCameraScanner()" class="px-4 py-2 bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold rounded-xl transition-colors flex items-center space-x-2 cursor-pointer">
                             <i class="ti ti-video text-sm"></i>
@@ -310,10 +309,7 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                     <div class="w-14 h-14 rounded-2xl bg-blue-50 text-[#0170b9] flex items-center justify-center text-2xl mx-auto mb-3 shadow-inner">
                         <i class="fa-solid fa-cloud-arrow-up"></i>
                     </div>
-                    <h3 class="text-sm font-bold text-gray-800">Tarik & Jatuhkan Gambar ke Sini</h3>
-                    <p class="text-xs text-gray-500 mt-1 max-w-sm mx-auto">
-                        Mendukung foto stiker kontainer, scan surat jalan (EIR), atau tangkapan layar barcode (PNG, JPG, WEBP).
-                    </p>
+                    <h3 class="text-sm font-bold text-gray-800">Tarik &amp; Jatuhkan Gambar ke Sini</h3>
                     <button type="button" onclick="event.stopPropagation(); document.getElementById('fileInput').click();" class="mt-4 px-4 py-2 bg-white border border-gray-200 text-gray-700 text-xs font-bold rounded-xl shadow-xs hover:bg-gray-50 transition cursor-pointer">
                         Pilih Berkas dari Komputer
                     </button>
@@ -339,9 +335,8 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                     <div class="flex items-center justify-between gap-2 flex-wrap">
                         <div class="text-xs font-extrabold text-slate-800 flex items-center gap-1.5">
                             <i class="fa-solid fa-wand-magic-sparkles text-[#0170b9]"></i>
-                            <span>Generator &amp; Uji Validasi Barcode / QR Kustom</span>
+                            <span>Generator &amp; Uji Barcode / QR</span>
                         </div>
-                        <span class="text-[10px] font-mono text-slate-500">Ketik kode bebas atau pilih dari DB untuk buat barcode &amp; cek keaslian</span>
                     </div>
                     <div class="grid grid-cols-1 sm:grid-cols-12 gap-2">
                         <select id="customGenType" onchange="fillSampleForCustomGen()" class="sm:col-span-4 bg-white border border-slate-300 rounded-lg px-2.5 py-1.5 text-xs font-bold text-slate-700 focus:outline-none focus:border-[#0170b9]">
@@ -398,9 +393,6 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                     <i class="fa-solid fa-barcode"></i>
                 </div>
                 <p class="text-xs font-medium text-gray-500">Belum ada barcode/QR yang dipindai</p>
-                <p class="text-[11px] text-gray-400 max-w-xs mx-auto">
-                    Nyalakan kamera atau pilih uji sampel di sebelah kiri untuk melihat rincian dekonstruksi metadata.
-                </p>
             </div>
 
             <div id="inspectResultCard" class="hidden space-y-4 animate-fadeIn">
@@ -477,13 +469,12 @@ $total_db_identities = count($known_containers) + count($known_pallets) + count(
                 <div class="flex items-center gap-2 flex-wrap">
                     <h3 class="text-sm font-extrabold text-gray-900 flex items-center">
                         <i class="fa-solid fa-qrcode text-[#0170b9] mr-2"></i>
-                        Galeri Barcode &amp; QR Dinamis (Live Database MySQL)
+                        Galeri Barcode &amp; QR (Live DB)
                     </h3>
                     <span id="galleryTotalBadge" class="px-2 py-0.5 rounded-full text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                         Sinkron DB Aktif
                     </span>
                 </div>
-                <p class="text-xs text-gray-500 mt-0.5">Menampilkan seluruh barcode Kontainer, Palet Gudang CFS, Smart E-Seal, Truk Gate Pass, serta Uji Kode Palsu/Anomali secara dinamis.</p>
             </div>
 
             <!-- Pencarian Cepat & Tombol Sinkronisasi Live -->

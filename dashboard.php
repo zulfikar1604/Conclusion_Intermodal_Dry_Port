@@ -266,8 +266,8 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <!-- Grid.js (Offline Local Vendor) -->
     <link rel="stylesheet" href="assets/vendor/gridjs/mermaid.min.css?v=6.2.0">
     <!-- CIDP Executive UX Layer (Modern-Matte + Responsive Container Queries) -->
-    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261201c">
-    <script src="assets/js/executive-ux.js?v=20261118b"></script>
+    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261206a">
+    <script src="assets/js/executive-ux.js?v=20261206a"></script>
 </head>
 <body class="text-gray-800 antialiased min-h-screen h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-cdp-light">
 
@@ -431,9 +431,9 @@ $tanggal_sekarang = get_localized_date($current_lang);
 
     <!-- Dashboard UI, Grid.js & Live Clock Scripts -->
     <script src="assets/vendor/gridjs/gridjs.umd.js?v=6.2.0"></script>
-    <script src="assets/js/cidp-grid.js?v=20261201b"></script>
-    <script src="assets/js/table-tools.js?v=20261201a"></script>
-    <script src="assets/js/dashboard.js?v=20261118b"></script>
-    <script src="assets/js/action-guard.js?v=20261201a"></script>
+    <script src="assets/js/cidp-grid.js?v=20261206b"></script>
+    <script src="assets/js/table-tools.js?v=20261206a"></script>
+    <script src="assets/js/dashboard.js?v=20261206a"></script>
+    <script src="assets/js/action-guard.js?v=20261206a"></script>
 </body>
 </html>
