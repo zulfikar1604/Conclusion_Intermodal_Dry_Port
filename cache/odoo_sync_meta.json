@@ -1,9 +1,9 @@
 {
-    "last_sync_at": "2026-12-06 14:12:18",
-    "last_sync_ts": 1796541138,
+    "last_sync_at": "2026-12-07 16:34:22",
+    "last_sync_ts": 1796636062,
     "status": "ERROR",
-    "latency_ms": 10.38,
-    "last_error": "Kredensial Odoo (ODOO_USER / ODOO_PASS) belum dikonfigurasi di config/local.env.php server.",
+    "latency_ms": 1.23,
+    "last_error": "Kredensial Odoo (ODOO_USER / ODOO_PASS) belum diisi di config/local.env.php.",
     "pushed_count": 0,
     "pulled_count": 0
 }

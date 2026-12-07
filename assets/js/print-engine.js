@@ -328,18 +328,18 @@ const CIDPPrint = {
         const badge = categoryBadge || 'DOKUMEN OPERASIONAL RESMI';
         return `
         <div class="official-letterhead" style="border-bottom: 2.5px solid #002f5e; padding-bottom: 12px; margin-bottom: 18px; font-family:'Segoe UI', Roboto, Arial, sans-serif;">
-            <div style="display:flex; justify-content:space-between; align-items:flex-start;">
+            <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:20px;">
                 <!-- Identitas Perusahaan -->
-                <div style="flex:1;">
+                <div style="flex:1; min-width:0;">
                     <div style="display:flex; align-items:center; gap:12px; margin-bottom:6px;">
-                        <div style="width:48px; height:48px; border-radius:10px; background:linear-gradient(135deg, #002f5e, #0170b9); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:22px; letter-spacing:1px; box-shadow:0 3px 8px rgba(0,47,94,0.25);">
+                        <div style="width:48px; min-width:48px; height:48px; flex-shrink:0; border-radius:10px; background:linear-gradient(135deg, #002f5e, #0170b9); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:22px; letter-spacing:1px; box-shadow:0 3px 8px rgba(0,47,94,0.25);">
                             C
                         </div>
-                        <div>
-                            <h1 style="margin:0; font-size:18px; font-weight:900; color:#002f5e; letter-spacing:-0.2px; text-transform:uppercase;">
+                        <div style="min-width:0;">
+                            <h1 style="margin:0; font-size:17px; font-weight:900; color:#002f5e; letter-spacing:-0.2px; text-transform:uppercase; line-height:1.15;">
                                 ${this.company.name}
                             </h1>
-                            <div style="font-size:10.5px; font-weight:700; color:#0170b9; letter-spacing:0.4px;">
+                            <div style="font-size:10px; font-weight:700; color:#0170b9; letter-spacing:0.4px; margin-top:2px;">
                                 ${this.company.subname}
                             </div>
                         </div>
@@ -352,11 +352,11 @@ const CIDPPrint = {
                 </div>
 
                 <!-- Nomor & Metadata Dokumen -->
-                <div style="text-align:right; min-width:240px;">
+                <div style="text-align:right; min-width:210px; max-width:48%; flex-shrink:0;">
                     <span style="display:inline-block; padding:3px 10px; border-radius:999px; background:#e0f2fe; color:#0369a1; font-weight:800; font-size:9px; text-transform:uppercase; letter-spacing:0.5px; margin-bottom:6px; border:1px solid #bae6fd;">
                         ${badge}
                     </span>
-                    <div style="font-size:16px; font-weight:900; color:#002f5e; text-transform:uppercase; margin-top:2px;">
+                    <div style="font-size:14px; font-weight:900; color:#002f5e; text-transform:uppercase; margin-top:2px; line-height:1.25;">
                         ${docTitle}
                     </div>
                     <div style="font-family:'Courier New', monospace; font-size:12px; font-weight:800; color:#0f172a; margin-top:3px;">
@@ -375,13 +375,10 @@ const CIDPPrint = {
     /**
      * Buka Window Cetak Terisolasi (Print Context) Tanpa Polusi Layar Web
      */
-    openPrintWindow: function(title, innerContentHtml) {
-        const printWindow = window.open('', '_blank', 'width=980,height=850');
-        if (!printWindow) {
-            alert('Pop-up terblokir oleh peramban. Harap izinkan pop-up untuk mencetak dokumen resmi.');
-            return;
-        }
-
+    openPrintWindow: function(title, innerContentHtml, opts) {
+        const printOpts = opts || {};
+        const badgeLabel = printOpts.badgeText || 'A4 RESMI';
+        const printBtnLabel = printOpts.printLabel || 'Cetak PDF (A4)';
         const fullHtml = `
         <!DOCTYPE html>
         <html lang="id">
@@ -441,9 +438,11 @@ const CIDPPrint = {
                 }
 
                 table.doc-table td {
-                    padding: 7px 10px;
+                    padding: 6px 9px;
                     border: 1px solid #cbd5e1;
                     color: #1e293b;
+                    vertical-align: top;
+                    word-break: break-word;
                 }
 
                 table.doc-table tr:nth-child(even) td {
@@ -563,9 +562,9 @@ const CIDPPrint = {
         </head>
         <body>
             <div class="screen-action-bar">
-                <span style="color:#fff; font-size:12px; font-weight:700;">Dokumen Siap Cetak (A4 Resmi)</span>
+                <span style="color:#fff; font-size:12px; font-weight:700;">${this.esc(title || 'Dokumen Siap Cetak')}</span>
                 <button onclick="window.print()">
-                    🖨️ Cetak Dokumen / Simpan PDF
+                    🖨️ ${this.esc(printBtnLabel)}
                 </button>
                 <button class="btn-close" onclick="window.close()">Tutup</button>
             </div>
@@ -573,21 +572,78 @@ const CIDPPrint = {
             <div class="print-container">
                 ${innerContentHtml}
             </div>
-
-            <script>
-                // Jalankan print dialog secara otomatis setelah aset termuat
-                window.addEventListener('load', function() {
-                    setTimeout(function() {
-                        window.print();
-                    }, 400);
-                });
-            <\/script>
         </body>
         </html>`;
 
-        printWindow.document.open();
-        printWindow.document.write(fullHtml);
-        printWindow.document.close();
+        if (!printOpts.inPage) {
+            let printWindow = null;
+            try {
+                printWindow = window.open('', '_blank', 'width=980,height=850');
+            } catch (_) {
+                printWindow = null;
+            }
+            if (printWindow && !printWindow.closed) {
+                printWindow.document.open();
+                printWindow.document.write(fullHtml);
+                printWindow.document.close();
+                return;
+            }
+        }
+
+        // Pratinjau cetak terisolasi di dalam aplikasi (anti popup blocker / webview)
+        let modal = document.getElementById('cidpInPagePrintModal');
+        if (!modal) {
+            modal = document.createElement('div');
+            modal.id = 'cidpInPagePrintModal';
+            modal.className = 'fixed inset-0 z-[9999] bg-slate-900/75 backdrop-blur-xs flex items-center justify-center p-3 sm:p-5';
+            modal.innerHTML = `
+                <div class="bg-white rounded-2xl w-full max-w-5xl h-[92vh] flex flex-col shadow-2xl border border-slate-300 overflow-hidden">
+                    <div class="px-4 py-2.5 bg-slate-900 text-white flex flex-wrap items-center justify-between gap-2 shrink-0">
+                        <div class="flex items-center gap-2 min-w-0">
+                            <span id="cidpPrintBadge" class="px-2 py-0.5 rounded bg-orange-600 text-[10px] font-black uppercase tracking-wider shrink-0">A4 RESMI</span>
+                            <span id="cidpPrintModalTitle" class="text-xs font-extrabold truncate">Dokumen Operasional Resmi CIDP</span>
+                        </div>
+                        <div class="flex items-center gap-2 shrink-0">
+                            <button type="button" id="cidpPrintFrameBtn" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-blue-600 text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5">
+                                <i class="fa-solid fa-print"></i><span id="cidpPrintFrameBtnText">Cetak PDF (A4)</span>
+                            </button>
+                            <button type="button" id="cidpPrintNewTabBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-600 text-white text-xs font-bold cursor-pointer inline-flex items-center gap-1">
+                                <i class="fa-solid fa-arrow-up-right-from-square"></i><span>Tab Baru</span>
+                            </button>
+                            <button type="button" id="cidpPrintCloseBtn" class="px-2.5 py-1.5 rounded-lg bg-slate-800 hover:bg-rose-600 text-white text-xs font-bold cursor-pointer">
+                                Tutup
+                            </button>
+                        </div>
+                    </div>
+                    <iframe id="cidpPrintPreviewFrame" class="w-full flex-1 bg-slate-100 border-0" title="Pratinjau Dokumen Resmi CIDP"></iframe>
+                </div>
+            `;
+            document.body.appendChild(modal);
+            document.getElementById('cidpPrintCloseBtn').onclick = () => modal.classList.add('hidden');
+            modal.addEventListener('click', (ev) => {
+                if (ev.target === modal) modal.classList.add('hidden');
+            });
+            document.getElementById('cidpPrintFrameBtn').onclick = () => {
+                const fr = document.getElementById('cidpPrintPreviewFrame');
+                if (fr && fr.contentWindow) {
+                    fr.contentWindow.focus();
+                    fr.contentWindow.print();
+                }
+            };
+        }
+        const badgeEl = document.getElementById('cidpPrintBadge');
+        if (badgeEl) badgeEl.textContent = badgeLabel;
+        const btnTxtEl = document.getElementById('cidpPrintFrameBtnText');
+        if (btnTxtEl) btnTxtEl.textContent = printBtnLabel;
+        document.getElementById('cidpPrintModalTitle').textContent = title || 'Dokumen Operasional Resmi CIDP';
+        const frame = document.getElementById('cidpPrintPreviewFrame');
+        frame.srcdoc = fullHtml.replace('</head>', '<style>.screen-action-bar{display:none !important;} body{background:#fff !important; padding:10px 14px !important;}</style></head>');
+        document.getElementById('cidpPrintNewTabBtn').onclick = () => {
+            const blob = new Blob([fullHtml], { type: 'text/html;charset=utf-8' });
+            const url = URL.createObjectURL(blob);
+            window.open(url, '_blank');
+        };
+        modal.classList.remove('hidden');
     },
 
     /**
@@ -739,7 +795,7 @@ const CIDPPrint = {
 
         const letterhead = this.renderLetterhead('BERITA ACARA TALLY SHEET CFS 4.000 M²', jobNum, tallyDate, 'OPERASIONAL WMS & PABEAN');
         const stamp = this.stamps.cfs(jobNum, tallyDate);
-        const qr = this.generateQrSvg(jobNum, 'Verifikasi Hasil Tally Sheet Digital & Penempatan Palet Rak');
+        const qr = this.generateQrSvg(jobNum, 'Verifikasi Hasil Tally Sheet Digital & Rampa Gudang LCL');
 
         const content = `
         ${letterhead}
@@ -782,10 +838,10 @@ const CIDPPrint = {
             </table>
         </div>
 
-        <!-- Tabel Penempatan Slot Rak Gudang -->
+        <!-- Tabel Kargo Gudang LCL (5 Rampa D1-D5 & Staging Tanpa Rak) -->
         <div style="margin:12px 0;">
             <div style="font-size:11px; font-weight:800; color:#002f5e; text-transform:uppercase; margin-bottom:6px;">
-                Rincian Manifest Kargo &amp; Alokasi Rak Gudang 6 Blok:
+                Rincian Manifest Kargo LCL &amp; Zona Staging Rampa D1&ndash;D5:
             </div>
             <table class="doc-table">
                 <thead>
@@ -793,8 +849,8 @@ const CIDPPrint = {
                         <th style="width:35px;" class="text-center">No</th>
                         <th>Kode Serial GS1 SSCC-18</th>
                         <th>Uraian Komoditas &amp; Kemasan</th>
-                        <th class="text-center">Alokasi Blok &amp; Sektor</th>
-                        <th class="text-center">Level Rak</th>
+                        <th class="text-center">Zona Gudang LCL</th>
+                        <th class="text-center">Rampa / Status</th>
                         <th class="text-right">Berat (kg)</th>
                     </tr>
                 </thead>
@@ -803,8 +859,8 @@ const CIDPPrint = {
                         <td class="text-center">1</td>
                         <td class="font-mono font-bold" style="color:#002f5e;">(00) 001899120098210411</td>
                         <td>Komponen Otomotif &amp; Sparepart Presisi</td>
-                        <td class="text-center font-bold">Blok 1 &bull; Sektor A</td>
-                        <td class="text-center font-mono font-bold" style="color:#2563eb;">R1 (Lantai Dasar)</td>
+                        <td class="text-center font-bold">Lantai Staging LCL</td>
+                        <td class="text-center font-mono font-bold" style="color:#2563eb;">Rampa ${dock} (Siap Ambil)</td>
                         <td class="text-right font-mono">500.0</td>
                     </tr>
                     <tr>
@@ -1279,7 +1335,8 @@ const CIDPPrint = {
         const consignee = lbl.consignee || 'PT Astra Honda Motor';
         const address = lbl.address || 'Kawasan Industri MM2100, Cikarang Barat, Bekasi';
         const commodity = lbl.commodity || 'Komponen Transmisi Matic';
-        const rack = lbl.rack || 'AISLE-E-02-L1';
+        const rawRack = String(lbl.rack || '').trim();
+        const rack = (!rawRack || /^AISLE-/i.test(rawRack)) ? 'GUDANG-LCL (STAGING)' : rawRack;
         const cartons = lbl.cartons || '24 Cartons';
         const weight = lbl.weight || '480.0 kg';
         const docDate = new Date().toLocaleDateString('id-ID', { day:'numeric', month:'long', year:'numeric' });
@@ -1317,7 +1374,7 @@ const CIDPPrint = {
                         <div style="font-size:11.5px; font-weight:800; color:#000;">${commodity}</div>
                     </div>
                     <div>
-                        <div style="font-size:8.5px; font-weight:800; color:#475569; text-transform:uppercase;">Alokasi Rak CFS:</div>
+                        <div style="font-size:8.5px; font-weight:800; color:#475569; text-transform:uppercase;">Area Gudang LCL:</div>
                         <div style="font-size:13px; font-weight:900; color:#1e40af; font-family:monospace;">${rack}</div>
                     </div>
                     <div>
@@ -1389,6 +1446,489 @@ const CIDPPrint = {
         </div>`;
 
         this.openPrintWindow(`GS1 Label ${sscc}`, content);
+    },
+
+    /**
+     * Helper Escape HTML aman untuk field dinamis dokumen cetak
+     */
+    esc: function(v) {
+        return String(v == null ? '-' : v)
+            .replace(/&/g, '&amp;')
+            .replace(/</g, '&lt;')
+            .replace(/>/g, '&gt;')
+            .replace(/"/g, '&quot;');
+    },
+
+    /**
+     * 7. CETAK BERITA ACARA PENOLAKAN / PENYELESAIAN SOP GATE & TOS (A4 RESMI)
+     */
+    printBeritaAcaraSop: function(slip) {
+        const s = slip || {};
+        const docNo = String(s.ba_number || ('BA-CIDP/' + dateStrCompact() + '/001'));
+        const decRaw = String(s.decision_label || '');
+        const isReject = /TOLAK|REJECT|TURN-BACK|PUTAR/i.test(decRaw) || /^BA-TOLAK/i.test(docNo);
+        const docDate = s.timestamp || new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+        const title = isReject
+            ? 'BERITA ACARA PENOLAKAN MASUK GATE (TURN-BACK SLIP)'
+            : 'BERITA ACARA PENYELESAIAN & OVERRIDE SOP TERMINAL';
+        const badgeTxt = isReject ? 'PENOLAKAN / INTERLOCK GATE' : 'OTORISASI PENYELESAIAN SOP';
+        const accentHex = isReject ? '#dc2626' : '#059669';
+        const bgHex = isReject ? '#fef2f2' : '#ecfdf5';
+        const borderHex = isReject ? '#fecaca' : '#a7f3d0';
+
+        const letterhead = this.renderLetterhead(title, docNo, docDate, badgeTxt);
+        const stamp = this.stamps.ops(docNo, new Date().toLocaleDateString('id-ID'));
+        const qr = this.generateQrSvg(docNo, 'Validasi keabsahan Berita Acara Gate & Klinis Dokumen TOC CIDP');
+
+        const content = `
+        ${letterhead}
+
+        <div style="background:${bgHex}; border:1.5px solid ${borderHex}; border-left:5px solid ${accentHex}; border-radius:8px; padding:12px 14px; margin-bottom:16px;">
+            <div style="font-size:9px; font-weight:800; color:${accentHex}; text-transform:uppercase; letter-spacing:0.8px;">Status Keputusan Resmi Gate Automation &amp; TOC</div>
+            <div style="font-size:15px; font-weight:900; color:#0f172a; margin-top:2px;">${this.esc(decRaw || (isReject ? 'DITOLAK & PUTAR BALIK' : 'DISELESAIKAN / OVERRIDE SESUAI SOP'))}</div>
+        </div>
+
+        <table class="doc-table" style="margin-bottom:14px;">
+            <thead>
+                <tr>
+                    <th colspan="2">A. Identitas Armada, Dokumen &amp; Peti Kemas</th>
+                    <th colspan="2">B. Parameter Deteksi &amp; Otorisasi</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td style="width:18%; color:#64748b; font-weight:700;">No. Berita Acara</td>
+                    <td style="width:32%;" class="font-mono font-bold">${this.esc(docNo)}</td>
+                    <td style="width:18%; color:#64748b; font-weight:700;">Kode Anomali</td>
+                    <td style="width:32%; font-weight:800; color:${accentHex};" class="font-mono">${this.esc(s.anomaly_code || '-')}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">Kode Pre-Gate</td>
+                    <td class="font-mono font-bold">${this.esc(s.pre_gate_code || '-')}</td>
+                    <td style="color:#64748b; font-weight:700;">Judul Kendala</td>
+                    <td class="font-bold">${this.esc(s.anomaly_title || '-')}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">No. Polisi Truk</td>
+                    <td class="font-mono font-black">${this.esc(s.truck_plate || '-')}</td>
+                    <td style="color:#64748b; font-weight:700;">Waktu Keputusan</td>
+                    <td class="font-mono">${this.esc(s.timestamp || docDate)}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">No. Peti Kemas</td>
+                    <td class="font-mono font-black" style="color:#002f5e;">${this.esc(s.container_number || '-')}</td>
+                    <td style="color:#64748b; font-weight:700;">Petugas Otorisasi</td>
+                    <td class="font-bold">${this.esc(s.officer || 'Supervisor Gate & TOC CIDP')}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">Pengemudi</td>
+                    <td class="font-bold">${this.esc(s.driver_name || 'Pengemudi Ekspedisi')}</td>
+                    <td style="color:#64748b; font-weight:700;">Perusahaan</td>
+                    <td class="font-bold">${this.esc(s.company || 'Perusahaan Angkutan')}</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px 14px; margin-bottom:14px;">
+            <div style="font-size:10px; font-weight:800; text-transform:uppercase; color:#002f5e; margin-bottom:4px;">Tindakan SOP &amp; Instruksi Lapangan yang Dieksekusi</div>
+            <div style="font-size:11.5px; color:#0f172a; font-weight:600; line-height:1.5;">${this.esc(s.action_taken || '-')}</div>
+        </div>
+
+        <div style="display:grid; grid-template-columns:repeat(3, 1fr); gap:10px; margin-bottom:16px;">
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px;">
+                <div style="font-size:8.5px; font-weight:800; color:#64748b; text-transform:uppercase;">Aliran Fisik (Gate/Alat)</div>
+                <div style="font-size:10.5px; font-weight:700; color:#0f172a; margin-top:3px;">${isReject ? 'Palang Gate dikunci, armada diarahkan putar balik.' : 'Interlock dibuka, armada dilanjutkan sesuai alokasi yard.'}</div>
+            </div>
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px;">
+                <div style="font-size:8.5px; font-weight:800; color:#64748b; text-transform:uppercase;">Aliran Informasi (TOS/DLQ)</div>
+                <div style="font-size:10.5px; font-weight:700; color:#0f172a; margin-top:3px;">Log audit &amp; status Pre-Advice/DLQ disinkronkan real-time.</div>
+            </div>
+            <div style="border:1px solid #cbd5e1; border-radius:6px; padding:8px 10px;">
+                <div style="font-size:8.5px; font-weight:800; color:#64748b; text-transform:uppercase;">Kepatuhan Administrasi</div>
+                <div style="font-size:10.5px; font-weight:700; color:#0f172a; margin-top:3px;">${isReject ? 'Tanpa gate charge tambahan (Batal Masuk).' : 'Biaya penalti / administrasi koreksi tercatat resmi.'}</div>
+            </div>
+        </div>
+
+        <div class="validation-section" style="display:flex; justify-content:space-between; align-items:flex-end; gap:16px;">
+            <div>${qr}</div>
+
+            <div style="display:flex; gap:24px; align-items:flex-end;">
+                <div class="sig-box" style="width:170px; text-align:center;">
+                    <div class="sig-person-title">Pengemudi / Perwakilan Armada</div>
+                    <div style="height:75px; display:flex; align-items:center; justify-content:center;">
+                        <div class="sig-cursive" style="font-size:16px; color:#334155;">${this.esc(s.driver_name || 'Pengemudi')}</div>
+                    </div>
+                    <div>
+                        <div class="sig-person-name">${this.esc(s.driver_name || 'Pengemudi Ekspedisi')}</div>
+                        <div class="sig-person-nip">${this.esc(s.truck_plate || '-')}</div>
+                    </div>
+                </div>
+
+                <div class="sig-box" style="width:220px; text-align:center;">
+                    <div class="sig-person-title">Supervisor Gate &amp; Klinik Dokumen TOC</div>
+                    <div style="position:relative; height:75px; display:flex; align-items:center; justify-content:center;">
+                        <div class="sig-stamp-holder">${stamp}</div>
+                        <div class="sig-cursive" style="position:relative; z-index:2;">Armansyah M.</div>
+                    </div>
+                    <div>
+                        <div class="sig-person-name">ARMANSYAH MAULANA, S.T.</div>
+                        <div class="sig-person-nip">Terminal Operations Center &bull; CIDP 35 Ha</div>
+                    </div>
+                </div>
+            </div>
+        </div>`;
+
+        this.openPrintWindow(`Berita Acara ${docNo}`, content);
+    },
+
+    /**
+     * 8. CETAK BERITA ACARA PENGAWASAN E-SEAL JT701 (BEA CUKAI / PLP)
+     */
+    printESealTamperReport: function(rep) {
+        const r = rep || {};
+        const docDate = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+        const docNo = 'BAP-ESEAL/' + dateStrCompact() + '/' + String(r.container_number || 'CIDP').slice(-4);
+        const isBreach = (String(r.wire_status || '').toUpperCase() === 'BROKEN_TAMPERED') || (r.geofence_ok === false);
+        const accentHex = isBreach ? '#dc2626' : '#059669';
+        const bgHex = isBreach ? '#fef2f2' : '#ecfdf5';
+        const borderHex = isBreach ? '#fecaca' : '#a7f3d0';
+        const letterhead = this.renderLetterhead(
+            'BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701)',
+            docNo,
+            docDate,
+            isBreach ? 'PERINGATAN PELANGGARAN SEGEL PLP' : 'KONDISI SEGEL & GEOFENCE NORMAL'
+        );
+        const stamp = this.stamps.ops(docNo, new Date().toLocaleDateString('id-ID'));
+        const qr = this.generateQrSvg(docNo, 'Verifikasi telemetri Jointech JT701 & CEISA 4.0 DJBC');
+
+        const content = `
+        ${letterhead}
+
+        <div style="background:${bgHex}; border:1.5px solid ${borderHex}; border-left:5px solid ${accentHex}; border-radius:8px; padding:12px 14px; margin-bottom:16px;">
+            <div style="font-size:9px; font-weight:800; color:${accentHex}; text-transform:uppercase; letter-spacing:0.8px;">Status Pengawasan Telemetri Koridor PLP (PER-09/BC/2020)</div>
+            <div style="font-size:15px; font-weight:900; color:#0f172a; margin-top:2px;">
+                ${isBreach ? 'ALARM TAMPER AKTIF — KAWAT SEGEL TERPUTUS / DEVIASI GEOFENCE' : (String(r.wire_status || '').toUpperCase() === 'UNLOCKED' ? 'SEGEL ELEKTRONIK DIBUKA SAH (REMOTE UNLOCK GEOFENCE CIDP)' : 'KAWAT SEGEL UTUH (INTACT) &amp; KORIDOR GEOFENCE AMAN')}
+            </div>
+        </div>
+
+        <table class="doc-table" style="margin-bottom:14px;">
+            <thead>
+                <tr>
+                    <th colspan="2">Parameter Perangkat IoT &amp; Peti Kemas</th>
+                    <th colspan="2">Hasil Audit Telemetri &amp; Pabean</th>
+                </tr>
+            </thead>
+            <tbody>
+                <tr>
+                    <td style="width:20%; color:#64748b; font-weight:700;">ID Smart E-Seal</td>
+                    <td style="width:30%;" class="font-mono font-bold">${this.esc(r.seal_id || 'JT701-ID-8821')}</td>
+                    <td style="width:20%; color:#64748b; font-weight:700;">Status Kawat</td>
+                    <td style="width:30%; font-weight:900; color:${accentHex};" class="font-mono">${this.esc(r.wire_status || 'INTACT')}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">No. Peti Kemas</td>
+                    <td class="font-mono font-black" style="color:#002f5e;">${this.esc(r.container_number || '-')}</td>
+                    <td style="color:#64748b; font-weight:700;">Status Geofence</td>
+                    <td class="font-bold">${r.geofence_ok === false ? 'DEVIATION / DI LUAR KORIDOR' : 'CIDP GEOFENCE AMAN (TERVERIFIKASI)'}</td>
+                </tr>
+                <tr>
+                    <td style="color:#64748b; font-weight:700;">Verdict Sistem</td>
+                    <td class="font-mono font-bold">${this.esc(r.verdict || '-')}</td>
+                    <td style="color:#64748b; font-weight:700;">Waktu Telemetri</td>
+                    <td class="font-mono">${this.esc(r.timestamp || docDate)}</td>
+                </tr>
+            </tbody>
+        </table>
+
+        <div style="background:#f8fafc; border:1px solid #cbd5e1; border-radius:8px; padding:12px 14px; margin-bottom:14px;">
+            <div style="font-size:10px; font-weight:800; color:#002f5e; text-transform:uppercase; margin-bottom:4px;">Catatan Kejadian &amp; Tindak Lanjut Kepabeanan</div>
+            <div style="font-size:11.5px; color:#0f172a; font-weight:700;">${this.esc(r.reason || '-')}</div>
+            <div style="font-size:10.5px; color:#475569; margin-top:4px;"><strong>Rekomendasi Tindakan:</strong> ${this.esc(r.next_action || '-')}</div>
+        </div>
+
+        <div class="validation-section" style="display:flex; justify-content:space-between; align-items:flex-end;">
+            <div>${qr}</div>
+            <div class="sig-box" style="width:230px; text-align:center;">
+                <div class="sig-person-title">Pejabat Pengawas Hanggar Pabean &amp; Security TOC</div>
+                <div style="position:relative; height:78px; display:flex; align-items:center; justify-content:center;">
+                    <div class="sig-stamp-holder">${stamp}</div>
+                    <div class="sig-cursive" style="position:relative; z-index:2;">Hendra Kusuma</div>
+                </div>
+                <div>
+                    <div class="sig-person-name">HENDRA KUSUMA, S.E.</div>
+                    <div class="sig-person-nip">Hanggar DJBC KPPBC Cikarang &bull; CIDP</div>
+                </div>
+            </div>
+        </div>`;
+
+        this.openPrintWindow(`BAP E-Seal ${r.container_number || docNo}`, content);
+    },
+
+    /**
+     * 9. CETAK TIKET E-PASS PRE-GATE & BARCODE ARMADA (A4/SLIP SCANNABLE)
+     */
+    printPreGateTicket: function(row) {
+        const r = row || {};
+        const pg = String(r.pre_gate_code || 'PG-CIDP');
+        const ctr = String(r.container_number || '-');
+        const cyc = Math.max(1, Number(r.cycle_no || 1));
+        const isLocked = Number(r.gate_scan_locked || 0) === 1 || (r.status && r.status !== 'SCHEDULED');
+        const docDate = new Date().toLocaleDateString('id-ID', { day: 'numeric', month: 'long', year: 'numeric' });
+        const letterhead = this.renderLetterhead('TIKET E-PASS PRE-GATE TERMINAL', pg, docDate, 'PRE-ADVICE GATE PASS');
+        const stamp = this.stamps.gate(pg, new Date().toLocaleDateString('id-ID'));
+
+        let barcodeHtml = '';
+        let realQrHtml = '';
+        const tmpWrap = document.createElement('div');
+        tmpWrap.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;';
+        document.body.appendChild(tmpWrap);
+        try {
+            if (typeof window.JsBarcode === 'function') {
+                const tmpSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                tmpWrap.appendChild(tmpSvg);
+                window.JsBarcode(tmpSvg, pg, {
+                    format: 'CODE128',
+                    width: 1.9,
+                    height: 48,
+                    displayValue: true,
+                    fontSize: 11,
+                    font: 'monospace',
+                    lineColor: isLocked ? '#9f1239' : '#0f172a',
+                    margin: 4
+                });
+                tmpSvg.style.margin = '0 auto';
+                tmpSvg.style.display = 'block';
+                tmpSvg.style.maxWidth = '100%';
+                tmpSvg.style.height = 'auto';
+                barcodeHtml = tmpSvg.outerHTML;
+            }
+            if (typeof window.QRCode === 'function') {
+                const tmpQr = document.createElement('div');
+                tmpWrap.appendChild(tmpQr);
+                new window.QRCode(tmpQr, {
+                    text: pg,
+                    width: 72,
+                    height: 72,
+                    colorDark: isLocked ? '#9f1239' : '#002f5e',
+                    colorLight: '#ffffff',
+                    correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 0
+                });
+                const c = tmpQr.querySelector('canvas');
+                const imgSrc = c ? c.toDataURL('image/png') : (tmpQr.querySelector('img')?.src || '');
+                if (imgSrc) {
+                    realQrHtml = `
+                    <div style="display:flex; align-items:center; gap:10px; font-family:'Segoe UI', Arial, sans-serif;">
+                        <div style="width:74px; height:74px; background:#fff; border:1px solid #002f5e; padding:3px; border-radius:6px; display:flex; align-items:center; justify-content:center;">
+                            <img src="${imgSrc}" width="66" height="66" alt="QR ${this.esc(pg)}" />
+                        </div>
+                        <div style="font-size:8.5px; color:#475569; line-height:1.35; max-width:210px;">
+                            <div style="font-weight:800; color:#002f5e; text-transform:uppercase;">QR E-PASS PRE-GATE (${this.esc(pg)})</div>
+                            <div>Pindai di Kamera Gerbang Masuk CIDP (Siklus #${cyc} • ${isLocked ? 'Terkunci' : 'Siap Scan'}).</div>
+                        </div>
+                    </div>`;
+                }
+            }
+        } catch (e) {} finally {
+            if (tmpWrap.parentNode) tmpWrap.parentNode.removeChild(tmpWrap);
+        }
+
+        if (!barcodeHtml) {
+            const seed = String(pg + ctr);
+            let xPos = 10;
+            let svgBars = '';
+            for (let i = 0; i < 48; i++) {
+                const w = ((seed.charCodeAt(i % seed.length) + i) % 3) * 2 + 2;
+                svgBars += `<rect x="${xPos}" y="4" width="${w}" height="46" fill="#0f172a"/>`;
+                xPos += w + 3;
+            }
+            barcodeHtml = `<svg viewBox="0 0 ${Math.max(260, xPos + 10)} 54" width="320" height="58" style="margin:0 auto; display:block;">${svgBars}</svg>`;
+        }
+        const qr = realQrHtml || this.generateQrSvg(pg, `Pindai di Kamera Gate CIDP (Siklus #${cyc})`);
+
+        const content = `
+        ${letterhead}
+        <div style="border:2px solid #002f5e; border-radius:12px; padding:16px; background:#fff; margin-bottom:14px;">
+            <div style="text-align:center; background:#f8fafc; border:1.5px dashed #94a3b8; border-radius:10px; padding:14px; margin-bottom:14px;">
+                ${barcodeHtml}
+                <div class="font-mono font-black" style="font-size:14px; letter-spacing:3px; color:#0f172a; margin-top:6px;">${this.esc(pg)} &bull; ${this.esc(ctr)}</div>
+                <div class="font-mono" style="font-size:10px; color:#475569; margin-top:2px;">SIKLUS #${cyc} &bull; ${isLocked ? 'TERKUNCI (SUDAH MASUK)' : 'SIAP SCAN GATE-IN'} &bull; RFID EPC: ${this.esc(r.rfid_tag || '-')}</div>
+            </div>
+
+            <table class="doc-table">
+                <tbody>
+                    <tr>
+                        <td style="width:22%; color:#64748b; font-weight:700;">Nomor Polisi Truk</td>
+                        <td style="width:28%;" class="font-mono font-black">${this.esc(r.truck_plate || '-')}</td>
+                        <td style="width:22%; color:#64748b; font-weight:700;">Pengemudi</td>
+                        <td style="width:28%;" class="font-bold">${this.esc(r.driver_name || '-')}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">Perusahaan</td>
+                        <td class="font-bold">${this.esc(r.company || r.owner_company || '-')}</td>
+                        <td style="color:#64748b; font-weight:700;">Nomor DO / B/L</td>
+                        <td class="font-mono font-bold">${this.esc(r.do_number || r.booking_bl_number || '-')}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">Jenis Kargo &amp; Blok</td>
+                        <td class="font-bold">${this.esc(String(r.cargo_type || 'DRY').toUpperCase())} &rarr; Blok ${this.esc(r.target_block || 'B')}</td>
+                        <td style="color:#64748b; font-weight:700;">Status Tiket</td>
+                        <td class="font-mono font-bold">${this.esc(r.status || 'SCHEDULED')} (${isLocked ? 'TERKUNCI' : 'SIAP SCAN'})</td>
+                    </tr>
+                </tbody>
+            </table>
+        </div>
+        <div class="validation-section" style="display:flex; justify-content:space-between; align-items:flex-end;">
+            <div>${qr}</div>
+            <div>${stamp}</div>
+        </div>`;
+
+        this.openPrintWindow(`e-Pass ${pg}`, content, { inPage: true, badgeText: 'TIKET QR E-PASS', printLabel: 'Cetak Tiket QR' });
+    },
+
+    /**
+     * Build reusable Code128 Barcode SVG & QR Code HTML for Gate Pass Labels.
+     */
+    _buildGateCodeMedia: function(scanCode, accentHex) {
+        const payload = String(scanCode || 'CIDP-PASS').trim();
+        let barcodeHtml = '';
+        let realQrHtml = '';
+        const tmpWrap = document.createElement('div');
+        tmpWrap.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;';
+        document.body.appendChild(tmpWrap);
+        try {
+            if (typeof window.JsBarcode === 'function') {
+                const tmpSvg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+                tmpWrap.appendChild(tmpSvg);
+                window.JsBarcode(tmpSvg, payload, {
+                    format: 'CODE128',
+                    width: 2.0,
+                    height: 48,
+                    displayValue: true,
+                    fontSize: 11,
+                    font: 'monospace',
+                    lineColor: accentHex || '#0f172a',
+                    margin: 4
+                });
+                tmpSvg.style.margin = '0 auto';
+                tmpSvg.style.display = 'block';
+                tmpSvg.style.maxWidth = '100%';
+                tmpSvg.style.height = 'auto';
+                barcodeHtml = tmpSvg.outerHTML;
+            }
+            if (typeof window.QRCode === 'function') {
+                const tmpQr = document.createElement('div');
+                tmpWrap.appendChild(tmpQr);
+                new window.QRCode(tmpQr, {
+                    text: payload,
+                    width: 132,
+                    height: 132,
+                    colorDark: '#0f172a',
+                    colorLight: '#ffffff',
+                    correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 0
+                });
+                const cvs = tmpQr.querySelector('canvas');
+                const img = tmpQr.querySelector('img');
+                if (cvs && typeof cvs.toDataURL === 'function') {
+                    realQrHtml = `<img src="${cvs.toDataURL('image/png')}" alt="QR ${this.esc(payload)}" style="width:132px; height:132px; display:block; margin:0 auto;" />`;
+                } else if (img && img.src) {
+                    realQrHtml = `<img src="${img.src}" alt="QR ${this.esc(payload)}" style="width:132px; height:132px; display:block; margin:0 auto;" />`;
+                }
+            }
+        } catch (e) {}
+        tmpWrap.remove();
+        return { payload, barcodeHtml, realQrHtml };
+    },
+
+    /**
+     * Cetak Label QR Gate Pass & Barcode Code128 (untuk Gate-In, Siap Gate-Out, maupun Gate-Out selesai)
+     */
+    printGateQrLabel: function(row) {
+        const r = row || {};
+        const pgRaw = String(r.pre_gate_code || '').trim();
+        const rawCtrVal = String(r.container_number || '').trim();
+        const isGenericPlaceholder = !rawCtrVal || /^(?:-|CHASSIS KOSONG|CHASSIS SIAP MUAT|KARGO LCL CFS)$/i.test(rawCtrVal);
+        const ctrRaw = isGenericPlaceholder ? '' : rawCtrVal;
+        const plateRaw = String(r.license_plate || r.truck_plate || '-').trim();
+        const scanCode = pgRaw || ctrRaw || plateRaw;
+
+        const rawStage = String(r.stage || r.status || '').toLowerCase();
+        const isGateOut = rawStage === 'gate_out' || rawStage === 'out' || Boolean(r.gate_out_time && !String(r.gate_out_time).includes('Siap'));
+        const isWaitOut = !isGateOut && (rawStage === 'waiting_out' || /gate-?out|siap/i.test(String(r.destination || r.gate_out_time || '')));
+        const accentHex = isGateOut ? '#059669' : (isWaitOut ? '#d97706' : '#004b87');
+        const badgeText = isGateOut ? 'E-GATE PASS OUTBOUND • SELESAI KELUAR' : (isWaitOut ? 'LABEL ANTREAN • SIAP SCAN GATE-OUT' : 'E-GATE PASS INBOUND • TERMINAL CIDP');
+        const laneTxt = String(isGateOut || isWaitOut ? (r.gate_out_lane || r.gate_lane || 'OUT-01') : (r.gate_lane || 'IN-01'));
+        const eirTxt = String(r.eir_number || (isGateOut ? ('EIR-OUT-' + plateRaw.replace(/\s+/g, '')) : ('PASS-' + scanCode)));
+
+        const nowWib = (() => {
+            try {
+                const d = new Date();
+                const dd = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit', year: 'numeric' }).format(d);
+                const tt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d);
+                return `${dd} ${tt} WIB`;
+            } catch (_) {
+                return new Date().toLocaleString('id-ID') + ' WIB';
+            }
+        })();
+
+        const media = this._buildGateCodeMedia(scanCode, accentHex);
+        const qrBlock = media.realQrHtml || this.renderQR(scanCode, scanCode, 132);
+        const bcBlock = media.barcodeHtml || `<div class="font-mono font-black" style="font-size:15px; letter-spacing:2px; border:1px dashed #94a3b8; padding:6px 10px;">${this.esc(scanCode)}</div>`;
+
+        const content = `
+        <div style="max-width:440px; margin:12px auto; border:2px solid #0f172a; border-radius:12px; padding:16px 18px; background:#ffffff; box-shadow:0 4px 14px rgba(15,23,42,0.08);">
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #0f172a; padding-bottom:8px; margin-bottom:10px;">
+                <div>
+                    <div style="font-size:11px; font-weight:900; color:#0f172a; letter-spacing:0.6px;">CIDP 35 HA &bull; AUTOMATED GATE PASS</div>
+                    <div style="font-size:9px; color:#475569; font-weight:700;">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                </div>
+                <span style="padding:3px 8px; border-radius:6px; background:${accentHex}; color:#ffffff; font-size:9px; font-weight:900; letter-spacing:0.4px;">${this.esc(laneTxt)}</span>
+            </div>
+
+            <div style="text-align:center; padding:6px 8px; border-radius:8px; background:#f8fafc; border:1px solid ${accentHex}; margin-bottom:12px;">
+                <div style="font-size:10px; font-weight:900; color:${accentHex}; letter-spacing:0.5px;">${badgeText}</div>
+                <div class="font-mono" style="font-size:9.5px; color:#334155; margin-top:2px;">Cetak Real-Time: <strong>${this.esc(r.printed_at || nowWib)}</strong></div>
+            </div>
+
+            <div style="text-align:center; padding:10px; border:1.5px solid #cbd5e1; border-radius:10px; background:#ffffff; margin-bottom:12px;">
+                <div style="font-size:9px; font-weight:800; color:#475569; text-transform:uppercase; letter-spacing:0.6px; margin-bottom:6px;">Pindai QR / Barcode pada Kamera Scanner Gerbang</div>
+                <div style="display:inline-block; padding:6px; background:#ffffff; border:1px solid #e2e8f0; border-radius:8px; margin-bottom:8px;">
+                    ${qrBlock}
+                </div>
+                <div style="margin-top:4px;">${bcBlock}</div>
+                <div class="font-mono font-black" style="font-size:15px; color:#0f172a; margin-top:4px; letter-spacing:0.8px;">${this.esc(scanCode)}</div>
+            </div>
+
+            <table class="data-table" style="font-size:10.5px; margin-bottom:8px;">
+                <tbody>
+                    <tr>
+                        <td style="width:36%; color:#64748b; font-weight:700;">No. Polisi Truk</td>
+                        <td class="font-mono font-black" style="color:#0f172a; font-size:12px;">${this.esc(plateRaw)}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">Peti Kemas</td>
+                        <td class="font-mono font-black" style="color:#004b87;">${this.esc(ctrRaw || 'CHASSIS KOSONG (EMPTY)')}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">No. EIR / Tiket</td>
+                        <td class="font-mono font-bold">${this.esc(eirTxt)}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">Pengemudi / Mitra</td>
+                        <td class="font-bold">${this.esc((r.driver_name || 'Pengemudi CIDP') + (r.company ? ' (' + r.company + ')' : ''))}</td>
+                    </tr>
+                    <tr>
+                        <td style="color:#64748b; font-weight:700;">Keterangan / Tujuan</td>
+                        <td style="font-weight:700; color:#334155;">${this.esc(r.destination || r.message || 'Operasional Gate Plaza CIDP')}</td>
+                    </tr>
+                </tbody>
+            </table>
+
+            <div style="font-size:8.5px; color:#64748b; text-align:center; border-top:1px dashed #cbd5e1; padding-top:6px;">
+                Label QR Resmi CIDP DPMS &bull; Valid untuk Verifikasi Otomatis Scanner ANPR / Barcode Gerbang
+            </div>
+        </div>`;
+
+        this.openPrintWindow(`Label QR Gate Pass ${scanCode}`, content, { inPage: true, badgeText: 'LABEL QR GATE PASS', printLabel: 'Cetak Label QR' });
     }
 };
 

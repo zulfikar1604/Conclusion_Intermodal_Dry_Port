@@ -12,7 +12,6 @@ require_once __DIR__ . '/../api/oauth_helper.php';
 require_once __DIR__ . '/../api/odoo_sync_helper.php';
 ensure_integration_schema($pdo);
 cidp_ensure_odoo_billing_schema($pdo);
-cidp_odoo_auto_sync_if_stale($pdo, 10);
 $odooMeta = cidp_odoo_get_sync_meta();
 $odooFailedCnt = 0;
 try {
@@ -59,9 +58,11 @@ $init_stats = [
                 <div class="flex items-center gap-2 flex-wrap">
                     <h1 class="text-base sm:text-lg font-extrabold text-slate-900 tracking-tight">Integrasi API &amp; Pre-Advice</h1>
                     <?php
-                    $connState = ($net_sim_mode === 'SERVER_OFFLINE' || ($odooMeta['status'] ?? '') === 'ERROR')
+                    $odooCfg = function_exists('cidp_odoo_config') ? cidp_odoo_config() : ['user' => '', 'pass' => ''];
+                    $odooConfigured = (($odooCfg['user'] ?? '') !== '' && ($odooCfg['pass'] ?? '') !== '');
+                    $connState = ($net_sim_mode === 'SERVER_OFFLINE' || ($odooConfigured && ($odooMeta['status'] ?? '') === 'ERROR'))
                         ? 'BERMASALAH'
-                        : (($buffered_or_dlq_cnt > 0 || $odooFailedCnt > 0 || $net_sim_mode === 'SERVER_LAG') ? 'BUTUH TINDAKAN' : 'TERHUBUNG');
+                        : (($buffered_or_dlq_cnt > 0 || ($odooConfigured && $odooFailedCnt > 0) || $net_sim_mode === 'SERVER_LAG') ? 'BUTUH TINDAKAN' : 'TERHUBUNG');
                     $connCls = $connState === 'TERHUBUNG'
                         ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
                         : ($connState === 'BUTUH TINDAKAN' ? 'bg-amber-50 text-amber-800 border-amber-300' : 'bg-rose-50 text-rose-700 border-rose-200');
@@ -77,68 +78,30 @@ $init_stats = [
         </div>
 
         <div class="flex flex-wrap items-center gap-2">
-            <button type="button" onclick="openPreGateModal()" class="px-3.5 py-2 rounded-xl bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
+            <button type="button" onclick="focusInlinePreAdviceForm()" class="px-3.5 py-2 rounded-xl bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5 cursor-pointer">
                 <i class="fa-solid fa-plus text-amber-300"></i> + Daftar Booking Pre-Advice
             </button>
-            <a href="dashboard.php?page=trucking" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5">
-                <span>Ke Tahap 2: Appointment Truk</span>
-                <i class="fa-solid fa-arrow-right text-[10px]"></i>
+            <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-3.5 py-2 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold shadow-2xs transition flex items-center gap-1.5">
+                <i class="fa-solid fa-camera"></i>
+                <span>Tahap 2: Kamera Scan Gate &rarr;</span>
+            </a>
+            <a href="dashboard.php?page=trucking" class="px-3 py-2 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-xs font-bold transition flex items-center gap-1.5">
+                <i class="fa-solid fa-route text-[#0170b9]"></i>
+                <span>Milestone Truk</span>
             </a>
         </div>
     </div>
 
-    <!-- ======================================================================= -->
-    <!-- PANEL SIMULASI GANGGUAN SERVER: LAG, OFFLINE BUFFER, SURGE & INPUT MANUAL -->
-    <!-- ======================================================================= -->
-    <div class="bg-white rounded-2xl p-4 border <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'border-rose-300 bg-rose-50/30' : ($net_sim_mode === 'SERVER_LAG' ? 'border-amber-300 bg-amber-50/30' : 'border-slate-200') ?> shadow-2xs space-y-3">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2.5 pb-2.5 border-b border-slate-100">
-            <div>
-                <h2 class="text-sm sm:text-base font-extrabold text-slate-900 flex items-center gap-2">
-                    <i class="fa-solid fa-server <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'text-rose-600' : ($net_sim_mode === 'SERVER_LAG' ? 'text-amber-600' : 'text-emerald-600') ?>"></i>
-                    <span>Simulasi Kondisi Jaringan &amp; Server</span>
-                </h2>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
-                <button type="button" onclick="setNetSimMode('ONLINE', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'ONLINE' ? 'bg-emerald-600 text-white shadow-2xs' : 'bg-white border border-slate-200 text-slate-700 hover:bg-emerald-50' ?>">
-                    <i class="fa-solid fa-wifi mr-1"></i>Normal Online (~24ms)
-                </button>
-                <button type="button" onclick="setNetSimMode('SERVER_LAG', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'SERVER_LAG' ? 'bg-amber-500 text-white shadow-2xs' : 'bg-white border border-amber-300 text-amber-800 hover:bg-amber-50' ?>">
-                    <i class="fa-solid fa-hourglass-half mr-1"></i>Simulasi Server Lag (1.5s)
-                </button>
-                <button type="button" onclick="setNetSimMode('SERVER_OFFLINE', this)" class="px-3 py-1.5 rounded-xl text-xs font-extrabold transition cursor-pointer <?= $net_sim_mode === 'SERVER_OFFLINE' ? 'bg-rose-600 text-white shadow-2xs' : 'bg-white border border-rose-300 text-rose-700 hover:bg-rose-50' ?>">
-                    <i class="fa-solid fa-plug-circle-xmark mr-1"></i>Simulasi Server Offline
-                </button>
-            </div>
-        </div>
-
-        <!-- Baris Uji Gangguan Spesifik + Pulihkan Buffer -->
-        <div class="flex flex-wrap items-center justify-between gap-2 text-xs">
-            <div class="flex flex-wrap items-center gap-1.5">
-                <span class="text-[11px] font-bold text-slate-600">Picu Insiden Teknis:</span>
-                <button type="button" onclick="triggerNetFault('TIMEOUT_CEISA', this)" class="px-2.5 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-800 border border-rose-200 font-bold cursor-pointer">
-                    Timeout 504 CEISA
-                </button>
-                <button type="button" onclick="triggerNetFault('DUPLICATE_PACKET', this)" class="px-2.5 py-1 rounded-lg bg-indigo-50 hover:bg-indigo-100 text-indigo-800 border border-indigo-200 font-bold cursor-pointer">
-                    Paket EDI Ganda (Anti-Double)
-                </button>
-                <button type="button" onclick="triggerNetFault('TRAFFIC_SURGE', this)" class="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-900 border border-sky-200 font-bold cursor-pointer">
-                    Lonjakan Trafik (Surge Buffer)
-                </button>
-            </div>
-            <div class="flex items-center gap-2">
-                <span class="px-2.5 py-1 rounded-lg bg-slate-100 text-slate-800 font-mono font-bold text-[11px]">
-                    Antrean Buffer / DLQ: <strong><?= $buffered_or_dlq_cnt ?></strong>
-                </span>
-                <?php if ($buffered_or_dlq_cnt > 0 || $net_sim_mode !== 'ONLINE'): ?>
-                <button type="button" onclick="recoverAndFlushBuffer(this)" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer">
-                    <i class="fa-solid fa-rotate mr-1"></i>Pulihkan Server &amp; Flush Buffer
-                </button>
-                <?php endif; ?>
-            </div>
-        </div>
-
-        <!-- Mode Input Manual Darurat dengan Jejak Audit Wajib (Bab 11 Exception #6) -->
-        <form onsubmit="submitManualAuditOverride(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
+    <!-- MODE INPUT MANUAL DARURAT DENGAN JEJAK AUDIT WAJIB (COLLAPSED BY DEFAULT) -->
+    <details class="bg-white rounded-2xl p-3.5 border border-slate-200 shadow-2xs">
+        <summary class="cursor-pointer select-none flex flex-wrap items-center justify-between gap-2 text-xs font-extrabold text-slate-800">
+            <span class="flex items-center gap-2">
+                <i class="fa-solid fa-shield-halved text-amber-600"></i>
+                <span>Mode Darurat / Input Manual SPPB &amp; D/O (Jejak Audit Wajib)</span>
+            </span>
+            <span class="text-[11px] font-mono text-slate-500">Antrean Buffer/DLQ: <strong><?= $buffered_or_dlq_cnt ?></strong> &bull; Klik untuk buka &darr;</span>
+        </summary>
+        <form onsubmit="submitManualAuditOverride(event)" class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-6 gap-2 text-xs bg-slate-50 p-3 rounded-xl border border-slate-200 mt-3">
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Mode Darurat (Input Manual)</label>
                 <select id="manDocType" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-bold">
@@ -149,7 +112,7 @@ $init_stats = [
             </div>
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Kontainer di Yard *</label>
-                <input type="text" id="manCtr" list="manCtrList" required value="<?= htmlspecialchars($yard_hold_ctrs[0]['container_number'] ?? 'MSCU8100224') ?>" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
+                <input type="text" id="manCtr" list="manCtrList" required placeholder="MSCU8100224" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono font-bold uppercase">
                 <datalist id="manCtrList">
                     <?php foreach ($yard_hold_ctrs as $yh): ?>
                         <option value="<?= htmlspecialchars($yh['container_number']) ?>"><?= htmlspecialchars($yh['flow_direction'] . ' • ' . ($yh['hold_flags'] ?: 'READY')) ?></option>
@@ -158,15 +121,15 @@ $init_stats = [
             </div>
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">No. Dokumen Fisik *</label>
-                <input type="text" id="manRefNo" required value="SPPB-DARURAT-009" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
+                <input type="text" id="manRefNo" required placeholder="No. SPPB / DO Resmi" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200 font-mono uppercase">
             </div>
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Nama Petugas Otorisasi *</label>
-                <input type="text" id="manOfficer" required value="Supervisor Gate & BC" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
+                <input type="text" id="manOfficer" required placeholder="Nama Pejabat / Supervisor" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
             </div>
             <div>
                 <label class="block text-[10px] font-bold text-slate-600 mb-1">Alasan Jejak Audit *</label>
-                <input type="text" id="manReason" required value="Gangguan jaringan H2H CEISA, berkas cetak asli diverifikasi" class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
+                <input type="text" id="manReason" required placeholder="Alasan verifikasi manual..." class="w-full px-2 py-1.5 rounded-lg bg-white border border-slate-200">
             </div>
             <div class="flex items-end">
                 <button type="submit" class="w-full px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-[#004b87] text-white font-extrabold cursor-pointer">
@@ -174,47 +137,8 @@ $init_stats = [
                 </button>
             </div>
         </form>
-    </div>
+    </details>
     <script>
-    window.setNetSimMode = function(mode, btn) {
-        return window.cidpTriggerAction({
-            title: 'Ubah Mode Simulasi Jaringan Server',
-            target: mode,
-            message: mode === 'SERVER_LAG'
-                ? 'Aktifkan simulasi Server Lag (latensi 1.500ms pada setiap aksi API)?'
-                : (mode === 'SERVER_OFFLINE'
-                    ? 'Aktifkan simulasi Server Eksternal Offline (transaksi masuk Edge Buffer & membuka Mode Input Manual Ber-Audit)?'
-                    : 'Kembalikan koneksi server ke Normal Online (~24ms)?'),
-            tone: mode === 'SERVER_OFFLINE' ? 'danger' : (mode === 'SERVER_LAG' ? 'warning' : 'primary'),
-            confirmText: 'Ya, Ubah Mode',
-            cancelText: 'Tidak',
-            btn: btn,
-            payload: { action: 'set_network_sim_mode', mode: mode }
-        });
-    };
-    window.triggerNetFault = function(ft, btn) {
-        return window.cidpTriggerAction({
-            title: 'Picu Simulasi Insiden Jaringan / API',
-            target: ft,
-            message: 'Jalankan simulasi insiden (' + ft + ') dan rekam penanganannya ke antrean proteksi DLQ/Buffer tanpa refresh halaman?',
-            tone: 'warning',
-            confirmText: 'Ya, Picu Simulasi',
-            cancelText: 'Tidak',
-            btn: btn,
-            payload: { action: 'simulate_network_fault', fault_type: ft }
-        });
-    };
-    window.recoverAndFlushBuffer = function(btn) {
-        return window.cidpTriggerAction({
-            title: 'Pulihkan Server & Sinkronkan Antrean Buffer',
-            target: 'AUTO-FLUSH 0% DATA LOSS',
-            message: 'Pulihkan server ke kondisi ONLINE dan kirim ulang seluruh transaksi tertunda di Edge Buffer / DLQ?',
-            confirmText: 'Ya, Pulihkan',
-            cancelText: 'Tidak',
-            btn: btn,
-            payload: { action: 'flush_offline_buffer' }
-        });
-    };
     window.submitManualAuditOverride = function(ev) {
         ev.preventDefault();
         const ctr = document.getElementById('manCtr').value.trim().toUpperCase();
@@ -248,9 +172,9 @@ $init_stats = [
                     <span>Registrasi Pre-Advice / Booking</span>
                 </h2>
             </div>
-            <a href="dashboard.php?page=trucking" class="px-3 py-1.5 rounded-xl bg-blue-50 hover:bg-blue-100 text-[#004b87] border border-blue-200 text-xs font-bold transition inline-flex items-center gap-1.5 shrink-0">
-                <i class="fa-solid fa-calendar-check"></i>
-                <span>Atur Slot Appointment Truk &rarr;</span>
+            <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-3 py-1.5 rounded-xl bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-xs font-bold transition inline-flex items-center gap-1.5 shrink-0">
+                <i class="fa-solid fa-camera"></i>
+                <span>Kamera Scan Gate-In &rarr;</span>
             </a>
         </div>
 
@@ -508,95 +432,12 @@ $init_stats = [
                 <span>3. Koneksi Cloud Odoo &amp; Token API</span>
             </button>
         </div>
-        <div class="flex items-center gap-1.5 pr-0.5">
-            <button type="button" onclick="openHwModal()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer">
-                <i class="fa-solid fa-microchip text-slate-500"></i> Perangkat (11)
-            </button>
-            <?php if (!function_exists('cidp_has_capability') || cidp_has_capability('reset_data')): ?>
-            <button type="button" onclick="resetDemoDatabase()" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-xs font-bold transition flex items-center gap-1.5 cursor-pointer" title="Reset antrean ke awal (Khusus Admin)">
-                <i class="fa-solid fa-rotate-left"></i> Reset
-            </button>
-            <?php endif; ?>
-        </div>
     </div>
 
     <!-- =================================================================== -->
     <!-- TAB 1: BOOKING PRE-ADVICE EDI & MITIGASI ANOMALI DOKUMEN AWAL       -->
     <!-- =================================================================== -->
     <div id="tab-simulator" class="int-tab-pane space-y-4">
-
-        <!-- BARIS TRIGGER MITIGASI ANOMALI + PINTASAN SANDBOX TERLIPAT RAPI -->
-        <div class="bg-white rounded-2xl border border-slate-200 shadow-2xs p-3.5 space-y-3">
-            <!-- Baris Simulasi Trigger Anomali & Masalah Operasional Nyata (SOP Penolakan vs Penyelesaian) -->
-            <div class="flex flex-wrap items-center justify-between gap-2">
-                <div class="flex items-center gap-1.5">
-                    <span class="w-5 h-5 rounded-md bg-rose-600 text-white flex items-center justify-center text-[10px] shrink-0"><i class="fa-solid fa-shield-halved"></i></span>
-                    <span class="text-[11px] font-extrabold text-slate-900">Simulasi Anomali:</span>
-                </div>
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onclick="triggerAnomalyScenario('doc_expired')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Truk tiba dengan e-DO kadaluarsa & pajak PIB belum lunas">
-                        <i class="fa-solid fa-file-circle-xmark"></i> 1. e-DO Expired
-                    </button>
-                    <button type="button" onclick="triggerAnomalyScenario('container_mismatch')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Kamera OCR membaca nomor kontainer fisik berbeda dari manifest booking">
-                        <i class="fa-solid fa-boxes-packing"></i> 2. Salah Kontainer
-                    </button>
-                    <button type="button" onclick="triggerAnomalyScenario('vgm_overweight')" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Timbangan 80T mendeteksi selisih berat SOLAS VGM > 5% (Overload 39,2 Ton)">
-                        <i class="fa-solid fa-weight-hanging"></i> 3. Overload VGM
-                    </button>
-                    <button type="button" onclick="triggerAnomalyScenario('seal_tampered')" class="px-2.5 py-1 rounded-lg bg-rose-50/70 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Segel pelayaran putus / tidak cocok & dinding kontainer penyok">
-                        <i class="fa-solid fa-link-slash"></i> 4. Segel Putus
-                    </button>
-                    <button type="button" onclick="triggerAnomalyScenario('customs_mismatch')" class="px-2.5 py-1 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-800 border border-purple-200 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Dokumen BC 2.3 / HS Code tidak cocok dengan Packing List CEISA 4.0">
-                        <i class="fa-solid fa-building-shield"></i> 5. BC 2.3 Mismatch
-                    </button>
-                    <button type="button" onclick="triggerAnomalyScenario('gate_out_unpaid')" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[10.5px] font-extrabold transition cursor-pointer flex items-center gap-1" title="Truk mencoba Gate-Out saat invoice belum lunas / belum SPPB">
-                        <i class="fa-solid fa-ban"></i> 6. Belum Lunas
-                    </button>
-                </div>
-            </div>
-
-            <!-- Pintasan Simulasi Lintas Tahap Disimpan Rapi Agar Tidak Tumpang Tindih dengan Halaman Lain -->
-            <details class="pt-2 border-t border-slate-100 group">
-                <summary class="text-[11px] font-bold text-slate-500 hover:text-[#0170b9] cursor-pointer select-none flex items-center justify-between">
-                    <span><i class="fa-solid fa-flask text-indigo-500 mr-1"></i>Uji Webhook Cepat</span>
-                    <span class="text-[10px] text-slate-400">Buka / Tutup</span>
-                </summary>
-                <div class="mt-2.5 space-y-2.5 pt-2 border-t border-dashed border-slate-200">
-                    <div class="flex flex-wrap items-center justify-end gap-2">
-                        <button type="button" onclick="runAutoCycleNext()" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold transition flex items-center gap-1 cursor-pointer">
-                            <i class="fa-solid fa-bolt"></i> Jalankan Auto 6-Tahap (1 Truk)
-                        </button>
-                    </div>
-                    <div class="grid grid-cols-2 sm:grid-cols-3 lg:grid-cols-6 gap-2">
-                        <button type="button" onclick="triggerStep(1)" class="p-2 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-sky-600">WEBHOOK 1</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">Arrival Gate</div>
-                        </button>
-                        <button type="button" onclick="triggerStep(2)" class="p-2 rounded-xl border border-slate-200 hover:border-sky-400 hover:bg-sky-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-sky-600">WEBHOOK 2</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">Timbang VGM</div>
-                        </button>
-                        <button type="button" onclick="triggerStep(3)" class="p-2 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-teal-600">WEBHOOK 3</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">Lift-Off Alat</div>
-                        </button>
-                        <button type="button" onclick="triggerStep(4)" class="p-2 rounded-xl border border-slate-200 hover:border-teal-400 hover:bg-teal-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-teal-600">WEBHOOK 4</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">Stacking Yard</div>
-                        </button>
-                        <button type="button" onclick="triggerStep(5)" class="p-2 rounded-xl border border-slate-200 hover:border-purple-400 hover:bg-purple-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-purple-600">WEBHOOK 5</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">SPPB CEISA</div>
-                        </button>
-                        <button type="button" onclick="triggerStep(6)" class="p-2 rounded-xl border border-slate-200 hover:border-emerald-400 hover:bg-emerald-50/60 text-left transition cursor-pointer">
-                            <div class="text-[9.5px] font-bold text-emerald-600">WEBHOOK 6</div>
-                            <div class="text-[11px] font-extrabold text-slate-800">Lunas H2H</div>
-                        </button>
-                    </div>
-                    <input type="hidden" id="activityTargetContainer" value="">
-                </div>
-            </details>
-        </div>
 
         <!-- PANEL RESOLUSI ANOMALI & KEPUTUSAN SOP (MUNCUL SAAT ADA INTERLOCK / MASALAH) -->
         <div id="anomalyActionCard" class="hidden bg-gradient-to-r from-rose-50 via-amber-50/70 to-white rounded-2xl border-2 border-rose-300 shadow-md p-4 space-y-3">
@@ -667,8 +508,8 @@ $init_stats = [
                     </div>
                 </div>
                 <div class="flex items-center gap-2">
-                    <button type="button" onclick="window.print()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer flex items-center gap-1.5">
-                        <i class="fa-solid fa-print"></i> Cetak Slip BA
+                    <button type="button" onclick="printCurrentBaSlip()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold text-xs cursor-pointer flex items-center gap-1.5">
+                        <i class="fa-solid fa-print"></i> Cetak Slip BA (A4)
                     </button>
                     <button type="button" onclick="document.getElementById('baSlipCard').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-600 font-bold text-xs cursor-pointer">
                         Tutup
@@ -697,9 +538,6 @@ $init_stats = [
                 <div class="flex items-center gap-2 text-[11px]">
                     <span class="text-slate-500 font-semibold"><i class="fa-solid fa-shield-halved text-orange-500 mr-1"></i>Client: <code id="ovClient" class="text-slate-800 font-bold">-</code></span>
                     <span id="ovIntegrity" class="px-1.5 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">READY</span>
-                    <button type="button" onclick="document.getElementById('liveJsonDrawer').toggleAttribute('open')" class="text-indigo-600 hover:underline font-bold cursor-pointer ml-1">
-                        <i class="fa-solid fa-code mr-0.5"></i>JSON
-                    </button>
                 </div>
             </div>
 
@@ -728,15 +566,6 @@ $init_stats = [
                     </div>
                 </div>
             </div>
-
-            <details id="liveJsonDrawer" class="pt-1">
-                <summary class="sr-only">Payload JSON</summary>
-                <div class="flex items-center justify-between text-[11px] text-slate-500 mb-1">
-                    <span class="font-mono font-bold">Payload Respons</span>
-                    <button type="button" onclick="copyConsoleJson()" class="text-indigo-600 hover:underline font-semibold cursor-pointer">Salin JSON</button>
-                </div>
-                <pre id="liveJsonConsole" class="bg-slate-900 text-emerald-300 font-mono text-[10px] p-2.5 rounded-xl overflow-x-auto max-h-40">{ "status": "READY" }</pre>
-            </details>
         </div>
 
         <!-- TABEL ANTREAN PRE-ADVICE (LEBAR PENUH 100%, BEBAS TERPOTONG) -->
@@ -747,28 +576,23 @@ $init_stats = [
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
                     <select id="preadviceFilterStatus" onchange="loadPreadviceTable()" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 cursor-pointer">
-                        <option value="ALL">Semua Status (30)</option>
+                        <option value="ALL">Semua Status</option>
                         <option value="SCHEDULED" selected>Di Luar &amp; Hold Gate</option>
-                        <option value="ANOMALY">⚠️ Hanya Data Anomali (6 Kasus)</option>
+                        <option value="ANOMALY">⚠️ Data Anomali</option>
                         <option value="HOLD_ANOMALY">🚨 Sedang Ditahan (Hold Gate)</option>
                         <option value="REJECTED">🚫 Ditolak (Putar Balik)</option>
                         <option value="ARRIVED">✅ Sudah Masuk Gate</option>
                     </select>
                     <input type="text" id="preadviceSearch" oninput="renderPreadviceFiltered()" placeholder="Cari plat / box / anomali..." class="w-36 sm:w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none">
                     <select id="preadviceLimitSelect" onchange="renderPreadviceFiltered()" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 text-slate-700 cursor-pointer">
-                        <option value="10" selected>Tampil: 10</option>
-                        <option value="25">Tampil: 25</option>
+                        <option value="10">Tampil: 10</option>
+                        <option value="25" selected>Tampil: 25</option>
                         <option value="50">Tampil: 50</option>
-                        <option value="all">Semua</option>
+                        <option value="100">Tampil: 100</option>
+                        <option value="all">Semua (200+)</option>
                     </select>
                     <button type="button" onclick="exportPreadviceCsv()" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer flex items-center gap-1" title="Unduh Laporan Pre-Advice (Excel CSV)">
                         <i class="fa-solid fa-file-excel"></i><span>Excel</span>
-                    </button>
-                    <button type="button" onclick="exportPreadviceJson()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer" title="Export JSON">
-                        <i class="fa-solid fa-download"></i>
-                    </button>
-                    <button type="button" onclick="openImportJsonModal()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-xs font-bold cursor-pointer" title="Import JSON">
-                        <i class="fa-solid fa-upload"></i>
                     </button>
                 </div>
             </div>
@@ -783,11 +607,12 @@ $init_stats = [
                             <th class="py-2 px-3">Kondisi Dokumen / Fisik</th>
                             <th class="py-2 px-3">Blok Tujuan</th>
                             <th class="py-2 px-3">Status</th>
-                            <th class="py-2 px-3 text-right">Aksi &amp; SOP</th>
+                            <th class="py-2 px-3 whitespace-nowrap">Waktu Aksi (WIB)</th>
+                            <th class="py-2 px-3 text-right whitespace-nowrap">Aksi &amp; SOP</th>
                         </tr>
                     </thead>
                     <tbody id="preadviceTableBody" class="divide-y divide-slate-100">
-                        <tr data-empty-row><td colspan="7" class="py-6 text-center text-slate-400">Memuat antrean...</td></tr>
+                        <tr data-empty-row><td colspan="8" class="py-6 text-center text-slate-400">Memuat antrean...</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -871,26 +696,6 @@ $init_stats = [
                     </tbody>
                 </table>
             </div>
-
-            <!-- Tombol Uji Keamanan, Surge & BCP Ringkas -->
-            <div class="pt-3 border-t border-slate-100 flex flex-wrap items-center justify-between gap-2">
-                <div class="flex flex-wrap items-center gap-1.5">
-                    <span class="text-[11px] font-bold text-slate-500 mr-1">Uji Proteksi &amp; BCP:</span>
-                    <button type="button" onclick="runSecurityScenario('tamper')" class="px-2.5 py-1.5 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[11px] font-bold cursor-pointer">Payload Palsu (401)</button>
-                    <button type="button" onclick="runSecurityScenario('scope')" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-700 border border-amber-200 text-[11px] font-bold cursor-pointer">Izin Ditolak (403)</button>
-                    <button type="button" onclick="runSecurityScenario('unregistered')" class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 text-purple-700 border border-purple-200 text-[11px] font-bold cursor-pointer">Truk Tak Terdaftar (422)</button>
-                    <button type="button" onclick="runSecurityScenario('idempotency')" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-[11px] font-bold cursor-pointer">Cegah Kirim Ganda</button>
-                    <button type="button" onclick="runSecurityScenario('surge')" class="px-2.5 py-1.5 rounded-lg bg-blue-50 hover:bg-blue-100 text-[#0170b9] border border-blue-200 text-[11px] font-bold cursor-pointer"><i class="fa-solid fa-burst mr-1"></i>Uji Lonjakan (12 Req)</button>
-                    <button type="button" onclick="toggleBcpMode()" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-[11px] font-bold cursor-pointer"><i class="fa-solid fa-shield-halved mr-1"></i>Toggle BCP Failover</button>
-                    <button type="button" onclick="flushBcpBuffer()" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[11px] font-bold cursor-pointer"><i class="fa-solid fa-play mr-1"></i>Pulihkan &amp; Flush Buffer</button>
-                </div>
-                <span id="secTestStatus" class="text-[11px] font-mono text-slate-500">Siap diuji</span>
-            </div>
-
-            <details class="pt-1">
-                <summary class="text-[11px] font-bold text-slate-400 hover:text-slate-700 cursor-pointer select-none">Lihat Log Respons Pengujian (Teknis)</summary>
-                <pre id="secTestOutput" class="mt-2 bg-slate-900 text-emerald-300 font-mono text-[10px] p-3 rounded-xl overflow-x-auto max-h-48">{ "ready": true }</pre>
-            </details>
         </div>
     </div>
 
@@ -1015,85 +820,36 @@ $init_stats = [
 
 </div>
 
-<!-- MODAL 1: DAFTAR PRE-GATE BARU -->
-<div id="preGateModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl border border-slate-200 space-y-4">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-3">
-            <h3 class="text-base font-extrabold text-slate-900">Daftar Truk &amp; Kontainer Baru</h3>
-            <button type="button" onclick="closePreGateModal()" class="text-slate-400 hover:text-slate-700 cursor-pointer"><i class="fa-solid fa-xmark text-lg"></i></button>
-        </div>
-
-        <form id="preGateForm" onsubmit="submitPreGateForm(event)" class="space-y-3 text-xs">
-            <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Plat Truk *</label>
-                    <input type="text" name="truck_plate" id="pgPlate" required placeholder="B 9421 KFA" class="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono uppercase">
-                </div>
-                <div>
-                    <div class="flex items-center justify-between mb-1">
-                        <label class="font-bold text-slate-700">No. Kontainer *</label>
-                        <button type="button" onclick="generateValidIsoContainer()" class="text-[10px] font-bold text-indigo-600 hover:underline cursor-pointer">Acak ISO</button>
-                    </div>
-                    <input type="text" name="container_number" id="pgContainer" required placeholder="MSCU9182379" class="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono uppercase">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Supir</label>
-                    <input type="text" name="driver_name" value="Hendra Wijaya" class="w-full px-3 py-2 rounded-lg border border-slate-300">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Ekspedisi</label>
-                    <input type="text" name="company" value="PT Cikarang Trans Logistik" class="w-full px-3 py-2 rounded-lg border border-slate-300">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Jenis Muatan</label>
-                    <select name="cargo_type" id="pgCargoType" onchange="if(this.value==='reefer') document.getElementById('pgBlock').value='REEFER';" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white">
-                        <option value="dry">Dry General</option>
-                        <option value="reefer">Reefer (-18°C)</option>
-                        <option value="dg">Hazmat (DG)</option>
-                        <option value="empty">Empty</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Blok Tujuan</label>
-                    <select name="target_block" id="pgBlock" class="w-full px-3 py-2 rounded-lg border border-slate-300 bg-white">
-                        <option value="A">Blok A</option>
-                        <option value="B" selected>Blok B</option>
-                        <option value="C">Blok C</option>
-                        <option value="REEFER">Blok REEFER</option>
-                    </select>
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">Pelayaran</label>
-                    <input type="text" name="owner_company" value="Maersk Line" class="w-full px-3 py-2 rounded-lg border border-slate-300">
-                </div>
-                <div>
-                    <label class="block font-bold text-slate-700 mb-1">No. DO</label>
-                    <input type="text" name="do_number" value="DO-<?= date('Y') ?>-<?= rand(8000,9999) ?>" class="w-full px-3 py-2 rounded-lg border border-slate-300 font-mono">
-                </div>
-            </div>
-            <div class="flex items-center justify-end gap-2 pt-3 border-t border-slate-100">
-                <button type="button" onclick="closePreGateModal()" class="px-3.5 py-2 rounded-lg bg-slate-100 text-slate-700 font-bold cursor-pointer">Batal</button>
-                <button type="submit" class="px-4 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer">Simpan Pre-Gate</button>
-            </div>
-        </form>
-    </div>
-</div>
-
-<!-- MODAL 2: TIKET BARCODE GATE PASS -->
+<!-- MODAL 2: TIKET BARCODE & QR GATE PASS RESMI (SCANNABLE CODE-128 + QR) -->
+<script src="assets/vendor/JsBarcode.all.min.js"></script>
+<script src="assets/vendor/qrcode.min.js"></script>
 <div id="barcodeTicketModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200 space-y-4 text-center">
+    <div class="bg-white rounded-2xl max-w-md w-full p-5 shadow-xl border border-slate-200 space-y-3.5 text-center">
         <div class="flex items-center justify-between border-b border-slate-100 pb-2.5 text-left">
             <div>
-                <span class="text-[10px] font-extrabold uppercase text-sky-600">Gate Pass</span>
-                <h3 id="btCode" class="text-base font-black text-slate-900 font-mono">PG-261025-001</h3>
+                <div class="flex items-center gap-2 flex-wrap">
+                    <span class="text-[10px] font-extrabold uppercase text-sky-600">Gate Pass</span>
+                    <span id="btCycleLockBadge" class="px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">SIKLUS #1 • SIAP SCAN</span>
+                </div>
+                <h3 id="btCode" class="text-base font-black text-slate-900 font-mono mt-0.5">PG-261025-001</h3>
             </div>
             <button type="button" onclick="document.getElementById('barcodeTicketModal').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 cursor-pointer"><i class="fa-solid fa-xmark text-lg"></i></button>
         </div>
 
-        <div class="bg-slate-50 border-2 border-dashed border-slate-300 rounded-xl p-4 space-y-2">
-            <div class="h-14 w-full flex items-center justify-center gap-[2px] overflow-hidden px-4" id="btBars"></div>
-            <div id="btBarcodeText" class="font-mono text-sm font-black tracking-[0.25em] text-slate-900"></div>
+        <div class="bg-slate-50 border-2 border-dashed border-slate-300 rounded-xl p-3.5 space-y-2.5">
+            <div class="flex flex-col sm:flex-row items-center justify-center gap-3">
+                <div class="bg-white p-2 rounded-lg border border-slate-200 flex-1 flex flex-col items-center justify-center overflow-hidden">
+                    <svg id="btBarcodeSvg" class="max-w-full h-16"></svg>
+                </div>
+                <div class="bg-white p-2 rounded-lg border border-slate-200 shrink-0 flex flex-col items-center justify-center">
+                    <div id="btQrBox" class="w-[78px] h-[78px] flex items-center justify-center"></div>
+                </div>
+            </div>
+            <div id="btBarcodeText" class="font-mono text-xs font-black tracking-[0.2em] text-slate-900"></div>
             <div id="btRfidText" class="text-[10px] font-mono text-slate-500"></div>
+            <p class="text-[10px] text-slate-500 leading-snug">
+                Tiket Gate Pass diterbitkan setelah dokumen Pre-Advice valid. Langsung pindai barcode tiket ini melalui <strong>Kamera Scan Gate (Tahap 2)</strong> saat armada tiba di gerbang, lalu pantau perjalanan di <strong>Milestone Truk</strong>.
+            </p>
         </div>
 
         <div class="grid grid-cols-2 gap-2 text-left text-xs bg-slate-50 p-3 rounded-xl border border-slate-200">
@@ -1103,72 +859,12 @@ $init_stats = [
             <div><span class="text-slate-400 block text-[10px]">Tujuan</span><strong id="btBlock"></strong></div>
         </div>
 
-        <div class="flex items-center gap-2 pt-1">
-            <button type="button" id="btTriggerGateBtn" class="flex-1 py-2.5 px-3 rounded-xl bg-sky-600 hover:bg-sky-500 text-white text-xs font-extrabold cursor-pointer">Scan Gate-In</button>
-            <button type="button" id="btTriggerAutoBtn" class="flex-1 py-2.5 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-extrabold cursor-pointer">Jalankan 6-Tahap</button>
-        </div>
-    </div>
-</div>
-
-<!-- MODAL 3: RINGKASAN 11 PERANGKAT LAPANGAN -->
-<div id="hwModal" class="hidden fixed inset-0 z-50 bg-slate-900/70 flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-3xl w-full p-5 shadow-2xl border border-slate-200 space-y-3 max-h-[85vh] flex flex-col">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <h3 class="text-base font-extrabold text-slate-900">11 Perangkat Terintegrasi</h3>
-            <div class="flex items-center gap-2">
-                <select id="hwModalLimitSelect" data-limit-target="#hwModalTable" class="px-2 py-1 rounded-lg bg-slate-50 border border-slate-200 text-xs font-bold text-slate-700">
-                    <option value="10" selected>Tampil: 10</option>
-                    <option value="25">Tampil: 25</option>
-                    <option value="all">Semua</option>
-                </select>
-                <button type="button" onclick="closeHwModal()" class="text-slate-400 hover:text-slate-700 p-1 cursor-pointer"><i class="fa-solid fa-xmark text-lg"></i></button>
-            </div>
-        </div>
-
-        <div class="overflow-y-auto flex-1 border border-slate-200 rounded-xl">
-            <table class="w-full text-left text-xs" id="hwModalTable">
-                <thead class="bg-slate-50 border-b border-slate-200 text-[10px] font-extrabold uppercase text-slate-500">
-                    <tr>
-                        <th class="p-2.5 text-center w-10">No</th>
-                        <th class="p-2.5">ID</th>
-                        <th class="p-2.5">Perangkat</th>
-                        <th class="p-2.5">Fungsi</th>
-                        <th class="p-2.5 text-right">Uji</th>
-                    </tr>
-                </thead>
-                <tbody class="divide-y divide-slate-100 text-slate-700">
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>1</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-01</td><td class="p-2.5 font-bold">Kamera ANPR Gate</td><td class="p-2.5">Baca plat nomor truk</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(1);" class="px-2 py-1 rounded bg-sky-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>2</td><td class="p-2.5 font-mono font-bold text-indigo-600">HW-02</td><td class="p-2.5 font-bold">Scanner Container ISO</td><td class="p-2.5">Scan nomor box</td><td class="p-2.5 text-right"><a href="dashboard.php?page=scanner" target="_blank" class="px-2 py-1 rounded bg-indigo-600 text-white text-[10px] font-bold">Kamera</a></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>3</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-03</td><td class="p-2.5 font-bold">Jembatan Timbang 80T</td><td class="p-2.5">Timbang berat VGM</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(2);" class="px-2 py-1 rounded bg-sky-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>4</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-04</td><td class="p-2.5 font-bold">UHF RFID Reader</td><td class="p-2.5">Baca kartu e-Pass</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerActivity('cfs_cycle');" class="px-2 py-1 rounded bg-amber-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>5</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-05</td><td class="p-2.5 font-bold">LED Display Gate</td><td class="p-2.5">Papan instruksi supir</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(6);" class="px-2 py-1 rounded bg-slate-700 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>6</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-06</td><td class="p-2.5 font-bold">Edge PC &amp; Palang Gate</td><td class="p-2.5">Interlock buka/tutup</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(6);" class="px-2 py-1 rounded bg-emerald-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>7</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-07</td><td class="p-2.5 font-bold">GPS / RTK Kabin Alat</td><td class="p-2.5">Posisi presisi slot yard</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(4);" class="px-2 py-1 rounded bg-teal-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>8</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-08</td><td class="p-2.5 font-bold">Sensor Spreader Twistlock</td><td class="p-2.5">Catat angkat container</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(3);" class="px-2 py-1 rounded bg-teal-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>9</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-09</td><td class="p-2.5 font-bold">Soket Reefer &amp; Suhu IoT</td><td class="p-2.5">Monitor suhu -18°C &amp; kWh</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerActivity('reefer_plug');" class="px-2 py-1 rounded bg-cyan-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>10</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-10</td><td class="p-2.5 font-bold">Sensor Rel Kereta (KA)</td><td class="p-2.5">Deteksi gerbong siding</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerActivity('rail_load');" class="px-2 py-1 rounded bg-indigo-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                    <tr><td class="p-2.5 text-center font-mono text-slate-400" data-row-num>11</td><td class="p-2.5 font-mono font-bold text-orange-600">HW-11</td><td class="p-2.5 font-bold">E-Seal Pabean (CEISA)</td><td class="p-2.5">Segel GPS &amp; rilis SPPB</td><td class="p-2.5 text-right"><button type="button" onclick="closeHwModal(); triggerStep(5);" class="px-2 py-1 rounded bg-purple-600 text-white text-[10px] font-bold cursor-pointer">Test</button></td></tr>
-                </tbody>
-            </table>
-        </div>
-
-        <div class="flex justify-end">
-            <button type="button" onclick="closeHwModal()" class="px-4 py-1.5 rounded-xl bg-slate-900 text-white text-xs font-bold cursor-pointer">Tutup</button>
-        </div>
-    </div>
-</div>
-
-<!-- MODAL 4: IMPORT JSON -->
-<div id="importJsonModal" class="hidden fixed inset-0 z-50 bg-slate-900/60 flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl max-w-lg w-full p-5 shadow-xl border border-slate-200 space-y-3">
-        <div class="flex items-center justify-between border-b border-slate-100 pb-2.5">
-            <h3 class="text-sm font-extrabold text-slate-900">Import Data Pre-Advice (JSON)</h3>
-            <button type="button" onclick="document.getElementById('importJsonModal').classList.add('hidden')" class="text-slate-400 hover:text-slate-700 cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <textarea id="importJsonTextarea" rows="7" class="w-full font-mono text-xs p-3 rounded-xl border border-slate-300 bg-slate-50"></textarea>
-        <div class="flex justify-end gap-2">
-            <button type="button" onclick="document.getElementById('importJsonModal').classList.add('hidden')" class="px-3 py-1.5 rounded-lg bg-slate-100 text-xs font-bold cursor-pointer">Batal</button>
-            <button type="button" onclick="submitImportJson()" class="px-4 py-1.5 rounded-lg bg-slate-900 text-white text-xs font-bold cursor-pointer">Import</button>
+        <div class="flex flex-wrap items-center gap-2 pt-1">
+            <button type="button" onclick="printCurrentBarcodeTicket()" class="py-2 px-3 rounded-xl bg-slate-900 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5" title="Cetak Tiket Pre-Gate & e-Pass Resmi"><i class="fa-solid fa-print"></i><span>Cetak</span></button>
+            <button type="button" onclick="downloadCurrentBarcodePng()" class="py-2 px-3 rounded-xl bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-300 text-xs font-extrabold cursor-pointer inline-flex items-center gap-1.5" title="Unduh QR Gate Pass (PNG) untuk uji scan kamera / upload"><i class="fa-solid fa-download"></i><span>PNG</span></button>
+            <a id="btTriggerGateBtn" href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5">
+                <i class="fa-solid fa-camera"></i><span>Scan Gate-In Sekarang &rarr;</span>
+            </a>
         </div>
     </div>
 </div>
@@ -1177,8 +873,19 @@ $init_stats = [
 let allPreadviceRows = [];
 let activeAnomalyCtx = null;
 
-function openHwModal()  { document.getElementById('hwModal')?.classList.remove('hidden'); }
-function closeHwModal() { document.getElementById('hwModal')?.classList.add('hidden'); }
+function focusInlinePreAdviceForm() {
+    switchIntegrationTab('tab-simulator');
+    const el = document.getElementById('paFlowDir');
+    if (el) {
+        const card = el.closest('.bg-white');
+        if (card) {
+            card.scrollIntoView({ behavior: 'smooth', block: 'center' });
+            card.classList.add('ring-2', 'ring-[#0170b9]');
+            setTimeout(() => card.classList.remove('ring-2', 'ring-[#0170b9]'), 1800);
+        }
+        el.focus();
+    }
+}
 
 function switchIntegrationTab(tabId) {
     if (tabId === 'tab-oauth' || tabId === 'tab-odoo') tabId = 'tab-connectors';
@@ -1218,7 +925,7 @@ function showAnomalyActionCard(anom, dlqId = 0) {
     document.getElementById('anomSopResolveText').textContent = anom.sop_resolve || 'Verifikasi dokumen pengganti / amandemen VGM / pasang segel baru (Reseal), buka interlock, dan lanjutkan proses truk.';
 
     card.classList.remove('hidden');
-    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    card.scrollIntoView({ behavior: 'auto', block: 'nearest' });
 }
 
 function openAnomalyFromRow(encodedJson) {
@@ -1230,6 +937,7 @@ function openAnomalyFromRow(encodedJson) {
 
 function showBaSlipCard(slip, isResolve = false) {
     if (!slip) return;
+    window.__cidpLastBaSlip = slip;
     const card = document.getElementById('baSlipCard');
     if (!card) return;
     document.getElementById('baSlipNumber').textContent = slip.ba_number || '-';
@@ -1247,7 +955,50 @@ function showBaSlipCard(slip, isResolve = false) {
     document.getElementById('baSlipTime').textContent = `${slip.timestamp || '-'} • ${slip.officer || 'Supervisor TOC'}`;
     document.getElementById('baSlipAction').textContent = slip.action_taken || '-';
     card.classList.remove('hidden');
-    card.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+    card.scrollIntoView({ behavior: 'auto', block: 'nearest' });
+}
+
+function printCurrentBaSlip(customSlip = null) {
+    const s = customSlip || window.__cidpLastBaSlip;
+    if (!s) {
+        if (window.cidpToast) window.cidpToast('Slip Belum Ada', 'Jalankan SOP Penolakan/Penyelesaian terlebih dahulu.', 'warning');
+        return;
+    }
+    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printBeritaAcaraSop === 'function') {
+        CIDPPrint.printBeritaAcaraSop(s);
+    } else if (s.ba_number) {
+        window.open('document.php?type=ba_sop&ba=' + encodeURIComponent(s.ba_number), '_blank');
+    }
+}
+
+function printDlqBaSlip(encodedJson) {
+    try {
+        const x = JSON.parse(decodeURIComponent(encodedJson));
+        printCurrentBaSlip({
+            ba_number: x.ba_number || ('BA-DLQ/' + (x.id || '01')),
+            decision_label: x.status === 'RESOLVED' ? 'DISELESAIKAN / OVERRIDE SESUAI SOP (CLEARED TO PROCEED)' : 'DITOLAK & PUTAR BALIK (TURN-BACK GATE)',
+            timestamp: x.resolved_at || x.created_at || '-',
+            pre_gate_code: x.pre_gate_code || '-',
+            truck_plate: x.truck_plate || '-',
+            container_number: x.container_number || '-',
+            driver_name: 'Pengemudi Ekspedisi',
+            company: x.source_device || 'Transporter CIDP',
+            anomaly_code: x.anomaly_code || x.event_type || 'INTEGRATION_EXCEPTION',
+            anomaly_title: x.anomaly_title || x.human_reason || '-',
+            action_taken: x.resolution_notes || x.human_reason || '-',
+            officer: 'Supervisor Gate & Klinik Dokumen TOC CIDP'
+        });
+    } catch (_) {}
+}
+
+function printCurrentBarcodeTicket() {
+    const r = window.__cidpLastBarcodeTicket;
+    if (!r) return;
+    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printPreGateTicket === 'function') {
+        CIDPPrint.printPreGateTicket(r);
+    } else {
+        window.open('document.php?type=gate_pass&plate=' + encodeURIComponent(r.truck_plate || '') + '&container=' + encodeURIComponent(r.container_number || ''), '_blank');
+    }
 }
 
 function updateLiveConsole(data, label = 'DONE') {
@@ -1297,41 +1048,112 @@ function updateLiveConsole(data, label = 'DONE') {
     }
 }
 
-async function triggerAnomalyScenario(type, code = '') {
-    let url = `api/edge_simulator.php?action=trigger_anomaly&type=${encodeURIComponent(type)}`;
-    if (code) url += `&code=${encodeURIComponent(code)}`;
-    const r = await fetch(url);
-    const d = await r.json();
-    updateLiveConsole(d, 'ANOMALI SENSOR');
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-    await loadDlqTable();
+function resolveBtnArg(explicitBtn) {
+    if (explicitBtn && explicitBtn.nodeType === 1) return explicitBtn;
+    try {
+        const ev = window.event;
+        if (ev && ev.target && typeof ev.target.closest === 'function') {
+            return ev.target.closest('button');
+        }
+    } catch (_) {}
+    return null;
 }
 
-async function executeAnomalyDecision(decision) {
-    if (!activeAnomalyCtx) return;
-    const payload = {
-        decision: decision,
-        dlq_id: activeAnomalyCtx.dlq_id || 0,
-        pre_gate_code: activeAnomalyCtx.pre_gate_code || '',
-        anomaly_code: activeAnomalyCtx.anomaly_code || '',
-        container_number: activeAnomalyCtx.container_number || '',
-        truck_plate: activeAnomalyCtx.truck_plate || ''
-    };
-    const r = await fetch('api/demo_control.php?action=handle_anomaly', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(payload)
-    });
-    const d = await r.json();
-    document.getElementById('anomalyActionCard')?.classList.add('hidden');
-    updateLiveConsole(d, decision === 'reject' ? 'SOP PENOLAKAN' : 'SOP PENYELESAIAN');
-    if (d.slip) {
-        showBaSlipCard(d.slip, decision !== 'reject');
+async function withBtnLoading(explicitBtn, loadingText, asyncFn) {
+    const btn = resolveBtnArg(explicitBtn);
+    if (btn && btn.dataset.cidpBusy === '1') return;
+    let origHtml = '';
+    if (btn) {
+        origHtml = btn.innerHTML;
+        btn.dataset.cidpBusy = '1';
+        btn.disabled = true;
+        btn.classList.add('opacity-75', 'pointer-events-none');
+        const rect = btn.getBoundingClientRect ? btn.getBoundingClientRect() : { width: 100 };
+        btn.innerHTML = rect.width > 95 && loadingText
+            ? `<i class="fa-solid fa-spinner fa-spin mr-1"></i><span>${loadingText}</span>`
+            : '<i class="fa-solid fa-spinner fa-spin"></i>';
     }
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-    await loadDlqTable();
+    try {
+        return await asyncFn();
+    } finally {
+        if (btn && btn.dataset.cidpBusy === '1') {
+            btn.disabled = false;
+            btn.classList.remove('opacity-75', 'pointer-events-none');
+            btn.innerHTML = origHtml;
+            delete btn.dataset.cidpBusy;
+        }
+    }
+}
+
+function applyIntegrationStatsData(d) {
+    if (!d) return;
+    const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = v; };
+    setTxt('kpiOutsideScheduled', d.outside_scheduled);
+    setTxt('kpiArrived', d.arrived);
+    setTxt('kpiInYard', d.containers_in_yard);
+    setTxt('kpiEventsLogged', d.events_logged);
+    setTxt('kpiDlqOpen', d.dlq_open);
+    setTxt('tabDlqBadge', (d.dlq_open || 0) + (d.dlq_buffered || 0));
+    setTxt('bcpBufferedCount', d.dlq_buffered ?? 0);
+    const bcpEl = document.getElementById('bcpModeBadge');
+    if (bcpEl && d.bcp) {
+        bcpEl.textContent = d.bcp.failover_active ? 'BCP EDGE BUFFER' : 'PRIMARY ONLINE';
+        bcpEl.className = 'text-xs font-black mt-0.5 ' + (d.bcp.failover_active ? 'text-amber-600' : 'text-emerald-700');
+    }
+}
+
+function bundleQs() {
+    const st = document.getElementById('preadviceFilterStatus')?.value || 'ALL';
+    return 'with_bundle=1&bundle_status=' + encodeURIComponent(st);
+}
+
+function applyIntegrationBundlePayload(b) {
+    if (!b || !b.success) return false;
+    applyIntegrationStatsData(b.stats || b);
+    allPreadviceRows = b.preadvice || [];
+    renderPreadviceFiltered();
+    renderDlqRows(b.dlq || []);
+    return true;
+}
+
+async function syncIntegrationBundle(prefetchedBundle = null) {
+    if (prefetchedBundle && applyIntegrationBundlePayload(prefetchedBundle)) {
+        return;
+    }
+    try {
+        const st = document.getElementById('preadviceFilterStatus')?.value || 'ALL';
+        const r = await fetch('api/demo_control.php?action=bundle&status=' + encodeURIComponent(st));
+        if (!r.ok) throw new Error('HTTP ' + r.status);
+        const d = await r.json();
+        if (applyIntegrationBundlePayload(d)) return;
+    } catch (_) {}
+    await Promise.all([refreshIntegrationStats(), loadPreadviceTable(), loadDlqTable()]);
+}
+
+async function executeAnomalyDecision(decision, btnEl = null) {
+    if (!activeAnomalyCtx) return;
+    return withBtnLoading(btnEl, decision === 'reject' ? 'Menolak...' : 'Memproses SOP...', async () => {
+        const payload = {
+            decision: decision,
+            dlq_id: activeAnomalyCtx.dlq_id || 0,
+            pre_gate_code: activeAnomalyCtx.pre_gate_code || '',
+            anomaly_code: activeAnomalyCtx.anomaly_code || '',
+            container_number: activeAnomalyCtx.container_number || '',
+            truck_plate: activeAnomalyCtx.truck_plate || ''
+        };
+        const r = await fetch(`api/demo_control.php?action=handle_anomaly&${bundleQs()}`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(payload)
+        });
+        const d = await r.json();
+        document.getElementById('anomalyActionCard')?.classList.add('hidden');
+        updateLiveConsole(d, decision === 'reject' ? 'SOP PENOLAKAN' : 'SOP PENYELESAIAN');
+        if (d.slip) {
+            showBaSlipCard(d.slip, decision !== 'reject');
+        }
+        await syncIntegrationBundle(d.bundle || null);
+    });
 }
 
 async function refreshIntegrationStats() {
@@ -1339,19 +1161,7 @@ async function refreshIntegrationStats() {
         const r = await fetch('api/demo_control.php?action=status');
         const d = await r.json();
         if (d.success) {
-            document.getElementById('kpiOutsideScheduled').textContent = d.outside_scheduled;
-            document.getElementById('kpiArrived').textContent = d.arrived;
-            document.getElementById('kpiInYard').textContent = d.containers_in_yard;
-            document.getElementById('kpiEventsLogged').textContent = d.events_logged;
-            document.getElementById('kpiDlqOpen').textContent = d.dlq_open;
-            document.getElementById('tabDlqBadge').textContent = (d.dlq_open || 0) + (d.dlq_buffered || 0);
-            const bufEl = document.getElementById('bcpBufferedCount');
-            if (bufEl) bufEl.textContent = d.dlq_buffered ?? 0;
-            const bcpEl = document.getElementById('bcpModeBadge');
-            if (bcpEl && d.bcp) {
-                bcpEl.textContent = d.bcp.failover_active ? 'BCP EDGE BUFFER' : 'PRIMARY ONLINE';
-                bcpEl.className = 'text-xs font-black mt-0.5 ' + (d.bcp.failover_active ? 'text-amber-600' : 'text-emerald-700');
-            }
+            applyIntegrationStatsData(d);
         }
     } catch (e) {}
 }
@@ -1369,12 +1179,22 @@ async function loadPreadviceTable() {
     } catch (e) {
         allPreadviceRows = [];
         if (tbody) {
-            tbody.innerHTML = `<tr data-empty-row><td colspan="7" class="py-6 text-center text-rose-600 text-xs font-semibold">Gagal memuat data Pre-Advice (${(e && e.message) ? e.message : 'Koneksi terganggu'}). <button type="button" onclick="loadPreadviceTable()" class="ml-2 px-2.5 py-1 rounded bg-slate-900 text-white font-bold cursor-pointer">Muat Ulang</button></td></tr>`;
+            tbody.innerHTML = `<tr data-empty-row><td colspan="8" class="py-6 text-center text-rose-600 text-xs font-semibold">Gagal memuat data Pre-Advice (${(e && e.message) ? e.message : 'Koneksi terganggu'}). <button type="button" onclick="loadPreadviceTable()" class="ml-2 px-2.5 py-1 rounded bg-slate-900 text-white font-bold cursor-pointer">Muat Ulang</button></td></tr>`;
         }
         if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
             window.CIDPGrid.refreshForTable('#preadviceTable');
         }
     }
+}
+
+function fmtWibTimestamp(raw) {
+    if (!raw) return '-';
+    const s = String(raw).trim();
+    const m = s.match(/^(\d{4})-(\d{2})-(\d{2})(?:[ T](\d{2}):(\d{2}))?/);
+    if (m) {
+        return `${m[3]}/${m[2]} ${m[4] || '00'}:${m[5] || '00'}`;
+    }
+    return s;
 }
 
 function renderPreadviceFiltered() {
@@ -1392,7 +1212,7 @@ function renderPreadviceFiltered() {
     });
 
     if (rows.length === 0) {
-        tbody.innerHTML = '<tr data-empty-row><td colspan="7" class="py-6 text-center text-slate-400">Tidak ada data antrean sesuai filter.</td></tr>';
+        tbody.innerHTML = '<tr data-empty-row><td colspan="8" class="py-6 text-center text-slate-400">Tidak ada data antrean sesuai filter.</td></tr>';
         if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
             window.CIDPGrid.refreshForTable('#preadviceTable');
         }
@@ -1413,6 +1233,7 @@ function renderPreadviceFiltered() {
             dry: 'bg-slate-100 text-slate-700',
             reefer: 'bg-cyan-50 text-cyan-700 border border-cyan-200',
             dg: 'bg-rose-50 text-rose-700 border border-rose-200',
+            lcl: 'bg-emerald-50 text-emerald-700 border border-emerald-200',
             empty: 'bg-amber-50 text-amber-700'
         };
         const cBadge = cargoColors[r.cargo_type] || cargoColors.dry;
@@ -1438,46 +1259,83 @@ function renderPreadviceFiltered() {
             }
         }
 
-        let statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">Masuk Gate</span>';
+        const isScanLocked = Number(r.gate_scan_locked || 0) === 1;
+        const cycleNo = Math.max(1, Number(r.cycle_no || 1));
+        const hasAppt = Boolean(r.appointment_code);
+        let statusBadge = r.gate_out_completed_at
+            ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-800 text-white inline-flex items-center gap-1 whitespace-nowrap"><i class="fa-solid fa-lock text-[9px] text-emerald-400"></i>Selesai Gate-Out (Terkunci)</span>`
+            : `<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-flex items-center gap-1 whitespace-nowrap"><i class="fa-solid fa-door-open text-[9px]"></i>Di Terminal (Siap Scan OUT bila selesai)</span>`;
         if (isHold) {
-            statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white animate-pulse">HOLD GATE</span>';
+            statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-600 text-white animate-pulse inline-block whitespace-nowrap">HOLD GATE</span>';
         } else if (isRej) {
-            statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-rose-700 border border-rose-300">Putar Balik</span>';
-        } else if (isSched) {
-            statusBadge = hasAnom && !isOverridden
-                ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300">Siap Uji Anomali</span>'
-                : '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-50 text-amber-700 border border-amber-200">Di Luar</span>';
+            statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-rose-700 border border-rose-300 inline-block whitespace-nowrap"><i class="fa-solid fa-lock text-[9px] mr-1"></i>Putar Balik</span>';
+        } else if (isSched && !isScanLocked) {
+            if (hasAnom && !isOverridden) {
+                statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800 border border-amber-300 inline-block whitespace-nowrap">Siap Uji Anomali</span>';
+            } else {
+                statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200 inline-block whitespace-nowrap"><i class="fa-solid fa-camera mr-1 text-[9px]"></i>Valid &bull; Siap Scan Gate</span>';
+            }
+        } else if (isSched && isScanLocked) {
+            statusBadge = '<span class="px-2 py-0.5 rounded-full text-[10px] font-bold bg-slate-100 text-slate-700 border border-slate-300 inline-block whitespace-nowrap"><i class="fa-solid fa-lock text-[9px] mr-1"></i>Terkunci</span>';
         }
 
-        let actionsHtml = `<button type="button" onclick="openBarcodeTicket('${rowJson}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer" title="Tiket Barcode"><i class="fa-solid fa-barcode"></i></button>`;
+        let actionsHtml = `<button type="button" onclick="openBarcodeTicket('${rowJson}')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold cursor-pointer" title="Tiket Barcode Gate Pass"><i class="fa-solid fa-barcode"></i></button>`;
         if (isHold || (hasAnom && !isOverridden && !isRej)) {
             actionsHtml += `
-                <button type="button" onclick="triggerAnomalyScenario('${(r.anomaly_code || '').toLowerCase()}', '${r.pre_gate_code}')" class="px-2 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-bold cursor-pointer" title="Trigger Sensor & Lihat Interlock"><i class="fa-solid fa-bolt mr-0.5"></i>Uji</button>
-                <button type="button" onclick="openAnomalyFromRow('${rowJson}')" class="px-2 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer" title="Buka Panel Keputusan SOP (Tolak / Atasi)">SOP</button>
+                <button type="button" onclick="openAnomalyFromRow('${rowJson}')" class="px-2.5 py-1 rounded-lg bg-amber-500 hover:bg-amber-600 text-white text-[11px] font-bold cursor-pointer" title="Buka Panel Keputusan SOP (Tolak / Atasi)">SOP</button>
             `;
         } else if (isRej) {
             actionsHtml += `
                 <button type="button" onclick="openAnomalyFromRow('${rowJson}')" class="px-2 py-1 rounded-lg bg-slate-200 hover:bg-slate-300 text-slate-700 text-[11px] font-bold cursor-pointer">Tinjau Ulang</button>
             `;
         } else if (isSched) {
+            const nextGateUrl = `dashboard.php?page=gate&code=${encodeURIComponent(r.pre_gate_code || '')}#gateBarcodeScannerPanel`;
             actionsHtml += `
-                <a href="dashboard.php?page=trucking&search=${encodeURIComponent(r.container_number || r.truck_plate)}" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[11px] font-bold inline-flex items-center gap-1" title="Pilih &amp; Jadwalkan Truk di Tahap 2 Appointment">Tahap 2: Appointment &rarr;</a>
+                <a href="${nextGateUrl}" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-bold inline-flex items-center gap-1 whitespace-nowrap shrink-0" title="Langsung pindai barcode tiket di Kamera Gate-In (Tahap 2)"><i class="fa-solid fa-camera text-[10px]"></i><span>Scan Gate-In &rarr;</span></a>
             `;
         } else {
             actionsHtml += `
-                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold inline-flex items-center gap-1">Tahap 4: Yard &rarr;</a>
+                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-teal-600 hover:bg-teal-700 text-white text-[11px] font-bold inline-flex items-center gap-1">Tahap 3: Yard &rarr;</a>
             `;
         }
+
+        let primaryTsLabel = 'Daftar';
+        let primaryTsVal = fmtWibTimestamp(r.created_at);
+        let primaryTsCls = 'text-slate-700';
+        if (r.gate_out_completed_at) {
+            primaryTsLabel = 'Gate-Out';
+            primaryTsVal = fmtWibTimestamp(r.gate_out_completed_at);
+            primaryTsCls = 'text-emerald-700';
+        } else if (r.gate_in_scanned_at || r.arrived_at) {
+            primaryTsLabel = 'Scan In';
+            primaryTsVal = fmtWibTimestamp(r.gate_in_scanned_at || r.arrived_at);
+            primaryTsCls = 'text-emerald-700';
+        } else if (isRej) {
+            primaryTsLabel = 'Ditolak';
+            primaryTsVal = fmtWibTimestamp(r.action_recorded_at || r.created_at);
+            primaryTsCls = 'text-rose-700';
+        } else if (isHold) {
+            primaryTsLabel = 'Hold Gate';
+            primaryTsVal = fmtWibTimestamp(r.action_recorded_at || r.created_at);
+            primaryTsCls = 'text-rose-700';
+        } else if (isOverridden) {
+            primaryTsLabel = 'SOP OK';
+            primaryTsVal = fmtWibTimestamp(r.action_recorded_at || r.created_at);
+            primaryTsCls = 'text-[#0170b9]';
+        }
+        const subTsHtml = (r.gate_out_completed_at && (r.gate_in_scanned_at || r.arrived_at))
+            ? `In: ${fmtWibTimestamp(r.gate_in_scanned_at || r.arrived_at)}`
+            : (r.eta ? `ETA: ${fmtWibTimestamp(r.eta)}` : '');
 
         return `<tr class="${isHold ? 'bg-rose-50/60' : 'hover:bg-slate-50/80'} transition">
             <td class="py-2 px-2.5 text-center font-mono text-slate-400">${idx + 1}</td>
             <td class="py-2 px-2 whitespace-nowrap">
                 <div class="font-mono font-extrabold text-slate-900">${r.truck_plate}</div>
-                <div class="text-[10px] font-mono text-slate-400">${r.pre_gate_code}</div>
+                <div class="text-[10px] font-mono text-slate-400">${r.pre_gate_code} &bull; Siklus #${cycleNo}</div>
             </td>
-            <td class="py-2 px-2">
+            <td class="py-2 px-2 whitespace-nowrap">
                 <span class="font-mono font-bold text-indigo-700 bg-indigo-50 px-2 py-0.5 rounded border border-indigo-200/70">${r.container_number}</span>
-                <div class="text-[10.5px] text-slate-500 mt-0.5 truncate max-w-[150px]">${r.owner_company || '-'}</div>
+                <div class="text-[10.5px] text-slate-500 mt-0.5 truncate max-w-[160px]">${r.owner_company || '-'}</div>
             </td>
             <td class="py-2 px-2">${condHtml}</td>
             <td class="py-2 px-2 whitespace-nowrap">
@@ -1485,79 +1343,16 @@ function renderPreadviceFiltered() {
                 <span class="ml-1 font-bold text-slate-700">${r.target_block || 'B'}</span>
             </td>
             <td class="py-2 px-2 whitespace-nowrap">${statusBadge}</td>
-            <td class="py-2 px-2 text-right whitespace-nowrap space-x-1">${actionsHtml}</td>
+            <td class="py-2 px-2.5 whitespace-nowrap font-mono">
+                <div class="text-[10.5px] font-bold ${primaryTsCls}">${primaryTsLabel}: ${primaryTsVal} WIB</div>
+                ${subTsHtml ? `<div class="text-[9.5px] text-slate-400 mt-0.5">${subTsHtml} WIB</div>` : ''}
+            </td>
+            <td class="py-2 px-2 text-right whitespace-nowrap"><div class="cidp-cell-actions" data-align="right">${actionsHtml}</div></td>
         </tr>`;
     }).join('');
     if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
         window.CIDPGrid.refreshForTable('#preadviceTable');
     }
-}
-
-function selectContainerForActivity(cn) {
-    const inp = document.getElementById('activityTargetContainer');
-    inp.value = cn;
-    inp.scrollIntoView({ behavior: 'smooth', block: 'center' });
-    inp.classList.add('ring-2', 'ring-teal-500');
-    setTimeout(() => inp.classList.remove('ring-2', 'ring-teal-500'), 1800);
-}
-
-async function triggerStep(stepId, code = '') {
-    let url = `api/edge_simulator.php?action=step&step_id=${stepId}`;
-    if (code) url += `&code=${encodeURIComponent(code)}`;
-    const r = await fetch(url);
-    const d = await r.json();
-    updateLiveConsole(d, `TAHAP ${stepId}`);
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-}
-
-async function runAutoCycleNext() {
-    const r = await fetch('api/edge_simulator.php?action=auto_cycle');
-    const d = await r.json();
-    updateLiveConsole(d, 'AUTO 6-TAHAP');
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-}
-
-async function runAutoCycleForCode(code) {
-    const r = await fetch('api/edge_simulator.php?action=auto_cycle&code=' + encodeURIComponent(code));
-    const d = await r.json();
-    updateLiveConsole(d, `AUTO (${code})`);
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-}
-
-async function triggerActivity(type, extraQuery = '') {
-    const cn = (document.getElementById('activityTargetContainer').value || '').trim();
-    let url = `api/edge_simulator.php?action=activity&type=${encodeURIComponent(type)}${extraQuery}`;
-    if (cn) url += `&container=${encodeURIComponent(cn)}`;
-    const r = await fetch(url);
-    const d = await r.json();
-    updateLiveConsole(d, type.toUpperCase());
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-}
-
-async function resetDemoDatabase() {
-    if (window.cidpConfirm) {
-        const ok = await window.cidpConfirm({
-            title: 'Konfirmasi Reset Antrean Sandbox',
-            message: 'Reset seluruh antrean simulasi integrasi ke status awal?',
-            confirmText: 'Ya, Reset',
-            cancelText: 'Tidak, Batal',
-            tone: 'danger'
-        });
-        if (!ok) return;
-    }
-    const r = await fetch('api/demo_control.php?action=reset');
-    const d = await r.json();
-    document.getElementById('activityTargetContainer').value = '';
-    document.getElementById('anomalyActionCard')?.classList.add('hidden');
-    document.getElementById('baSlipCard')?.classList.add('hidden');
-    updateLiveConsole(d, 'RESET');
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-    await loadDlqTable();
 }
 
 async function requestOAuthToken() {
@@ -1580,119 +1375,65 @@ async function requestOAuthToken() {
     }
 }
 
-async function runSecurityScenario(kind) {
-    const out = document.getElementById('secTestOutput');
-    const st  = document.getElementById('secTestStatus');
-    let d = {};
-    if (kind === 'tamper') {
-        d = await (await fetch('api/edge_simulator.php?action=tamper_test')).json();
-        st.textContent = 'DITOLAK (401 Payload Palsu) → Masuk DLQ';
-        st.className = 'text-[11px] font-mono text-rose-600 font-bold';
-    } else if (kind === 'scope') {
-        d = await (await fetch('api/edge_simulator.php?action=scope_violation_test')).json();
-        st.textContent = 'DITOLAK (403 Izin Ditolak) → Masuk DLQ';
-        st.className = 'text-[11px] font-mono text-amber-600 font-bold';
-    } else if (kind === 'unregistered') {
-        d = await (await fetch('api/edge_simulator.php?action=send_unregistered')).json();
-        st.textContent = 'DITOLAK (422 Truk Ilegal) → Masuk DLQ';
-        st.className = 'text-[11px] font-mono text-purple-600 font-bold';
-    } else if (kind === 'idempotency') {
-        const evId = 'IDEMP-TEST-' + Date.now();
-        const body = { event_id: evId, event_type: 'EQUIPMENT_MOVE', payload: { equipment_id: 'RS-01', gps_x: 210, gps_y: 190, fuel_percent: 85, status: 'operating' } };
-        const r1 = await (await fetch('api/ingest_event.php', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })).json();
-        const r2 = await (await fetch('api/ingest_event.php', { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body) })).json();
-        d = { event_id_tested: evId, first_send: r1, second_send_replay: r2 };
-        st.textContent = 'AMAN • Kiriman ke-2 dicegah (duplicate=' + String(r2.duplicate) + ')';
-        st.className = 'text-[11px] font-mono text-emerald-600 font-bold';
-    } else if (kind === 'surge') {
-        st.textContent = 'Menguji lonjakan 12 transaksi/detik...';
-        d = await (await fetch('api/edge_simulator.php?action=surge_test')).json();
-        st.textContent = `SURGE OK • ${d.processed_live} live, ${d.buffered_zero_loss} di Edge Buffer (0 hilang)`;
-        st.className = 'text-[11px] font-mono text-[#0170b9] font-bold';
+function renderDlqRows(rows) {
+    const tbody = document.getElementById('dlqTableBody');
+    if (!tbody) return;
+    if (!rows || rows.length === 0) {
+        tbody.innerHTML = '<tr data-empty-row><td colspan="7" class="py-6 text-center text-emerald-600 font-bold"><i class="fa-solid fa-circle-check mr-1"></i> Bersih — tidak ada error atau antrean buffer DLQ.</td></tr>';
+        if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') window.CIDPGrid.refreshForTable('#dlqTable');
+        return;
     }
-    if (out) out.textContent = JSON.stringify(d, null, 2);
-    updateLiveConsole(d, kind === 'surge' ? 'SURGE BUFFER' : 'PROTEKSI');
-    await refreshIntegrationStats();
-    await loadDlqTable();
-}
-
-async function toggleBcpMode() {
-    const out = document.getElementById('secTestOutput');
-    const st  = document.getElementById('secTestStatus');
-    const d = await (await fetch('api/demo_control.php?action=bcp_toggle')).json();
-    if (out) out.textContent = JSON.stringify(d, null, 2);
-    if (st && d.bcp) {
-        st.textContent = d.bcp.failover_active ? 'BCP AKTIF • Event masuk diamankan ke Edge Buffer' : 'PRIMARY ONLINE • Sinkronisasi normal aktif';
-        st.className = 'text-[11px] font-mono font-bold ' + (d.bcp.failover_active ? 'text-amber-600' : 'text-emerald-600');
+    tbody.innerHTML = rows.map((x, idx) => {
+        const stBadge = x.status === 'QUARANTINED'
+            ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700">Tertahan (Quarantined)</span>'
+            : (x.status === 'BUFFERED'
+                ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#0170b9]">Antre Coba Ulang (Buffer)</span>'
+                : (x.status === 'RESOLVED'
+                    ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700">Selesai SOP</span><div class="text-[9.5px] font-mono text-slate-400 mt-0.5">${x.ba_number || ''}</div>`
+                    : `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-rose-700">Ditolak (Turn-Back)</span><div class="text-[9.5px] font-mono text-rose-500 mt-0.5">${x.ba_number || ''}</div>`));
+        const retryCnt = parseInt(x.retry_count || 0, 10);
+        const reasonTxt = x.human_reason || x.reason || '-';
+        const acts = x.status === 'QUARANTINED'
+            ? `<button type="button" onclick="resolveDlq(${x.id}, 'dlq_resolve', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_resolve || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-screwdriver-wrench mr-0.5"></i>SOP Atasi</button>
+               <button type="button" onclick="resolveDlq(${x.id}, 'dlq_discard', this)" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_reject || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-ban mr-0.5"></i>Tolak &amp; BA</button>`
+            : (x.status === 'BUFFERED'
+                ? `<button type="button" onclick="retryDlqItem(${x.id}, this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"><i class="ti ti-refresh text-xs"></i> Coba Ulang</button>`
+                : (x.ba_number
+                    ? `<button type="button" onclick="printDlqBaSlip('${encodeURIComponent(JSON.stringify(x)).replace(/'/g, '%27')}')" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1" title="Cetak Berita Acara A4"><i class="fa-solid fa-print"></i> Cetak BA</button>`
+                    : `<span class="text-[10px] text-slate-500 font-mono">${x.resolution_action || 'Selesai'}</span>`));
+        return `
+        <tr class="hover:bg-slate-50">
+            <td class="py-2.5 px-2.5 text-center font-mono text-slate-400" data-row-num>${idx + 1}</td>
+            <td class="py-2.5 px-3 font-mono text-[10.5px] text-slate-600 whitespace-nowrap">
+                <div class="font-bold text-slate-800">#${x.id} &bull; ${fmtWibTimestamp(x.created_at)} WIB</div>
+                ${x.resolved_at ? `<div class="text-[9.5px] text-emerald-700 font-semibold mt-0.5">Selesai: ${fmtWibTimestamp(x.resolved_at)} WIB</div>` : (retryCnt > 0 ? `<div class="text-[9.5px] text-slate-400">Retry: ${retryCnt}x</div>` : '')}
+            </td>
+            <td class="py-2.5 px-3 font-mono font-bold text-slate-900 whitespace-nowrap">
+                <div>${x.event_type || '-'}</div>
+                ${x.anomaly_code ? `<span class="px-1.5 py-0.2 rounded text-[9.5px] bg-rose-50 text-rose-700 border border-rose-200 font-extrabold">${x.anomaly_code}</span>` : ''}
+            </td>
+            <td class="py-2.5 px-3 font-mono text-xs text-slate-700 whitespace-nowrap">
+                <div>${x.source_device || '-'}</div>
+                ${x.truck_plate || x.container_number ? `<div class="text-[10px] text-indigo-700 font-bold">${x.truck_plate || ''} ${x.container_number || ''}</div>` : ''}
+            </td>
+            <td class="py-2.5 px-3 text-slate-700 font-semibold max-w-md">
+                <div>${reasonTxt}</div>
+                ${x.resolution_notes ? `<div class="text-[10.5px] text-emerald-700 font-bold mt-0.5"><i class="fa-solid fa-check-double mr-1"></i>SOP: ${x.resolution_notes}</div>` : ''}
+            </td>
+            <td class="py-2.5 px-3 whitespace-nowrap">${stBadge}</td>
+            <td class="py-2.5 px-3 text-right whitespace-nowrap"><div class="cidp-cell-actions" data-align="right">${acts}</div></td>
+        </tr>`;
+    }).join('');
+    if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
+        window.CIDPGrid.refreshForTable('#dlqTable');
     }
-    await refreshIntegrationStats();
-}
-
-async function flushBcpBuffer() {
-    const out = document.getElementById('secTestOutput');
-    const st  = document.getElementById('secTestStatus');
-    if (st) st.textContent = 'Memulihkan & me-replay Edge Buffer...';
-    const d = await (await fetch('api/demo_control.php?action=bcp_flush')).json();
-    if (out) out.textContent = JSON.stringify(d, null, 2);
-    if (st) {
-        st.textContent = `PULIH (RPO=0) • ${d.resolved || 0} antrean dipulihkan dalam ${d.elapsed_ms || 0} ms`;
-        st.className = 'text-[11px] font-mono text-emerald-600 font-bold';
-    }
-    updateLiveConsole(d, 'BCP RECOVERY');
-    await refreshIntegrationStats();
-    await loadDlqTable();
 }
 
 async function loadDlqTable() {
-    const tbody = document.getElementById('dlqTableBody');
     try {
         const r = await fetch('api/demo_control.php?action=dlq');
         const d = await r.json();
-        const rows = d.data || [];
-        if (rows.length === 0) {
-            tbody.innerHTML = '<tr data-empty-row><td colspan="7" class="py-6 text-center text-emerald-600 font-bold"><i class="fa-solid fa-circle-check mr-1"></i> Bersih — tidak ada error atau antrean buffer DLQ.</td></tr>';
-            if (window.CIDPGrid) window.CIDPGrid.refreshForTable('#dlqTable');
-            return;
-        }
-        tbody.innerHTML = rows.map((x, idx) => {
-            const stBadge = x.status === 'QUARANTINED'
-                ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-rose-100 text-rose-700">Tertahan (Quarantined)</span>'
-                : (x.status === 'BUFFERED'
-                    ? '<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-blue-100 text-[#0170b9]">Antre Coba Ulang (Buffer)</span>'
-                    : (x.status === 'RESOLVED'
-                        ? `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-100 text-emerald-700">Selesai SOP</span><div class="text-[9.5px] font-mono text-slate-400 mt-0.5">${x.ba_number || ''}</div>`
-                        : `<span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-slate-200 text-rose-700">Ditolak (Turn-Back)</span><div class="text-[9.5px] font-mono text-rose-500 mt-0.5">${x.ba_number || ''}</div>`));
-            const retryCnt = parseInt(x.retry_count || 0, 10);
-            const reasonTxt = x.human_reason || x.reason || '-';
-            const acts = x.status === 'QUARANTINED'
-                ? `<button type="button" onclick="resolveDlq(${x.id}, 'dlq_resolve')" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_resolve || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-screwdriver-wrench mr-0.5"></i>SOP Atasi</button>
-                   <button type="button" onclick="resolveDlq(${x.id}, 'dlq_discard')" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-500 text-white text-[10px] font-bold cursor-pointer" title="${(x.sop_reject || '').replace(/"/g, '&quot;')}"><i class="fa-solid fa-ban mr-0.5"></i>Tolak &amp; BA</button>`
-                : (x.status === 'BUFFERED'
-                    ? `<button type="button" onclick="retryDlqItem(${x.id}, this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10px] font-bold cursor-pointer inline-flex items-center gap-1"><i class="ti ti-refresh text-xs"></i> Coba Ulang</button>`
-                    : `<span class="text-[10px] text-slate-500 font-mono">${x.resolution_action || 'Selesai'}</span>`);
-            return `
-            <tr class="hover:bg-slate-50">
-                <td class="py-2.5 px-2.5 text-center font-mono text-slate-400" data-row-num>${idx + 1}</td>
-                <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500">#${x.id}<div>${x.created_at}</div>${retryCnt > 0 ? `<div class="text-[9.5px] text-slate-400">Retry: ${retryCnt}x</div>` : ''}</td>
-                <td class="py-2.5 px-3 font-mono font-bold text-slate-900">
-                    <div>${x.event_type || '-'}</div>
-                    ${x.anomaly_code ? `<span class="px-1.5 py-0.2 rounded text-[9.5px] bg-rose-50 text-rose-700 border border-rose-200 font-extrabold">${x.anomaly_code}</span>` : ''}
-                </td>
-                <td class="py-2.5 px-3 font-mono text-xs text-slate-700">
-                    <div>${x.source_device || '-'}</div>
-                    ${x.truck_plate || x.container_number ? `<div class="text-[10px] text-indigo-700 font-bold">${x.truck_plate || ''} ${x.container_number || ''}</div>` : ''}
-                </td>
-                <td class="py-2.5 px-3 text-slate-700 font-semibold max-w-md">
-                    <div>${reasonTxt}</div>
-                    ${x.resolution_notes ? `<div class="text-[10.5px] text-emerald-700 font-bold mt-0.5"><i class="fa-solid fa-check-double mr-1"></i>SOP: ${x.resolution_notes}</div>` : ''}
-                </td>
-                <td class="py-2.5 px-3 whitespace-nowrap">${stBadge}</td>
-                <td class="py-2.5 px-3 text-right space-x-1 whitespace-nowrap">${acts}</td>
-            </tr>`;
-        }).join('');
-        if (window.CIDPGrid && typeof window.CIDPGrid.refreshForTable === 'function') {
-            window.CIDPGrid.refreshForTable('#dlqTable');
-        }
+        renderDlqRows(d.data || []);
     } catch (e) {}
 }
 
@@ -1708,8 +1449,7 @@ async function retryDlqItem(id, btn) {
         if (window.cidpToast) {
             cidpToast(d.success ? 'Retry Berhasil' : 'Retry Belum Berhasil', d.message || '-', d.success ? 'success' : 'warning');
         }
-        await refreshIntegrationStats();
-        await loadDlqTable();
+        await syncIntegrationBundle();
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -1730,8 +1470,7 @@ async function retryAllFailedIntegrations(btn) {
         if (window.cidpToast) {
             cidpToast('Coba Ulang Selesai', d.message || 'Antrean gagal diproses ulang.', d.success ? 'success' : 'warning');
         }
-        await refreshIntegrationStats();
-        await loadDlqTable();
+        await syncIntegrationBundle();
     } finally {
         if (btn) {
             btn.disabled = false;
@@ -1740,77 +1479,120 @@ async function retryAllFailedIntegrations(btn) {
     }
 }
 
-async function resolveDlq(id, act) {
-    const r = await fetch(`api/demo_control.php?action=${act}&id=${id}`);
-    const d = await r.json();
-    updateLiveConsole(d, act === 'dlq_resolve' ? 'SOP PENYELESAIAN' : 'SOP PENOLAKAN');
-    if (d.slip) {
-        showBaSlipCard(d.slip, act === 'dlq_resolve');
-    }
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
-    await loadDlqTable();
-}
-
-function openPreGateModal() {
-    generateValidIsoContainer();
-    document.getElementById('preGateModal').classList.remove('hidden');
-}
-function closePreGateModal() {
-    document.getElementById('preGateModal').classList.add('hidden');
-}
-async function generateValidIsoContainer() {
-    const r = await fetch('api/demo_control.php?action=generate_iso&prefix=MSCU');
-    const d = await r.json();
-    if (d.container_number) document.getElementById('pgContainer').value = d.container_number;
-}
-async function submitPreGateForm(e) {
-    e.preventDefault();
-    const obj = Object.fromEntries(new FormData(e.target).entries());
-    const r = await fetch('api/demo_control.php?action=register', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(obj)
+async function resolveDlq(id, act, btnEl = null) {
+    return withBtnLoading(btnEl, act === 'dlq_resolve' ? 'SOP...' : 'Tolak...', async () => {
+        const r = await fetch(`api/demo_control.php?action=${act}&id=${id}&${bundleQs()}`);
+        const d = await r.json();
+        updateLiveConsole(d, act === 'dlq_resolve' ? 'SOP PENYELESAIAN' : 'SOP PENOLAKAN');
+        if (d.slip) {
+            showBaSlipCard(d.slip, act === 'dlq_resolve');
+        }
+        await syncIntegrationBundle(d.bundle || null);
     });
-    const d = await r.json();
-    if (!d.success) { alert(d.error || 'Gagal mendaftarkan pre-gate.'); return; }
-    closePreGateModal();
-    updateLiveConsole(d, 'PRE-GATE BARU');
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
 }
 
 function openBarcodeTicket(encodedJson) {
     const r = JSON.parse(decodeURIComponent(encodedJson));
-    document.getElementById('btCode').textContent = r.pre_gate_code;
-    document.getElementById('btBarcodeText').textContent = r.container_number;
-    document.getElementById('btRfidText').textContent = 'RFID: ' + (r.rfid_tag || '-');
-    document.getElementById('btPlate').textContent = r.truck_plate;
-    document.getElementById('btContainer').textContent = r.container_number;
+    window.__cidpLastBarcodeTicket = r;
+    const cyc = Math.max(1, Number(r.cycle_no || 1));
+    const isLocked = Number(r.gate_scan_locked || 0) === 1 || r.status !== 'SCHEDULED';
+    const pgCode = String(r.pre_gate_code || 'PG-CIDP');
+
+    document.getElementById('btCode').textContent = pgCode;
+    document.getElementById('btBarcodeText').textContent = `${pgCode} • ${r.container_number || '-'}`;
+    document.getElementById('btRfidText').textContent = 'RFID EPC: ' + (r.rfid_tag || '-');
+    document.getElementById('btPlate').textContent = r.truck_plate || '-';
+    document.getElementById('btContainer').textContent = r.container_number || '-';
     document.getElementById('btDriver').textContent = r.driver_name || '-';
     document.getElementById('btBlock').textContent = (r.cargo_type || 'dry').toUpperCase() + ' → Blok ' + (r.target_block || 'B');
 
-    const barsEl = document.getElementById('btBars');
-    let barsHtml = '';
-    const seedStr = r.pre_gate_code + r.container_number;
-    for (let i = 0; i < 46; i++) {
-        const w = ((seedStr.charCodeAt(i % seedStr.length) + i) % 3) + 1;
-        barsHtml += `<span class="bg-slate-900 h-full inline-block" style="width:${w * 2}px"></span>`;
+    const lockBadge = document.getElementById('btCycleLockBadge');
+    if (lockBadge) {
+        if (isLocked) {
+            lockBadge.innerHTML = `<i class="fa-solid fa-lock mr-1"></i>SIKLUS #${cyc} • TERKUNCI (${r.status || 'MASUK'})`;
+            lockBadge.className = 'px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-rose-50 text-rose-700 border border-rose-200';
+        } else {
+            lockBadge.innerHTML = `<i class="fa-solid fa-circle-check mr-1"></i>SIKLUS #${cyc} • SIAP SCAN GATE`;
+            lockBadge.className = 'px-2 py-0.5 rounded-full text-[9.5px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200';
+        }
     }
-    barsEl.innerHTML = barsHtml;
 
-    document.getElementById('btTriggerGateBtn').onclick = () => {
-        document.getElementById('barcodeTicketModal').classList.add('hidden');
-        triggerStep(1, r.pre_gate_code);
-    };
-    document.getElementById('btTriggerAutoBtn').onclick = () => {
-        document.getElementById('barcodeTicketModal').classList.add('hidden');
-        runAutoCycleForCode(r.pre_gate_code);
-    };
+    const svgEl = document.getElementById('btBarcodeSvg');
+    if (svgEl && typeof JsBarcode !== 'undefined') {
+        svgEl.innerHTML = '';
+        try {
+            JsBarcode(svgEl, pgCode, {
+                format: 'CODE128',
+                width: 1.7,
+                height: 52,
+                displayValue: true,
+                fontSize: 11,
+                font: 'monospace',
+                lineColor: isLocked ? '#9f1239' : '#0f172a',
+                margin: 4
+            });
+        } catch (e) {}
+    }
+
+    const qrBox = document.getElementById('btQrBox');
+    if (qrBox && typeof QRCode !== 'undefined') {
+        qrBox.innerHTML = '';
+        try {
+            new QRCode(qrBox, {
+                text: pgCode,
+                width: 76,
+                height: 76,
+                colorDark: isLocked ? '#9f1239' : '#002f5e',
+                colorLight: '#ffffff',
+                correctLevel: QRCode.CorrectLevel.M
+            });
+        } catch (e) {}
+    }
+
+    const btNextBtn = document.getElementById('btTriggerGateBtn');
+    if (btNextBtn) {
+        if (r.gate_out_completed_at) {
+            btNextBtn.href = `dashboard.php?page=trucking&search=${encodeURIComponent(pgCode)}`;
+            btNextBtn.className = 'flex-1 py-2 px-3 rounded-xl bg-slate-700 hover:bg-slate-800 text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5';
+            btNextBtn.innerHTML = '<i class="fa-solid fa-route"></i><span>Lihat Milestone Truk &rarr;</span>';
+        } else if (isLocked) {
+            btNextBtn.href = `dashboard.php?page=gate&mode=scan_out&code=${encodeURIComponent(pgCode)}#gateBarcodeScannerPanel`;
+            btNextBtn.className = 'flex-1 py-2 px-3 rounded-xl bg-[#0170b9] hover:bg-[#004b87] text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5';
+            btNextBtn.innerHTML = '<i class="fa-solid fa-camera"></i><span>Kamera Scan Gate-Out &rarr;</span>';
+        } else {
+            btNextBtn.href = `dashboard.php?page=gate&code=${encodeURIComponent(pgCode)}#gateBarcodeScannerPanel`;
+            btNextBtn.className = 'flex-1 py-2 px-3 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5';
+            btNextBtn.innerHTML = '<i class="fa-solid fa-camera"></i><span>Scan Gate-In Sekarang &rarr;</span>';
+        }
+    }
+
     document.getElementById('barcodeTicketModal').classList.remove('hidden');
 }
 
-function exportPreadviceJson() { window.open('api/demo_control.php?action=export_json', '_blank'); }
+function downloadCurrentBarcodePng() {
+    const r = window.__cidpLastBarcodeTicket;
+    const pgCode = (r && r.pre_gate_code) ? r.pre_gate_code : 'PG-CIDP';
+    const qrCanvas = document.querySelector('#btQrBox canvas');
+    if (qrCanvas) {
+        const a = document.createElement('a');
+        a.href = qrCanvas.toDataURL('image/png');
+        a.download = `GATEPASS_QR_${pgCode}.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+        return;
+    }
+    const qrImg = document.querySelector('#btQrBox img');
+    if (qrImg && qrImg.src) {
+        const a = document.createElement('a');
+        a.href = qrImg.src;
+        a.download = `GATEPASS_QR_${pgCode}.png`;
+        document.body.appendChild(a);
+        a.click();
+        document.body.removeChild(a);
+    }
+}
+
 function exportPreadviceCsv() {
     if (!Array.isArray(allPreadviceRows) || !allPreadviceRows.length) {
         if (window.cidpToast) window.cidpToast('Data Kosong', 'Belum ada baris Pre-Advice untuk diekspor.', 'warning');
@@ -1832,36 +1614,6 @@ function exportPreadviceCsv() {
     a.href = URL.createObjectURL(blob);
     a.download = 'Laporan_Booking_PreAdvice_CIDP_' + new Date().toISOString().slice(0, 10) + '.csv';
     a.click();
-}
-async function openImportJsonModal() {
-    const r = await fetch('api/demo_control.php?action=generate_iso&prefix=CMAU');
-    const d = await r.json();
-    document.getElementById('importJsonTextarea').value = JSON.stringify([{
-        truck_plate: "B 9771 UTX",
-        container_number: d.container_number || "CMAU9180379",
-        driver_name: "Wahyu Setiawan",
-        company: "PT Nusantara Intermodal",
-        cargo_type: "dry",
-        owner_company: "CMA CGM",
-        target_block: "C"
-    }], null, 2);
-    document.getElementById('importJsonModal').classList.remove('hidden');
-}
-async function submitImportJson() {
-    const r = await fetch('api/demo_control.php?action=import_json', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: document.getElementById('importJsonTextarea').value
-    });
-    const d = await r.json();
-    if (!d.success) {
-        if (window.cidpToast) window.cidpToast('Format JSON Tidak Valid', d.error || 'Periksa format JSON.', 'error');
-        return;
-    }
-    document.getElementById('importJsonModal').classList.add('hidden');
-    updateLiveConsole(d, 'IMPORT JSON');
-    await refreshIntegrationStats();
-    await loadPreadviceTable();
 }
 
 async function callOdooApi(act) {
@@ -1890,10 +1642,6 @@ async function callOdooApi(act) {
     }
 }
 
-function copyConsoleJson() {
-    navigator.clipboard.writeText(document.getElementById('liveJsonConsole').textContent || '');
-}
-
 window.cidpOnSoftRefresh = function () {
     if (typeof refreshIntegrationStats === 'function') refreshIntegrationStats();
     if (typeof loadPreadviceTable === 'function') loadPreadviceTable();
@@ -1907,5 +1655,7 @@ document.addEventListener('DOMContentLoaded', () => {
     refreshIntegrationStats();
     loadPreadviceTable();
     requestOAuthToken();
+    // Sinkronisasi Odoo non-blocking di latar belakang agar halaman Integrasi terbuka seketika
+    setTimeout(() => { fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' }).catch(() => {}); }, 600);
 });
 </script>

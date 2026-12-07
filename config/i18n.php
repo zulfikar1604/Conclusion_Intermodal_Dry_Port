@@ -44,7 +44,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_denah'       => 'Denah 35 Ha',
         'menu_simulator'   => 'Simulator 3D',
         'menu_gate'        => 'Gate & EIR Digital',
-        'menu_trucking'    => 'Appointment Truk',
+        'menu_trucking'    => 'Milestone Truk',
         'menu_intermodal'  => 'Kereta & Manifest',
         'menu_yard'        => 'Yard Planning',
         'menu_alat'        => 'Alat & Work Order',
@@ -200,7 +200,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_denah'       => '35 Ha Plan',
         'menu_simulator'   => '3D Simulator',
         'menu_gate'        => 'Gate & Digital EIR',
-        'menu_trucking'    => 'Truck Appointments',
+        'menu_trucking'    => 'Truck Milestones',
         'menu_intermodal'  => 'Rail & Manifest',
         'menu_yard'        => 'Yard Planning',
         'menu_alat'        => 'MHE & Work Orders',
@@ -379,7 +379,7 @@ function get_localized_menu_clusters($lang = null): array {
         ],
         __('cluster_tms') => [
             'integration' => ['icon' => 'fa-file-contract', 'label' => __('menu_integration'), 'zone' => 'TMS'],
-            'trucking'    => ['icon' => 'fa-calendar-check', 'label' => __('menu_trucking'), 'zone' => 'TMS'],
+            'trucking'    => ['icon' => 'fa-route', 'label' => __('menu_trucking'), 'zone' => 'TMS'],
             'gate'        => ['icon' => 'fa-archway', 'label' => __('menu_gate'), 'zone' => 'TMS'],
             'intermodal'  => ['icon' => 'fa-train-subway', 'label' => __('menu_intermodal'), 'zone' => 'TMS']
         ],

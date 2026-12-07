@@ -541,7 +541,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                                 <i class="fa-solid fa-snowflake text-cyan-600 mt-1"></i>
                                 <div>
                                     <div class="font-bold text-slate-900 text-xs normal-case" data-i18n="mega_1_sub4">Reefer Cold Chain Hub</div>
-                                    <div class="text-[11px] text-slate-500 normal-case" data-i18n="mega_1_sub4_desc">120 soket telemetri IoT real-time presisi</div>
+                                    <div class="text-[11px] text-slate-500 normal-case" data-i18n="mega_1_sub4_desc">300 soket telemetri IoT real-time presisi</div>
                                 </div>
                             </a>
                         </div>
@@ -596,7 +596,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                     </div>
 
                     <!-- 3D Digital Twin Link -->
-                    <a href="dashboard.php?page=simulator" class="hover:text-orange-600 transition-colors flex items-center gap-1.5 text-cdp-blue">
+                    <a href="dashboard.php?page=twin" class="hover:text-orange-600 transition-colors flex items-center gap-1.5 text-cdp-blue">
                         <i class="fa-solid fa-vr-cardboard"></i>
                         <span data-i18n="nav_3d">3D Digital Twin</span>
                     </a>
@@ -639,7 +639,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 <a href="#performance" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_perf">Kinerja & Reduksi Emisi</a>
                 <a href="#highlights" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_facilities">Fasilitas NOC & Gatehouse</a>
                 <a href="#network" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_network">Jejak Modul & Kemitraan</a>
-                <a href="dashboard.php?page=simulator" class="py-2 text-cdp-blue hover:text-blue-700 border-b border-slate-100 flex items-center gap-2">
+                <a href="dashboard.php?page=twin" class="py-2 text-cdp-blue hover:text-blue-700 border-b border-slate-100 flex items-center gap-2">
                     <i class="fa-solid fa-vr-cardboard"></i>
                     <span data-i18n="mobile_link_3d">Simulasi 3D Digital Twin</span>
                 </a>
@@ -785,7 +785,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                         Terminal Reefer & <br><span class="text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 via-blue-300 to-sky-200">Pemantauan Suhu IoT Real-Time</span>
                     </h1>
                     <p class="text-sm sm:text-base lg:text-lg text-slate-100 font-normal leading-relaxed mb-8 max-w-2xl drop-shadow" data-i18n="hero_4_desc">
-                        120 soket plug points mandiri dengan sistem deteksi deviasi suhu real-time untuk kargo farmasi, daging, susu, dan buah bernilai tinggi.
+                        300 soket plug points mandiri dengan sistem deteksi deviasi suhu real-time untuk kargo farmasi, daging, susu, dan buah bernilai tinggi.
                     </p>
                     <div class="flex flex-wrap items-center gap-4">
                         <button type="button" onclick="openLoginModal()" class="inline-flex items-center gap-3 px-7 py-3.5 rounded-full bg-cyan-600 hover:bg-cyan-500 text-white font-bold text-sm tracking-wide shadow-xl transition-all transform hover:scale-105">
@@ -1360,16 +1360,16 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                                     03
                                 </div>
                                 <div>
-                                    <h3 class="font-bold text-slate-900 text-sm sm:text-base" data-i18n="fac_item3_title">Gatehouse Otomatis 4 Lajur & Timbangan</h3>
-                                    <div class="text-[11px] text-slate-500" data-i18n="fac_item3_sub">Otomasi Gerbang & Verifikasi Muatan</div>
+                                    <h3 class="font-bold text-slate-900 text-sm sm:text-base" data-i18n="fac_item3_title">Plaza Gate Otomatis 10 Lajur & Timbangan</h3>
+                                    <div class="text-[11px] text-slate-500" data-i18n="fac_item3_sub">6 Lajur Gate-In & 4 Lajur Gate-Out</div>
                                 </div>
                             </div>
                             <i class="fa-solid fa-chevron-right text-slate-400 text-xs"></i>
                         </div>
                         <div class="accordion-desc mt-2.5 text-xs text-slate-600 leading-relaxed pl-11 hidden">
-                            <p class="mb-2" data-i18n="fac_item3_desc">Empat lajur otomatis dengan kamera OCR nomor kontainer & pelat truk, scanner RFID UHF, dan timbangan 80 ton.</p>
+                            <p class="mb-2" data-i18n="fac_item3_desc">Sepuluh lajur terintegrasi (6 Masuk + 4 Keluar) dengan kamera OCR nomor kontainer & pelat truk, scanner RFID UHF, dan 4 timbangan VGM 80 ton.</p>
                             <div class="flex flex-wrap gap-1.5 text-[10px]">
-                                <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono" data-i18n="fac_item3_tag1">4 Lajur Cerdas</span>
+                                <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono" data-i18n="fac_item3_tag1">10 Lajur (6 In / 4 Out)</span>
                                 <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono" data-i18n="fac_item3_tag2">OCR & RFID UHF</span>
                                 <span class="px-2 py-0.5 rounded bg-white border border-slate-200 text-slate-700 font-mono" data-i18n="fac_item3_tag3">Jembatan Timbang 80 Ton</span>
                             </div>
@@ -1509,7 +1509,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                             </div>
                             <div class="mt-3">
                                 <h4 class="font-bold text-slate-900 text-sm" data-i18n="net_m5_title">Reefer Telematics</h4>
-                                <p class="text-xs text-slate-500 mt-1 line-clamp-2" data-i18n="net_m5_desc">120 soket plug points mandiri dengan telemetri suhu real-time presisi.</p>
+                                <p class="text-xs text-slate-500 mt-1 line-clamp-2" data-i18n="net_m5_desc">300 soket plug points 380V mandiri dengan telemetri suhu real-time presisi.</p>
                             </div>
                         </div>
 
@@ -1613,7 +1613,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                     <i class="fa-solid fa-right-to-bracket text-orange-600"></i>
                     <span data-i18n="cta_btn1">Masuk ke Konsol DPMS</span>
                 </button>
-                <a href="dashboard.php?page=simulator" class="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-white/20 hover:bg-white/30 text-white font-bold text-xs uppercase tracking-wider backdrop-blur-md border border-white/30 transition-all">
+                <a href="dashboard.php?page=twin" class="inline-flex items-center gap-2 px-7 py-3 rounded-full bg-white/20 hover:bg-white/30 text-white font-bold text-xs uppercase tracking-wider backdrop-blur-md border border-white/30 transition-all">
                     <i class="fa-solid fa-vr-cardboard"></i>
                     <span data-i18n="cta_btn2">Buka Simulasi 3D Real-Time</span>
                 </a>
@@ -1670,7 +1670,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                         <li><a href="#pillars" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_tms">Transport & Shunting KA (TMS)</span></a></li>
                         <li><a href="#pillars" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_wms">CFS Warehouse & Konsolidasi (WMS)</span></a></li>
                         <li><a href="#highlights" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_reefer">Terminal Rantai Pendingin (Reefer Hub)</span></a></li>
-                        <li><a href="dashboard.php?page=simulator" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_3d">3D Digital Twin Engine Simulator</span></a></li>
+                        <li><a href="dashboard.php?page=twin" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_3d">3D Digital Twin Engine Simulator</span></a></li>
                         <li><a href="#network" class="hover:text-orange-400 transition-colors flex items-center gap-2"><i class="fa-solid fa-chevron-right text-[9px] text-slate-500"></i> <span data-i18n="foot_sol_gate">Gerbang Otomatis RFID & ANPR</span></a></li>
                     </ul>
                 </div>
@@ -2057,7 +2057,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
             },
             {
                 title: { id: 'Reefer Cold Chain Terminal', en: 'Reefer Cold Chain Terminal' },
-                desc: { id: '120 soket plug points telemetri IoT real-time presisi untuk kargo dingin bernilai tinggi', en: '120 precision real-time IoT telemetry plug points for high-value cold chain cargo' },
+                desc: { id: '300 soket plug points telemetri IoT real-time presisi untuk kargo dingin bernilai tinggi', en: '300 precision real-time IoT telemetry plug points for high-value cold chain cargo' },
                 link: '#highlights'
             },
             {
@@ -2073,7 +2073,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
             {
                 title: { id: '3D Digital Twin Simulation', en: '3D Digital Twin Simulation' },
                 desc: { id: 'Simulasi spasial visualisasi interaktif denah terminal Three.js 1:1 ISO scale', en: 'Interactive Three.js 1:1 ISO scale spatial terminal layout twin simulator' },
-                link: 'dashboard.php?page=simulator'
+                link: 'dashboard.php?page=twin'
             }
         ];
 

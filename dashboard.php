@@ -72,7 +72,7 @@ try {
     $db_stats['billing_paid'] = (float)$bill_stmt->fetchColumn();
 
     // Blocks occupancy
-    $blk_stmt = $pdo->query("SELECT UPPER(block) as blk, COUNT(*) as cnt FROM containers GROUP BY block");
+    $blk_stmt = $pdo->query("SELECT UPPER(block) as blk, COUNT(*) as cnt FROM containers WHERE status != 'expected' GROUP BY block");
     while ($b_row = $blk_stmt->fetch(PDO::FETCH_ASSOC)) {
         if (!empty($b_row['blk'])) {
             $db_stats['blocks'][$b_row['blk']] = (int)$b_row['cnt'];
@@ -84,7 +84,7 @@ try {
     $db_stats['recent_events'] = $ev_stmt->fetchAll(PDO::FETCH_ASSOC);
 
     // Recent 5 containers for Consignment Tracking
-    $rc_stmt = $pdo->query("SELECT * FROM containers ORDER BY id DESC LIMIT 5");
+    $rc_stmt = $pdo->query("SELECT * FROM containers WHERE status != 'expected' ORDER BY id DESC LIMIT 5");
     $db_stats['recent_containers'] = $rc_stmt->fetchAll(PDO::FETCH_ASSOC);
 
 } catch (Exception $e) {}
@@ -110,7 +110,7 @@ if (empty($avatar_initials)) {
 }
 
 $page = $_GET['page'] ?? 'beranda';
-if ($page === 'denah') {
+if ($page === 'denah' || $page === 'simulator') {
     header('Location: dashboard.php?page=twin');
     exit;
 }
@@ -138,19 +138,13 @@ foreach ($menu_clusters as $c_name => $items) {
         $menu_items[$k] = $v;
     }
 }
-// Simulator 3D disematkan sebagai sub-mode di dalam Digital Twin (tidak memenuhi sidebar utama)
-$menu_items['simulator'] = ['icon' => 'fa-vr-cardboard', 'label' => __('menu_simulator', 'Tour Simulator 3D (Alur 35 Ha)'), 'zone' => 'EXEC'];
 
 // Active cluster for breadcrumb navigation
 $current_cluster = __('cluster_yms');
-if ($page === 'simulator') {
-    $current_cluster = __('cluster_executive');
-} else {
-    foreach ($menu_clusters as $c_name => $c_items) {
-        if (isset($c_items[$page])) {
-            $current_cluster = $c_name;
-            break;
-        }
+foreach ($menu_clusters as $c_name => $c_items) {
+    if (isset($c_items[$page])) {
+        $current_cluster = $c_name;
+        break;
     }
 }
 
@@ -261,12 +255,12 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <!-- CIDP Export Utilities -->
     <script src="assets/js/export-utils.js"></script>
     <!-- CIDP Official Print Engine & Digital Stamp System -->
-    <link rel="stylesheet" href="assets/css/print-document.css">
-    <script src="assets/js/print-engine.js"></script>
+    <link rel="stylesheet" href="assets/css/print-document.css?v=20261207d">
+    <script src="assets/js/print-engine.js?v=20261207h"></script>
     <!-- Grid.js (Offline Local Vendor) -->
     <link rel="stylesheet" href="assets/vendor/gridjs/mermaid.min.css?v=6.2.0">
     <!-- CIDP Executive UX Layer (Modern-Matte + Responsive Container Queries) -->
-    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261206a">
+    <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261207f">
     <script src="assets/js/executive-ux.js?v=20261206a"></script>
 </head>
 <body class="text-gray-800 antialiased min-h-screen h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-cdp-light">
@@ -354,7 +348,7 @@ $tanggal_sekarang = get_localized_date($current_lang);
             <div class="p-3 sm:p-4 lg:p-5 xl:p-6 w-full space-y-3.5 sm:space-y-4">
 
                 <!-- Strip Status Eksekutif untuk Pusat Kendali; Penunjuk Estafet Alur untuk Halaman Stasiun Operasional -->
-                <?php if (in_array($page, ['beranda', 'twin', 'simulator', 'settings'], true)) { include_once __DIR__ . '/components/exec_status.php'; } ?>
+                <?php if (in_array($page, ['beranda', 'twin', 'settings'], true)) { include_once __DIR__ . '/components/exec_status.php'; } ?>
                 <?php include_once __DIR__ . '/components/flow_banner.php'; ?>
 
                 <?php if ($page !== 'beranda' && !can_view($page, $role)): ?>
@@ -387,8 +381,6 @@ $tanggal_sekarang = get_localized_date($current_lang);
                     <?php include_once __DIR__ . '/pages/alat.php'; ?>
                 <?php elseif ($page === 'empty_depot'): ?>
                     <?php include_once __DIR__ . '/pages/empty_depot.php'; ?>
-                <?php elseif ($page === 'simulator'): ?>
-                    <?php include_once __DIR__ . '/pages/simulator.php'; ?>
                 <?php elseif ($page === 'gate'): ?>
                     <?php include_once __DIR__ . '/pages/gate.php'; ?>
                 <?php elseif ($page === 'intermodal'): ?>
@@ -431,9 +423,9 @@ $tanggal_sekarang = get_localized_date($current_lang);
 
     <!-- Dashboard UI, Grid.js & Live Clock Scripts -->
     <script src="assets/vendor/gridjs/gridjs.umd.js?v=6.2.0"></script>
-    <script src="assets/js/cidp-grid.js?v=20261206b"></script>
+    <script src="assets/js/cidp-grid.js?v=20261207f"></script>
     <script src="assets/js/table-tools.js?v=20261206a"></script>
     <script src="assets/js/dashboard.js?v=20261206a"></script>
-    <script src="assets/js/action-guard.js?v=20261206a"></script>
+    <script src="assets/js/action-guard.js?v=20261207f"></script>
 </body>
 </html>

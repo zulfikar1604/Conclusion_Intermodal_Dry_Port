@@ -52,9 +52,14 @@ if (!function_exists('cidp_odoo_config')) {
 }
 
 if (!function_exists('cidp_ensure_odoo_billing_schema')) {
-    function cidp_ensure_odoo_billing_schema(PDO $pdo): void {
+    function cidp_ensure_odoo_billing_schema(PDO $pdo, bool $force = false): void {
         static $done = false;
-        if ($done) return;
+        if (!$force && $done) return;
+        $stamp = rtrim(sys_get_temp_dir(), '/\\') . '/cidp_odoo_schema_v2_' . md5(__DIR__) . '.flag';
+        if (!$force && is_file($stamp) && (time() - (int)@filemtime($stamp)) < 600) {
+            $done = true;
+            return;
+        }
         $done = true;
         $cols = [
             'odoo_move_id'      => 'INT NULL DEFAULT NULL',
@@ -73,6 +78,7 @@ if (!function_exists('cidp_ensure_odoo_billing_schema')) {
                     $pdo->exec("ALTER TABLE `billing_invoices` ADD COLUMN `{$col}` {$def}");
                 }
             }
+            @file_put_contents($stamp, (string)time());
         } catch (Throwable $e) {
             // Abaikan jika tabel belum siap
         }
@@ -421,6 +427,10 @@ if (!function_exists('cidp_odoo_push_invoice')) {
      * Dorong 1 invoice YMS ke Odoo (create/post account.move + register payment jika PAID)
      */
     function cidp_odoo_push_invoice(PDO $pdo, string $invoiceNumber): array {
+        $cfg = cidp_odoo_config();
+        if ($cfg['user'] === '' || $cfg['pass'] === '') {
+            return ['ok' => false, 'skipped' => true, 'error' => 'Kredensial Odoo (ODOO_USER / ODOO_PASS) belum diisi di config/local.env.php.'];
+        }
         cidp_ensure_odoo_billing_schema($pdo);
 
         $st = $pdo->prepare("SELECT * FROM billing_invoices WHERE invoice_number = ? LIMIT 1");
@@ -710,7 +720,11 @@ if (!function_exists('cidp_odoo_auto_sync_if_stale')) {
      * Dipanggil otomatis saat membuka halaman Billing / Integrasi (throttled agar cepat)
      */
     function cidp_odoo_auto_sync_if_stale(PDO $pdo, int $ttlSeconds = 45): array {
+        $cfg = cidp_odoo_config();
         $meta = cidp_odoo_get_sync_meta();
+        if ($cfg['user'] === '' || $cfg['pass'] === '') {
+            return ['ok' => false, 'skipped' => true, 'unconfigured' => true, 'cached' => true, 'meta' => $meta];
+        }
         $age = time() - (int)($meta['last_sync_ts'] ?? 0);
         $hasPending = false;
         try {

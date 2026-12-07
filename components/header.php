@@ -5,6 +5,175 @@
 // DESAIN: Clean Executive Minimalist - Seamless, Airy, Unified with Sidebar
 // Proyek: Conclusion Intermodal Dry Port (CIDP 35 Hectares DPMS)
 // =============================================================================
+
+$__hdr_en = (($current_lang ?? 'id') === 'en');
+$__hdr_rel_time = static function (?string $dt) use ($__hdr_en): string {
+    if (empty($dt)) return $__hdr_en ? 'Just now' : 'Baru saja';
+    $ts = strtotime($dt);
+    if (!$ts) return $__hdr_en ? 'Live' : 'Terbaru';
+    $diff = max(0, time() - $ts);
+    if ($diff < 60) return $__hdr_en ? 'Just now' : 'Baru saja';
+    if ($diff < 3600) {
+        $m = (int)floor($diff / 60);
+        return $m . ($__hdr_en ? 'm ago' : ' menit lalu');
+    }
+    if ($diff < 86400) {
+        $h = (int)floor($diff / 3600);
+        return $h . ($__hdr_en ? 'h ago' : ' jam lalu');
+    }
+    return date('d M H:i', $ts);
+};
+
+$hdr_quick = [];
+$hdr_notifs = [];
+if (isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $qCtr = $pdo->query("SELECT container_number, size_type, cargo_type, block, bay, customs_status FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($qCtr) {
+            $posTxt = ($qCtr['block'] === 'CFS') ? 'Gudang LCL' : ('Blok ' . ($qCtr['block'] ?: '-') . ($qCtr['bay'] ? ' ' . $qCtr['bay'] : ''));
+            $hdr_quick[] = [
+                'href' => 'dashboard.php?page=kontainer&search=' . urlencode($qCtr['container_number']),
+                'icon' => 'fa-box text-blue-500',
+                'title' => $qCtr['container_number'],
+                'tag' => ($qCtr['size_type'] ?: 'Container') . ' &bull; ' . $posTxt,
+                'tagCls' => 'text-slate-500 bg-slate-100',
+            ];
+        }
+        $qTrk = $pdo->query("SELECT license_plate, gate_lane, status FROM trucks WHERE status NOT IN ('gate_out','scheduled') ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($qTrk) {
+            $hdr_quick[] = [
+                'href' => 'dashboard.php?page=gate&search=' . urlencode($qTrk['license_plate']),
+                'icon' => 'fa-truck text-emerald-500',
+                'title' => $qTrk['license_plate'],
+                'tag' => ($qTrk['gate_lane'] ?: 'Gate Plaza') . ' &bull; ' . strtoupper((string)$qTrk['status']),
+                'tagCls' => 'text-emerald-700 bg-emerald-50',
+            ];
+        }
+        $qTrn = $pdo->query("SELECT train_code, loaded_wagons, total_wagons, status FROM trains WHERE loaded_wagons > 0 OR status <> 'departed' ORDER BY id ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($qTrn) {
+            $hdr_quick[] = [
+                'href' => 'dashboard.php?page=intermodal',
+                'icon' => 'fa-train text-purple-500',
+                'title' => $qTrn['train_code'],
+                'tag' => (int)$qTrn['loaded_wagons'] . '/' . max(1, (int)$qTrn['total_wagons']) . ' Gerbong',
+                'tagCls' => 'text-purple-700 bg-purple-50',
+            ];
+        }
+        $qRf = $pdo->query("SELECT rt.container_number, rt.socket_id, rt.supply_temp_c, rt.status FROM reefer_telemetry rt INNER JOIN (SELECT container_number, MAX(id) mid FROM reefer_telemetry GROUP BY container_number) m ON rt.id = m.mid ORDER BY (rt.status = 'ALARM') DESC, rt.id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+        if ($qRf) {
+            $isAl = strtoupper((string)$qRf['status']) === 'ALARM';
+            $hdr_quick[] = [
+                'href' => 'dashboard.php?page=reefer',
+                'icon' => 'fa-snowflake text-cyan-500',
+                'title' => ($qRf['socket_id'] ?: $qRf['container_number']),
+                'tag' => number_format((float)$qRf['supply_temp_c'], 1) . '°C ' . ($isAl ? 'ALARM' : ($__hdr_en ? 'Stable' : 'Stabil')),
+                'tagCls' => $isAl ? 'text-rose-700 bg-rose-50' : 'text-cyan-700 bg-cyan-50',
+            ];
+        }
+        if ($qCtr) {
+            $isClr = strtoupper((string)$qCtr['customs_status']) === 'SPPB_CLEARED';
+            $hdr_quick[] = [
+                'href' => 'dashboard.php?page=customs',
+                'icon' => 'fa-shield-halved text-indigo-500',
+                'title' => $qCtr['container_number'] . ' CEISA',
+                'tag' => $isClr ? 'SPPB Cleared' : (string)$qCtr['customs_status'],
+                'tagCls' => $isClr ? 'text-emerald-700 bg-emerald-50' : 'text-amber-700 bg-amber-50',
+            ];
+        }
+
+        // Real Live Notification Items
+        $nEseal = $pdo->query("SELECT container_number, seal_number, updated_at FROM containers WHERE status <> 'gate_out' AND UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%' ORDER BY id DESC LIMIT 2")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($nEseal as $es) {
+            $hdr_notifs[] = [
+                'cat' => 'customs',
+                'href' => 'dashboard.php?page=customs#sectionEsealHardware',
+                'iconWrap' => 'bg-rose-100 text-rose-700',
+                'icon' => 'fa-shield-virus',
+                'bg' => 'bg-rose-50/30',
+                'unread' => true,
+                'title' => 'Alarm E-Seal Putus Kawat: ' . $es['container_number'],
+                'desc' => 'JT701 mendeteksi ' . ($es['seal_number'] ?: 'TAMPER') . ' — perlu audit Bea Cukai segera.',
+                'meta' => $__hdr_rel_time($es['updated_at'] ?? null) . ' &bull; Smart E-Seal JT701',
+            ];
+        }
+        $nRf = $pdo->query("SELECT rt.container_number, rt.socket_id, rt.supply_temp_c, rt.set_temp_c, rt.created_at FROM reefer_telemetry rt INNER JOIN (SELECT container_number, MAX(id) mid FROM reefer_telemetry GROUP BY container_number) m ON rt.id = m.mid WHERE rt.status = 'ALARM' ORDER BY rt.id DESC LIMIT 2")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($nRf as $rf) {
+            $hdr_notifs[] = [
+                'cat' => 'iot',
+                'href' => 'dashboard.php?page=reefer',
+                'iconWrap' => 'bg-amber-100 text-amber-700',
+                'icon' => 'fa-snowflake',
+                'bg' => 'bg-amber-50/20',
+                'unread' => true,
+                'title' => 'Alarm Suhu Reefer: ' . $rf['container_number'],
+                'desc' => 'Aktual ' . number_format((float)$rf['supply_temp_c'], 1) . '°C (Set ' . number_format((float)$rf['set_temp_c'], 1) . '°C) di ' . ($rf['socket_id'] ?: 'Blok Reefer') . '.',
+                'meta' => $__hdr_rel_time($rf['created_at'] ?? null) . ' &bull; Reefer 380V',
+            ];
+        }
+        $nPre = $pdo->query("SELECT truck_plate, container_number, anomaly_title, arrived_at, eta FROM preadvice WHERE status = 'HOLD_ANOMALY' ORDER BY id DESC LIMIT 2")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($nPre as $pr) {
+            $hdr_notifs[] = [
+                'cat' => 'logistics',
+                'href' => 'dashboard.php?page=integration',
+                'iconWrap' => 'bg-rose-100 text-rose-700',
+                'icon' => 'fa-triangle-exclamation',
+                'bg' => 'bg-rose-50/20',
+                'unread' => true,
+                'title' => 'Interlock Pre-Gate: ' . ($pr['truck_plate'] ?: $pr['container_number']),
+                'desc' => ($pr['anomaly_title'] ?: 'Anomali Gate-In terdeteksi — selesaikan di Pre-Advice.'),
+                'meta' => $__hdr_rel_time($pr['arrived_at'] ?: ($pr['eta'] ?? null)) . ' &bull; Pre-Advice',
+            ];
+        }
+        $nEvs = $pdo->query("SELECT event_type, container_number, notes, equipment_id, operator_name, created_at FROM yard_events ORDER BY id DESC LIMIT 5")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($nEvs as $ev) {
+            $et = strtoupper((string)($ev['event_type'] ?? 'EVENT'));
+            $cat = 'logistics';
+            $href = 'dashboard.php?page=kontainer';
+            $iconWrap = 'bg-blue-100 text-[#0170b9]';
+            $icon = 'fa-truck-fast';
+            if (strpos($et, 'CUSTOMS') !== false || strpos($et, 'SPPB') !== false || strpos($et, 'XRAY') !== false || strpos($et, 'ESEAL') !== false || strpos($et, 'BEHANDLE') !== false) {
+                $cat = 'customs';
+                $href = 'dashboard.php?page=customs';
+                $iconWrap = 'bg-indigo-100 text-indigo-700';
+                $icon = 'fa-shield-halved';
+            } elseif (strpos($et, 'REEFER') !== false || strpos($et, 'ENV') !== false || strpos($et, 'AXLE') !== false) {
+                $cat = 'iot';
+                $href = strpos($et, 'ENV') !== false ? 'dashboard.php?page=cfs' : (strpos($et, 'AXLE') !== false ? 'dashboard.php?page=intermodal' : 'dashboard.php?page=reefer');
+                $iconWrap = 'bg-cyan-100 text-cyan-700';
+                $icon = strpos($et, 'ENV') !== false ? 'fa-temperature-half' : 'fa-microchip';
+            } elseif (strpos($et, 'RAIL') !== false || strpos($et, 'TRAIN') !== false) {
+                $href = 'dashboard.php?page=intermodal';
+                $iconWrap = 'bg-emerald-100 text-emerald-700';
+                $icon = 'fa-train';
+            } elseif (strpos($et, 'CFS') !== false) {
+                $href = 'dashboard.php?page=cfs';
+                $iconWrap = 'bg-amber-100 text-amber-700';
+                $icon = 'fa-warehouse';
+            }
+            $hdr_notifs[] = [
+                'cat' => $cat,
+                'href' => $href,
+                'iconWrap' => $iconWrap,
+                'icon' => $icon,
+                'bg' => '',
+                'unread' => false,
+                'title' => str_replace('_', ' ', $et) . (!empty($ev['container_number']) && $ev['container_number'] !== '-' ? ' • ' . $ev['container_number'] : ''),
+                'desc' => (string)($ev['notes'] ?: 'Aktivitas terminal tercatat di sistem YMS.'),
+                'meta' => $__hdr_rel_time($ev['created_at'] ?? null) . ' &bull; ' . ($ev['equipment_id'] ?: ($ev['operator_name'] ?: 'SCADA Node')),
+            ];
+        }
+    } catch (Throwable $__he) {}
+}
+
+$hdr_notif_counts = ['all' => count($hdr_notifs), 'logistics' => 0, 'customs' => 0, 'iot' => 0];
+$hdr_unread_cnt = 0;
+foreach ($hdr_notifs as $__hn) {
+    if (isset($hdr_notif_counts[$__hn['cat']])) $hdr_notif_counts[$__hn['cat']]++;
+    if (!empty($__hn['unread'])) $hdr_unread_cnt++;
+}
+if ($hdr_unread_cnt === 0 && $hdr_notif_counts['all'] > 0) {
+    $hdr_unread_cnt = min(4, $hdr_notif_counts['all']);
+}
 ?>
 <!-- Overlay for mobile sidebar -->
 <div id="sidebarOverlay" class="fixed inset-0 bg-gray-900/60 backdrop-blur-xs z-40 hidden md:hidden transition-opacity" onclick="toggleSidebar()"></div>
@@ -62,36 +231,31 @@
                     <span class="text-slate-400 font-mono"><?= __('search_esc', 'Esc untuk tutup') ?></span>
                 </div>
                 <div class="space-y-1">
-                    <a href="dashboard.php?page=kontainer&search=MSKU9182374" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
-                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9]">
-                            <i class="fa-solid fa-box text-blue-500 mr-2 text-[10px]"></i> MSKU9182374
+                    <?php if (!empty($hdr_quick)): foreach ($hdr_quick as $__hq): ?>
+                    <a href="<?= htmlspecialchars($__hq['href']) ?>" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
+                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9] truncate mr-2">
+                            <i class="fa-solid <?= htmlspecialchars($__hq['icon']) ?> mr-2 text-[10px]"></i> <?= htmlspecialchars($__hq['title']) ?>
                         </span>
-                        <span class="text-[9.5px] text-slate-400 bg-slate-100 px-1.5 py-0.5 rounded font-mono">40ft HC &bull; Yard B3</span>
+                        <span class="text-[9.5px] <?= htmlspecialchars($__hq['tagCls']) ?> px-1.5 py-0.5 rounded font-mono font-bold shrink-0"><?= $__hq['tag'] ?></span>
                     </a>
-                    <a href="dashboard.php?page=gate&search=B 9481 UEK" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
-                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9]">
-                            <i class="fa-solid fa-truck text-emerald-500 mr-2 text-[10px]"></i> B 9481 UEK
-                        </span>
-                        <span class="text-[9.5px] text-emerald-600 bg-emerald-50 px-1.5 py-0.5 rounded font-bold"><?= ($current_lang === 'en') ? 'Gate-In Cleared' : 'Gate-In Sukses' ?></span>
+                    <?php endforeach; else: ?>
+                    <a href="dashboard.php?page=integration" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
+                        <span class="flex items-center text-slate-700 text-[11px] font-semibold group-hover:text-[#0170b9]"><i class="fa-solid fa-plug text-indigo-500 mr-2 text-[10px]"></i> Pre-Advice &amp; Booking</span>
+                        <span class="text-[9.5px] text-indigo-700 bg-indigo-50 px-1.5 py-0.5 rounded font-bold">Tahap 1</span>
                     </a>
-                    <a href="dashboard.php?page=intermodal" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
-                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9]">
-                            <i class="fa-solid fa-train text-purple-500 mr-2 text-[10px]"></i> KA 2518 Pasoso
-                        </span>
-                        <span class="text-[9.5px] text-purple-600 bg-purple-50 px-1.5 py-0.5 rounded font-bold">Siding Track-01</span>
+                    <a href="dashboard.php?page=gate" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
+                        <span class="flex items-center text-slate-700 text-[11px] font-semibold group-hover:text-[#0170b9]"><i class="fa-solid fa-archway text-orange-500 mr-2 text-[10px]"></i> Plaza Gate 10 Lajur</span>
+                        <span class="text-[9.5px] text-orange-700 bg-orange-50 px-1.5 py-0.5 rounded font-bold">6 In / 4 Out</span>
                     </a>
-                    <a href="dashboard.php?page=reefer" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
-                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9]">
-                            <i class="fa-solid fa-snowflake text-cyan-500 mr-2 text-[10px]"></i> Plug #04 Marechal
-                        </span>
-                        <span class="text-[9.5px] text-cyan-600 bg-cyan-50 px-1.5 py-0.5 rounded font-mono">-20.2°C <?= ($current_lang === 'en') ? 'Stable' : 'Stabil' ?></span>
+                    <a href="dashboard.php?page=cfs" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
+                        <span class="flex items-center text-slate-700 text-[11px] font-semibold group-hover:text-[#0170b9]"><i class="fa-solid fa-warehouse text-emerald-500 mr-2 text-[10px]"></i> Gudang LCL (Rampa D1–D5)</span>
+                        <span class="text-[9.5px] text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded font-bold">Siaga</span>
                     </a>
-                    <a href="dashboard.php?page=customs" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
-                        <span class="flex items-center text-slate-700 font-mono text-[11px] group-hover:text-[#0170b9]">
-                            <i class="fa-solid fa-shield-halved text-indigo-500 mr-2 text-[10px]"></i> SPPB CEISA 4.0
-                        </span>
-                        <span class="text-[9.5px] text-indigo-600 bg-indigo-50 px-1.5 py-0.5 rounded font-bold"><?= ($current_lang === 'en') ? 'Green Channel' : 'Jalur Hijau' ?></span>
+                    <a href="dashboard.php?page=twin" class="flex items-center justify-between p-1.5 rounded-lg hover:bg-slate-50 transition group">
+                        <span class="flex items-center text-slate-700 text-[11px] font-semibold group-hover:text-[#0170b9]"><i class="fa-solid fa-cubes text-[#0170b9] mr-2 text-[10px]"></i> Digital Twin 3D Live</span>
+                        <span class="text-[9.5px] text-[#0170b9] bg-blue-50 px-1.5 py-0.5 rounded font-bold">35 Ha</span>
                     </a>
+                    <?php endif; ?>
                 </div>
             </div>
         </div>
@@ -148,11 +312,11 @@
                 <span class="hidden md:inline"><?= htmlspecialchars($active_doc_cfg['short']) ?></span>
             </a>
 
-            <!-- Notification Bell & Categorized Dropdown Card -->
+            <!-- Notification Bell & Categorized Dropdown Card (Live DB) -->
             <div class="relative" id="notifDropdownWrapper">
                 <button onclick="toggleNotifDropdown()" id="notifTriggerBtn" class="relative w-8 h-8 flex items-center justify-center text-slate-500 hover:text-slate-800 transition-colors rounded-lg hover:bg-slate-100 focus:outline-none cursor-pointer" title="Notifikasi Sistem Operasional Yard">
                     <i class="ti ti-bell text-base" id="notifBellIcon"></i>
-                    <span id="notifBadge" class="absolute top-1.5 right-1.5 w-2 h-2 bg-orange-500 rounded-full ring-2 ring-white animate-pulse"></span>
+                    <span id="notifBadge" class="absolute top-1.5 right-1.5 w-2 h-2 bg-orange-500 rounded-full ring-2 ring-white animate-pulse <?= $hdr_unread_cnt > 0 ? '' : 'hidden' ?>"></span>
                 </button>
 
                 <!-- Notification Dropdown Card -->
@@ -162,7 +326,7 @@
                         <div class="flex items-center space-x-2">
                             <i class="fa-solid fa-bell text-orange-200 text-xs"></i>
                             <span class="font-bold text-sm"><?= __('notif_title', 'Notifikasi Sistem Yard') ?></span>
-                            <span id="notifCountPill" class="px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-orange-600 text-white text-[10px] font-bold font-mono shadow-xs"><?= __('notif_new_badge', '4 Baru') ?></span>
+                            <span id="notifCountPill" class="px-2 py-0.5 rounded-full bg-gradient-to-r from-orange-500 to-orange-600 text-white text-[10px] font-bold font-mono shadow-xs"><?= $hdr_unread_cnt ?> <?= $__hdr_en ? 'New' : 'Baru' ?></span>
                         </div>
                         <button onclick="markAllNotificationsRead()" class="text-[11px] text-blue-100 hover:text-white transition font-medium flex items-center space-x-1 cursor-pointer">
                             <i class="fa-solid fa-check-double text-[10px]"></i>
@@ -173,84 +337,46 @@
                     <!-- Category Filter Tabs -->
                     <div class="px-3 py-1.5 bg-slate-50 border-b border-gray-100 flex items-center space-x-1">
                         <button onclick="filterNotifCategory('all')" data-category="all" class="notif-filter-tab px-2 py-0.5 rounded-md text-[10px] font-bold bg-white text-orange-600 shadow-2xs border border-orange-200/60 transition cursor-pointer">
-                            <?= __('notif_tab_all', 'Semua') ?> (4)
+                            <?= __('notif_tab_all', 'Semua') ?> (<?= $hdr_notif_counts['all'] ?>)
                         </button>
                         <button onclick="filterNotifCategory('logistics')" data-category="logistics" class="notif-filter-tab px-2 py-0.5 rounded-md text-[10px] font-semibold text-slate-500 hover:text-slate-800 transition cursor-pointer">
-                            <?= __('notif_tab_logistics', 'Logistik') ?> (2)
+                            <?= __('notif_tab_logistics', 'Logistik') ?> (<?= $hdr_notif_counts['logistics'] ?>)
                         </button>
                         <button onclick="filterNotifCategory('customs')" data-category="customs" class="notif-filter-tab px-2 py-0.5 rounded-md text-[10px] font-semibold text-slate-500 hover:text-slate-800 transition cursor-pointer">
-                            <?= __('notif_tab_customs', 'Bea Cukai') ?> (1)
+                            <?= __('notif_tab_customs', 'Bea Cukai') ?> (<?= $hdr_notif_counts['customs'] ?>)
                         </button>
                         <button onclick="filterNotifCategory('iot')" data-category="iot" class="notif-filter-tab px-2 py-0.5 rounded-md text-[10px] font-semibold text-slate-500 hover:text-slate-800 transition cursor-pointer">
-                            IoT (1)
+                            IoT (<?= $hdr_notif_counts['iot'] ?>)
                         </button>
                     </div>
 
                     <!-- Notification Feed List -->
                     <div id="notifFeedList" class="max-h-80 overflow-y-auto divide-y divide-gray-100">
-                        <a href="dashboard.php?page=intermodal" data-category="logistics" class="notif-item notif-feed-item p-3.5 flex items-start space-x-3 hover:bg-blue-50/40 transition group bg-blue-50/20">
-                            <div class="w-8 h-8 rounded-xl bg-emerald-100 text-emerald-700 flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                                <i class="fa-solid fa-train text-xs"></i>
+                        <?php if (empty($hdr_notifs)): ?>
+                        <div class="p-6 text-center text-slate-400">
+                            <i class="fa-solid fa-circle-check text-emerald-500 text-lg mb-1.5 block"></i>
+                            <div class="font-bold text-slate-700 text-xs"><?= $__hdr_en ? 'All lanes clear & ready' : 'Semua jalur siaga & bersih' ?></div>
+                            <div class="text-[11px] mt-0.5"><?= $__hdr_en ? 'No active alerts or operational logs yet.' : 'Belum ada alarm atau log transaksi terbaru.' ?></div>
+                        </div>
+                        <?php else: foreach ($hdr_notifs as $__hn): ?>
+                        <a href="<?= htmlspecialchars($__hn['href']) ?>" data-category="<?= htmlspecialchars($__hn['cat']) ?>" class="notif-item notif-feed-item p-3.5 flex items-start space-x-3 hover:bg-blue-50/40 transition group <?= $__hn['bg'] ?>">
+                            <div class="w-8 h-8 rounded-xl <?= $__hn['iconWrap'] ?> flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
+                                <i class="fa-solid <?= $__hn['icon'] ?> text-xs"></i>
                             </div>
                             <div class="flex-1 min-w-0">
-                                <div class="flex items-center justify-between">
-                                    <span class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">KA 2518 Tiba di Siding Track-01</span>
+                                <div class="flex items-center justify-between gap-2">
+                                    <span class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors truncate"><?= htmlspecialchars($__hn['title']) ?></span>
+                                    <?php if (!empty($__hn['unread'])): ?>
                                     <span class="w-1.5 h-1.5 rounded-full bg-orange-500 notif-unread-dot flex-shrink-0"></span>
+                                    <?php endif; ?>
                                 </div>
                                 <p class="text-gray-600 text-[11px] mt-0.5 leading-relaxed">
-                                    Sensor Frauscher memvalidasi 126 as roda (30 gerbong PPCW). Siap alih muat 48 TEU.
+                                    <?= htmlspecialchars($__hn['desc']) ?>
                                 </p>
-                                <span class="text-[10px] text-gray-400 mt-1 block font-mono">2 menit lalu &bull; Intermodal Siding</span>
+                                <span class="text-[10px] text-gray-400 mt-1 block font-mono"><?= $__hn['meta'] ?></span>
                             </div>
                         </a>
-
-                        <a href="dashboard.php?page=gate" data-category="logistics" class="notif-item notif-feed-item p-3.5 flex items-start space-x-3 hover:bg-orange-50/40 transition group bg-orange-50/20">
-                            <div class="w-8 h-8 rounded-xl bg-orange-100 text-orange-700 flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                                <i class="fa-solid fa-truck text-xs"></i>
-                            </div>
-                            <div class="flex-1 min-w-0">
-                                <div class="flex items-center justify-between">
-                                    <span class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">Truk B 9481 UEK Gate-In Sukses</span>
-                                    <span class="w-1.5 h-1.5 rounded-full bg-orange-500 notif-unread-dot flex-shrink-0"></span>
-                                </div>
-                                <p class="text-gray-600 text-[11px] mt-0.5 leading-relaxed">
-                                    Peti kemas MSKU9182374 lolos timbangan VGM 28,4 Ton &amp; diverifikasi RFID UHF.
-                                </p>
-                                <span class="text-[10px] text-gray-400 mt-1 block font-mono">14 menit lalu &bull; Gate In 02</span>
-                            </div>
-                        </a>
-
-                        <a href="dashboard.php?page=reefer" data-category="iot" class="notif-item notif-feed-item p-3.5 flex items-start space-x-3 hover:bg-orange-50/40 transition group">
-                            <div class="w-8 h-8 rounded-xl bg-cyan-100 text-cyan-700 flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                                <i class="fa-solid fa-snowflake text-xs"></i>
-                            </div>
-                            <div class="flex-1 min-w-0">
-                                <div class="flex items-center justify-between">
-                                    <span class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">Reefer Plug #04 Terhubung</span>
-                                    <span class="w-1.5 h-1.5 rounded-full bg-orange-500 notif-unread-dot flex-shrink-0"></span>
-                                </div>
-                                <p class="text-gray-600 text-[11px] mt-0.5 leading-relaxed">
-                                    CMAU7234910 pasokan daya 380V aktif, suhu termometer stabil pada -20,2°C.
-                                </p>
-                                <span class="text-[10px] text-gray-400 mt-1 block font-mono">35 menit lalu &bull; Reefer Cold Chain</span>
-                            </div>
-                        </a>
-
-                        <a href="dashboard.php?page=customs" data-category="customs" class="notif-item notif-feed-item p-3.5 flex items-start space-x-3 hover:bg-orange-50/40 transition group">
-                            <div class="w-8 h-8 rounded-xl bg-indigo-100 text-indigo-700 flex items-center justify-center flex-shrink-0 mt-0.5 group-hover:scale-105 transition-transform">
-                                <i class="fa-solid fa-shield-halved text-xs"></i>
-                            </div>
-                            <div class="flex-1 min-w-0">
-                                <div class="flex items-center justify-between">
-                                    <span class="font-bold text-gray-900 group-hover:text-orange-600 transition-colors">SPPB Bea Cukai Terbit (Jalur Hijau)</span>
-                                    <span class="w-1.5 h-1.5 rounded-full bg-orange-500 notif-unread-dot flex-shrink-0"></span>
-                                </div>
-                                <p class="text-gray-600 text-[11px] mt-0.5 leading-relaxed">
-                                    Dokumen PIB #091244/KPU.01/2026 disetujui sistem CEISA. Kontainer siap rilis.
-                                </p>
-                                <span class="text-[10px] text-gray-400 mt-1 block font-mono">1 jam lalu &bull; Bea Cukai Terpadu</span>
-                            </div>
-                        </a>
+                        <?php endforeach; endif; ?>
                     </div>
 
                     <!-- Footer -->
@@ -308,31 +434,6 @@
                         </div>
                     </div>
 
-                    <!-- Quick Role Switcher -->
-                    <div class="p-3 bg-slate-50 border-b border-gray-100">
-                        <span class="text-[10px] font-bold text-gray-500 uppercase tracking-wider block mb-1.5">
-                            <i class="fa-solid fa-users-gear mr-1 text-orange-500"></i> <?= __('profile_eval_mode', 'Mode Simulasi Hak Akses') ?>
-                        </span>
-                        <div class="grid grid-cols-2 gap-1.5 text-[11px]">
-                            <div class="bg-white border-2 border-orange-500 text-orange-700 bg-orange-50/40 font-bold p-1.5 rounded-lg flex items-center space-x-1.5 shadow-2xs">
-                                <i class="fa-solid fa-user-tie text-[10px] text-orange-600"></i>
-                                <span class="truncate">Lead Architect ✓</span>
-                            </div>
-                            <a href="dashboard.php?page=alat" class="bg-white hover:bg-orange-50/60 border border-gray-200 text-gray-600 hover:text-orange-700 p-1.5 rounded-lg flex items-center space-x-1.5 transition">
-                                <i class="fa-solid fa-dolly text-[10px] text-orange-500"></i>
-                                <span class="truncate"><?= __('profile_role_rs', 'Operator RS') ?></span>
-                            </a>
-                            <a href="dashboard.php?page=trucking" class="bg-white hover:bg-orange-50/60 border border-gray-200 text-gray-600 hover:text-orange-700 p-1.5 rounded-lg flex items-center space-x-1.5 transition">
-                                <i class="fa-solid fa-truck-moving text-[10px] text-emerald-500"></i>
-                                <span class="truncate"><?= __('profile_role_driver', 'Supir Armada') ?></span>
-                            </a>
-                            <a href="dashboard.php?page=billing" class="bg-white hover:bg-orange-50/60 border border-gray-200 text-gray-600 hover:text-orange-700 p-1.5 rounded-lg flex items-center space-x-1.5 transition">
-                                <i class="fa-solid fa-building text-[10px] text-purple-500"></i>
-                                <span class="truncate"><?= __('profile_role_shipper', 'Klien Shipper') ?></span>
-                            </a>
-                        </div>
-                    </div>
-
                     <!-- Card Menu -->
                     <div class="p-2 space-y-0.5">
                         <a href="dashboard.php?page=settings" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl hover:bg-orange-50 text-gray-700 hover:text-orange-600 transition-colors group">
@@ -340,8 +441,8 @@
                             <span class="font-medium"><?= __('profile_settings', 'Pengaturan Akun & Sistem') ?></span>
                         </a>
                         <a href="dashboard.php?page=integration" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl hover:bg-orange-50 text-gray-700 hover:text-orange-600 transition-colors group">
-                            <i class="fa-solid fa-tower-broadcast text-xs text-gray-400 group-hover:text-orange-600 transition-colors w-4 text-center"></i>
-                            <span class="font-medium"><?= __('profile_sim_panel', 'Panel Simulasi IoT & Sensor') ?></span>
+                            <i class="fa-solid fa-plug-circle-check text-xs text-gray-400 group-hover:text-orange-600 transition-colors w-4 text-center"></i>
+                            <span class="font-medium"><?= __('menu_integration', 'Pre-Advice & Booking') ?></span>
                         </a>
                         <a href="dashboard.php?page=twin" class="flex items-center space-x-2.5 px-3 py-2 rounded-xl hover:bg-orange-50 text-gray-700 hover:text-orange-600 transition-colors group">
                             <i class="fa-solid fa-cubes text-xs text-gray-400 group-hover:text-orange-600 transition-colors w-4 text-center"></i>

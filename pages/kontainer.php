@@ -20,7 +20,7 @@ $total_dg = 0;
 $total_empty = 0;
 
 try {
-    $stmt = $pdo->query("SELECT * FROM containers WHERE status != 'expected' ORDER BY id ASC");
+    $stmt = $pdo->query("SELECT * FROM containers WHERE status != 'expected' ORDER BY GREATEST(COALESCE(UNIX_TIMESTAMP(gate_out_time), 0), COALESCE(UNIX_TIMESTAMP(gate_in_time), 0), COALESCE(UNIX_TIMESTAMP(created_at), 0)) DESC, id DESC");
     $containers = $stmt->fetchAll(PDO::FETCH_ASSOC);
     $stmtExp = $pdo->query("SELECT c.*, p.pre_gate_code, p.truck_plate, p.anomaly_code, p.status AS preadvice_status
         FROM containers c
@@ -345,8 +345,8 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
             <span><?= count($expected_containers) ?> Kontainer Pre-Gate (expected)</span>
         </div>
         <div class="flex items-center gap-1.5 shrink-0 text-[11px]">
-            <a href="dashboard.php?page=trucking" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-blue-50 text-[#004b87] font-bold">Tahap 2: Appointment Truk</a>
-            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 3: Gate-In &rarr;</a>
+            <a href="dashboard.php?page=trucking" class="px-2.5 py-1 rounded-lg bg-white border border-slate-200 hover:bg-blue-50 text-[#004b87] font-bold">Milestone Truk</a>
+            <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 2: Scan Gate-In &rarr;</a>
         </div>
     </div>
     <?php endif; ?>
@@ -420,7 +420,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                             'bay' => $c['bay'],
                             'row' => $c['row'],
                             'tier' => $c['tier'],
-                            'gate_in_time' => $c['gate_in_time'] ? date('d M Y, H:i \W\I\B', strtotime($c['gate_in_time'])) : '-',
+                            'gate_in_time' => $c['gate_in_time'] ? date('d M Y, H:i:s \W\I\B', strtotime($c['gate_in_time'])) : '-',
                             'dwell_time' => $c['dwell_time_text'],
                             'origin' => $c['origin'],
                             'destination' => $c['destination'],
@@ -443,6 +443,13 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
                             <!-- Nomor Kontainer -->
                             <td class="py-1.5 px-3 whitespace-nowrap">
+                                <?php
+                                    $cInTs = $c['gate_in_time'] ?? ($c['created_at'] ?? null);
+                                    $cOutTs = $c['gate_out_time'] ?? null;
+                                ?>
+                                <div class="text-[10px] font-mono text-slate-500 mb-1">
+                                    <?= $cInTs ? 'In: ' . date('d/m H:i:s', strtotime($cInTs)) . ' WIB' : '-' ?><?= $cOutTs ? ' <span class="text-emerald-700 font-bold">&bull; Out: ' . date('d/m H:i:s', strtotime($cOutTs)) . ' WIB</span>' : '' ?>
+                                </div>
                                 <div class="flex items-center space-x-1.5">
                                     <span class="font-mono font-bold text-orange-600 group-hover:text-orange-700 text-[11.5px]">
                                         <?= htmlspecialchars($c['container_number']) ?>
@@ -479,6 +486,13 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
                             <!-- Status & Dwell -->
                             <td class="py-1.5 px-3 whitespace-nowrap">
+                                <?php
+                                    $cInTs = $c['gate_in_time'] ?? ($c['created_at'] ?? null);
+                                    $cOutTs = $c['gate_out_time'] ?? null;
+                                ?>
+                                <div class="text-[10px] font-mono text-slate-500 mb-1">
+                                    <?= $cInTs ? 'In: ' . date('d/m H:i:s', strtotime($cInTs)) . ' WIB' : '-' ?><?= $cOutTs ? ' <span class="text-emerald-700 font-bold">&bull; Out: ' . date('d/m H:i:s', strtotime($cOutTs)) . ' WIB</span>' : '' ?>
+                                </div>
                                 <div class="flex items-center space-x-1.5">
                                     <span class="inline-flex items-center px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
                                         <i class="fa-regular fa-clock mr-1 text-[8.5px]"></i><?= $c['dwell_time_text'] ?>
@@ -493,7 +507,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
                             <!-- Tombol Aksi Detail & Lanjut Tahap -->
                             <td class="py-1.5 px-3 text-right whitespace-nowrap">
-                                <div class="inline-flex items-center space-x-1" onclick="event.stopPropagation()">
+                                <div class="cidp-cell-actions inline-flex items-center justify-end gap-1 whitespace-nowrap" data-align="right" onclick="event.stopPropagation()">
                                     <?php if (!empty($c['next_action'])): ?>
                                     <a href="<?= htmlspecialchars($c['next_action']['url']) ?>" class="px-2 py-1 rounded-md text-[10px] font-bold transition shadow-2xs inline-flex items-center gap-1 <?= $c['next_action']['cls'] ?>">
                                         <span><?= htmlspecialchars($c['next_action']['lbl']) ?></span>
@@ -547,7 +561,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                 </div>
                 <div>
                     <span class="text-[10px] uppercase tracking-wider font-bold text-blue-200">Milestone Siklus Hidup Kontainer</span>
-                    <h3 class="text-xl font-bold font-mono" id="m_container_number">MSKU9182374</h3>
+                    <h3 class="text-xl font-bold font-mono" id="m_container_number">-</h3>
                     <div class="flex items-center space-x-2 text-xs text-blue-100 mt-0.5">
                         <span id="m_size_type">40FT HIGH CUBE</span>
                         <span>•</span>
@@ -798,8 +812,8 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 <script>
 // Cetak Laporan Rekapitulasi Inventori Kontainer Format Resmi A4 Berstempel Digital
 function printKontainerRekap() {
-    if (typeof CIDPPrint === 'undefined') {
-        window.print();
+    if (typeof CIDPPrint === 'undefined' || typeof CIDPPrint.printTableReport !== 'function') {
+        window.open('document.php?type=sppb&autoprint=1', '_blank');
         return;
     }
     const headers = ['No. Kontainer', 'Ukuran / Tipe', 'Kargo', 'Pemilik / Pelayaran', 'Slot Yard', 'Status'];
@@ -807,7 +821,7 @@ function printKontainerRekap() {
     const trs = document.querySelectorAll('#containerTable tbody tr.container-row');
     trs.forEach(tr => {
         const tds = tr.querySelectorAll('td');
-        if (tds.length >= 6 && tr.style.display !== 'none') {
+        if (tds.length >= 6 && tr.style.display !== 'none' && tr.dataset.filteredOut !== '1') {
             rows.push([
                 tds[0]?.innerText.trim().split('\n')[0] || '-',
                 tds[1]?.innerText.trim() || '-',
@@ -819,12 +833,8 @@ function printKontainerRekap() {
         }
     });
     if (rows.length === 0) {
-        rows.push(
-            ['MSKU8821940', "40' High Cube", 'DRY', 'Maersk Line', 'Blok B-02-03-2', 'IN YARD'],
-            ['TCLU8192031', "40' High Cube", 'REEFER', 'CMA CGM', 'Blok R-01-02-1', 'PLUGGED IN'],
-            ['SEGU4421908', "20' Standard", 'DRY', 'ONE Network', 'Blok A-04-01-3', 'IN YARD'],
-            ['CMAU9021844', "40' Standard", 'DG', 'Cosco Shipping', 'Blok DG-01-01-1', 'IN YARD']
-        );
+        if (window.cidpToast) window.cidpToast('Data Kosong', 'Tidak ada baris kontainer aktif sesuai filter untuk dicetak.', 'warning');
+        return;
     }
     CIDPPrint.printTableReport(
         'LAPORAN INVENTORI & STATUS STACKING KONTAINER TERMINAL',

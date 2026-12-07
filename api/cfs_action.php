@@ -1,13 +1,13 @@
 <?php
 /**
  * Conclusion Intermodal Dry Port (CIDP)
- * Real-Time CFS Warehouse Rack SSoT Operations API
+ * Real-Time CFS LCL Warehouse SSoT Operations API (5 Rampa D1-D5 & Staging)
  * File: api/cfs_action.php
  *
  * Actions (POST JSON / Form):
- *  - dispatch_pallet : Keluarkan palet dari rak gudang & kosongkan slot master_lokasi
- *  - relocate_pallet : Pindahkan palet ke slot rak kosong lain (anti-bentrok)
- *  - quick_putaway   : Registrasi + timbang palet baru langsung ke slot rak terpilih
+ *  - dispatch_pallet : Keluarkan kargo LCL dari lantai staging & catat pengambilan
+ *  - relocate_pallet : Perbarui zona staging/rampa kargo LCL
+ *  - quick_putaway   : Registrasi + timbang kargo LCL baru langsung ke lantai staging LCL
  */
 header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, no-store, must-revalidate');
@@ -31,7 +31,7 @@ function cfs_json_out(array $payload, int $code = 200): void {
 }
 
 if ($_SERVER['REQUEST_METHOD'] !== 'POST') {
-    cfs_json_out(['success' => false, 'message' => 'Gunakan metode POST untuk mutasi lokasi rak CFS.'], 405);
+    cfs_json_out(['success' => false, 'message' => 'Gunakan metode POST untuk mutasi kargo Gudang LCL (CFS).'], 405);
 }
 
 $aisleCoords = [
@@ -73,12 +73,12 @@ try {
         $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 148.0, gps_y = 392.0, last_updated = NOW() WHERE equipment_id = ?")
             ->execute([$shortPal, $cfsEqId]);
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_OUT', ?, ?, ?, ?, 0, NOW())")
-            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Dispatch palet SSCC {$sscc} keluar dari rak {$pal['rack_location']} via {$cfsEqId} ({$cfsOpNm})"]);
+            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Dispatch kargo SSCC {$sscc} dari Gudang LCL via {$cfsEqId} ({$cfsOpNm})"]);
 
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
             'success' => true,
-            'message' => "Palet SSCC {$sscc} dikeluarkan dari {$pal['rack_location']} oleh {$cfsEqId} ({$cfsOpNm}); slot otomatis kosong.",
+            'message' => "Kargo SSCC {$sscc} diserahkan dari lantai staging Gudang LCL oleh {$cfsEqId} ({$cfsOpNm}).",
             'freed_rack' => $pal['rack_location'],
             'state' => $state
         ]);
@@ -86,7 +86,7 @@ try {
         $sscc = preg_replace('/\D/', '', (string)($in['pallet_sscc'] ?? ''));
         $targetRaw = trim((string)($in['target_rack'] ?? ''));
         if ($sscc === '' || $targetRaw === '') {
-            cfs_json_out(['success' => false, 'message' => 'SSCC palet dan lokasi rak tujuan wajib diisi.'], 400);
+            cfs_json_out(['success' => false, 'message' => 'SSCC kargo dan area tujuan Gudang LCL wajib diisi.'], 400);
         }
 
         $q = $pdo->prepare("SELECT id, container_origin, rack_location, status FROM cfs_pallets WHERE pallet_sscc = ? LIMIT 1");
@@ -96,7 +96,7 @@ try {
             cfs_json_out(['success' => false, 'message' => "Palet SSCC {$sscc} tidak ditemukan."], 404);
         }
         if ($pal['status'] === 'DISPATCHED') {
-            cfs_json_out(['success' => false, 'message' => "Palet {$sscc} sudah DISPATCHED dan tidak berada di rak."], 409);
+            cfs_json_out(['success' => false, 'message' => "Kargo {$sscc} sudah DISPATCHED dan keluar dari Gudang LCL."], 409);
         }
 
         $alloc = cfs_allocate_or_validate_rack($pdo, $targetRaw, false);
@@ -113,12 +113,12 @@ try {
         $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
             ->execute(['SSCC-' . substr($sscc, -4), $rkXY[0], $rkXY[1], $cfsEqId]);
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_RELOC', ?, ?, ?, ?, 0, NOW())")
-            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Relokasi rak palet SSCC {$sscc} oleh {$cfsEqId} ({$cfsOpNm}): {$oldRack} -> {$newRack}"]);
+            ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Pemindahan area staging SSCC {$sscc} oleh {$cfsEqId} ({$cfsOpNm}): {$oldRack} -> {$newRack}"]);
 
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
             'success' => true,
-            'message' => "Palet SSCC {$sscc} dipindahkan dari {$oldRack} ke {$newRack}.",
+            'message' => "Kargo SSCC {$sscc} dipindahkan di lantai staging ke {$newRack}.",
             'old_rack' => $oldRack,
             'new_rack' => $newRack,
             'state' => $state

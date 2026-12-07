@@ -16,7 +16,7 @@ require_once __DIR__ . '/../api/beranda_telemetry.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/odoo_sync_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) {
-    cidp_odoo_auto_sync_if_stale($pdo, 15);
+    ensure_integration_schema($pdo);
 }
 
 $beranda_data = build_beranda_telemetry($pdo ?? null, false);
@@ -49,11 +49,34 @@ $customs_cleared = $kpi['customs_cleared'];
 $customs_total   = $kpi['customs_total'];
 $sppb_sec        = $kpi['sppb_sec'];
 $cfs_jobs        = $kpi['cfs_jobs'];
+$cfs_ramps_used  = (int)($kpi['cfs_ramps_used'] ?? 0);
+$cfs_bongkar_cnt = (int)($kpi['cfs_bongkar_cnt'] ?? 0);
+$cfs_ambil_cnt   = (int)($kpi['cfs_ambil_cnt'] ?? 0);
+$cfs_env_temp    = (string)($kpi['cfs_env_temp'] ?? '24.2');
+$cfs_env_hum     = (string)($kpi['cfs_env_hum'] ?? '58.0');
 $cfs_pct         = $kpi['cfs_pct'];
-$cfs_pallets_rack = $kpi['cfs_pallets_in_rack'] ?? 6;
-$cfs_pallets_out  = $kpi['cfs_pallets_dispatched'] ?? 2;
-$cfs_weight_kg    = $kpi['cfs_weight_kg'] ?? 4250.0;
-$cfs_volume_cbm   = $kpi['cfs_volume_cbm'] ?? 10.8;
+$cfs_pallets_rack = $kpi['cfs_pallets_in_rack'] ?? 0;
+$cfs_pallets_out  = $kpi['cfs_pallets_dispatched'] ?? 0;
+$cfs_weight_kg    = $kpi['cfs_weight_kg'] ?? 0.0;
+$cfs_volume_cbm   = $kpi['cfs_volume_cbm'] ?? 0.0;
+$gate_gauge_pct   = (int)($kpi['gate_gauge_pct'] ?? 0);
+$gate_in_active   = (int)($kpi['gate_in_active'] ?? 0);
+$gate_out_active  = (int)($kpi['gate_out_active'] ?? 0);
+$rail_tracks      = $kpi['rail_tracks'] ?? ['t1_code' => 'KA 2518', 't1_loaded' => 0, 't1_total' => 30, 't2_code' => 'KA 2519', 't2_loaded' => 0, 't2_total' => 30];
+$customs_green_pct = (int)($kpi['customs_green_pct'] ?? 0);
+$customs_red_pct   = (int)($kpi['customs_red_pct'] ?? 0);
+$customs_green_cnt = (int)($kpi['customs_green_cnt'] ?? 0);
+$customs_red_cnt   = (int)($kpi['customs_red_cnt'] ?? 0);
+$eseal_tamper_cnt  = (int)($kpi['eseal_tamper_cnt'] ?? 0);
+$eseal_tamper_ctrs = $kpi['eseal_tamper_ctrs'] ?? [];
+$rev_bd           = $fin['rev_breakdown'] ?? ['lolo_pct' => 0, 'scfs_pct' => 0, 'reefer_pct' => 0, 'gatein_pct' => 0, 'other_pct' => 0];
+$weekly_rev       = $fin['weekly_revenue'] ?? [
+    'labels' => ['H-6', 'H-5', 'H-4', 'H-3', 'H-2', 'H-1', 'Hari Ini'],
+    'lolo'   => [14.2, 15.8, 13.5, 17.2, 18.0, 12.4, 0],
+    'scfs'   => [9.5, 10.2, 9.8, 11.5, 12.0, 10.1, 0],
+    'reefer' => [5.8, 6.2, 5.9, 6.8, 7.1, 5.5, 0],
+    'gatein' => [3.2, 3.8, 3.1, 4.2, 4.5, 2.8, 0],
+];
 $paid_rev        = $fin['paid_revenue'];
 $date_display    = !empty($tanggal_sekarang) ? $tanggal_sekarang : $beranda_data['date_display'];
 
@@ -74,7 +97,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $flow_summary['preadvice_total'] = (int)$pdo->query("SELECT COUNT(*) FROM preadvice")->fetchColumn();
         $flow_summary['dlq_issue']       = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
         $flow_summary['gate_queue']      = (int)$pdo->query("SELECT COUNT(*) FROM trucks WHERE status IN ('scheduled','queuing','at_gate')")->fetchColumn();
-        $flow_summary['gate_anom']       = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''")->fetchColumn();
+        $flow_summary['gate_anom']       = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status = 'HOLD_ANOMALY' OR (anomaly_code IS NOT NULL AND anomaly_code <> '' AND status = 'SCHEDULED' AND COALESCE(resolution_status,'') NOT IN ('OVERRIDDEN_APPROVED','REJECTED'))")->fetchColumn();
         $flow_summary['reefer_alert']    = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry WHERE status <> 'NORMAL' OR supply_temp_c > -15")->fetchColumn();
         $flow_summary['customs_hold']    = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit','on_rail') AND customs_status <> 'SPPB_CLEARED'")->fetchColumn();
         $flow_summary['billing_unpaid']  = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status <> 'PAID'")->fetchColumn();
@@ -125,7 +148,6 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <span class="font-semibold text-slate-600 hidden sm:inline"><?= $date_display ?> &bull;</span>
                     <span id="berandaLiveClock" class="font-extrabold text-slate-900 font-mono">--:--:-- WIB</span>
                     <span class="text-slate-300">|</span>
-                    <button type="button" id="btnToggleSyncSpeed" onclick="cycleSyncSpeed()" class="text-[10px] font-black px-1.5 py-0.5 rounded bg-emerald-100 text-emerald-800 border border-emerald-300 hover:bg-emerald-200 transition cursor-pointer" title="Mode Pembaruan Demo Realtime">⚡ 5s (Live)</button>
                     <button type="button" id="btnToggleAutoSync" onclick="toggleBerandaAutoSync()" class="inline-flex items-center gap-1.5 font-bold text-emerald-700 cursor-pointer" title="Aktifkan/Matikan Sinkronisasi Otomatis">
                         <span id="autoSyncDot" class="w-2 h-2 rounded-full bg-emerald-500"></span>
                         <span id="autoSyncCountdown" class="font-mono text-[11px]">5s</span>
@@ -147,20 +169,6 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <i class="fa-solid fa-chevron-down text-[10px] text-slate-400"></i>
                         </summary>
                         <div class="cidp-menu__panel">
-                            <a href="docs/lampiran_teknis/KATALOG_50_KEGIATAN_OPERASIONAL_CIDP.md" target="_blank">
-                                <i class="fa-solid fa-list-check text-cyan-600"></i>
-                                <div>
-                                    <div>Katalog 50 Kegiatan (ACT-01..50)</div>
-                                    <span class="hint">Matriks skenario operasional sistem</span>
-                                </div>
-                            </a>
-                            <a href="docs/PRD_CONCLUSION_INTERMODAL_DRY_PORT.md" target="_blank">
-                                <i class="fa-solid fa-file-contract text-amber-500"></i>
-                                <div>
-                                    <div>PRD v2.0 (Dokumen Patokan Tim)</div>
-                                    <span class="hint">Spesifikasi kebutuhan & arsitektur</span>
-                                </div>
-                            </a>
                             <a href="report_executive.php" target="_blank">
                                 <i class="fa-solid fa-file-shield text-[#0170b9]"></i>
                                 <div>
@@ -332,7 +340,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     </div>
                     <div class="flex items-baseline justify-between">
                         <span class="text-lg font-black text-slate-900 font-mono"><?= $flow_summary['storage_total'] ?></span>
-                        <span class="text-[10px] text-slate-500 font-semibold">Box &amp; Palet</span>
+                        <span class="text-[10px] text-slate-500 font-semibold">Box &amp; Kargo LCL</span>
                     </div>
                     <div class="text-[10px] font-bold <?= $flow_summary['reefer_alert'] > 0 ? 'text-rose-700' : 'text-slate-500 group-hover:text-indigo-700' ?> flex items-center justify-between border-t border-slate-200/70 pt-1">
                         <span><?= $flow_summary['reefer_alert'] > 0 ? 'Mitigasi: Cek Pendingin' : 'Buka Lapangan Yard' ?></span>
@@ -389,13 +397,13 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <div class="min-w-0">
                         <div class="flex items-center gap-2 flex-wrap">
                             <h2 class="text-xs sm:text-sm font-extrabold tracking-tight text-slate-900">
-                                Pusat Kendali TOC: Pelacak Kargo, Palet CFS &amp; 15 Armada Real-Time
+                                Pusat Kendali TOC: Pelacak Kargo, Gudang LCL &amp; 15 Armada Real-Time
                             </h2>
                             <span class="text-[9px] font-extrabold uppercase tracking-wider bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full inline-flex items-center gap-1">
                                 <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse"></span> 15 MHE &amp; IoT Live
                             </span>
                         </div>
-                        <!-- Dynamic Quick Suggestion Pills (100% Database-Driven) -->
+                        <?php if (!empty($quick_samples)): ?>
                         <div class="flex items-center gap-1.5 mt-1 overflow-x-auto text-[10px] text-slate-600 no-scrollbar">
                             <span class="font-bold text-slate-400 uppercase tracking-wider text-[9px] flex items-center gap-1 flex-shrink-0">
                                 <i class="fa-solid fa-bolt text-orange-500"></i> Lacak Cepat:
@@ -406,6 +414,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                                 <?php endforeach; ?>
                             </div>
                         </div>
+                        <?php endif; ?>
                     </div>
                 </div>
 
@@ -584,7 +593,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path id="kpiYardRing" class="text-[#0170b9] transition-all duration-500" stroke-dasharray="<?= max(10, min(100, (int)$yard_occupancy)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiYardRing" class="text-[#0170b9] transition-all duration-500" stroke-dasharray="<?= min(100, max(0, (int)round($yard_occupancy))) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
                         <span id="kpiYardPct" class="absolute text-xs font-extrabold text-slate-800 font-mono"><?= $yard_occupancy ?>%</span>
                     </div>
@@ -600,7 +609,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
             </div>
 
             <!-- KPI 2: Gate Turnaround Time -->
-            <div id="kpiCard_gate" onclick="setBerandaStageFilter('stage_1')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-orange-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter antrean & aktivitas Gerbang ANPR / Timbangan VGM">
+            <div id="kpiCard_gate" onclick="setBerandaStageFilter('stage_1')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-orange-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter antrean & aktivitas Gate-In (Barcode/ANPR/OCR + Auto-Paid) & Gate-Out">
                 <div class="flex items-center justify-between">
                     <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 group-hover:text-[#ea580c] transition"><?= __('kpi_gate_turnaround', 'Gate Turnaround') ?></span>
                     <span class="w-7 h-7 rounded-lg bg-orange-50 text-[#ea580c] border border-orange-100 flex items-center justify-center text-xs group-hover:scale-105 transition-transform flex-shrink-0">
@@ -616,7 +625,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path class="text-[#ea580c] transition-all duration-500" stroke-dasharray="91, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiGateRing" class="text-[#ea580c] transition-all duration-500" stroke-dasharray="<?= min(100, max(0, $gate_gauge_pct)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
                         <span id="kpiGateGaugeTxt" class="absolute text-xs font-extrabold text-orange-700 font-mono"><?= $gate_turnaround ?>m</span>
                     </div>
@@ -624,12 +633,12 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
 
                 <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
                     <span class="font-bold text-slate-700"><span id="kpiTrucksCount"><?= $total_trucks ?></span> <?= __('kpi_gate_trucks', 'Truk Aktif') ?></span>
-                    <span class="text-emerald-700 font-bold"><?= __('kpi_gate_vbs', 'VBS 98% Tepat') ?></span>
+                    <span id="kpiGateLanesTxt" class="text-emerald-700 font-bold">10 Lajur (6 In / 4 Out)</span>
                 </div>
             </div>
 
             <!-- KPI 3: Siding KA Intermodal -->
-            <div id="kpiCard_rail" onclick="setBerandaStageFilter('stage_6')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-sky-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter kontainer di Jalur Rel Siding KA 2518">
+            <div id="kpiCard_rail" onclick="setBerandaStageFilter('stage_6')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-sky-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter kontainer di Jalur Rel Siding KA 2518 & KA 2519">
                 <div class="flex items-center justify-between">
                     <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 group-hover:text-[#0170b9] transition"><?= __('kpi_rail_siding', 'Siding KA Intermodal') ?></span>
                     <span class="w-7 h-7 rounded-lg bg-blue-50 text-[#0170b9] border border-blue-100 flex items-center justify-center text-xs group-hover:scale-105 transition-transform flex-shrink-0">
@@ -640,20 +649,20 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                 <div class="my-2 flex items-center justify-between gap-2">
                     <div>
                         <h3 class="text-xl sm:text-2xl font-black text-slate-900 tracking-tight leading-none"><span id="kpiRailVal"><?= $loaded_w ?>/<?= $total_w ?></span> <span class="text-xs font-bold text-slate-500">TEU</span></h3>
-                        <span class="text-xs text-[#0170b9] font-semibold mt-1 block">RMGC RTG-01 &bull; KA Pasoso</span>
+                        <span id="kpiRailTracksTxt" class="text-xs text-[#0170b9] font-semibold mt-1 block">Dual Track 2&times;450m</span>
                     </div>
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path id="kpiRailRing" class="text-[#0170b9] transition-all duration-500" stroke-dasharray="<?= max(10, (int)$siding_pct) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiRailRing" class="text-[#0170b9] transition-all duration-500" stroke-dasharray="<?= min(100, max(0, (int)$siding_pct)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
                         <span id="kpiRailPct" class="absolute text-xs font-extrabold text-slate-800 font-mono"><?= $siding_pct ?>%</span>
                     </div>
                 </div>
 
                 <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-                    <span class="font-semibold text-slate-600"><?= __('kpi_rail_track', 'Track S-01 (600m)') ?></span>
-                    <span class="font-bold text-orange-600"><?= __('kpi_rail_eta', 'ETA 16:45 WIB') ?></span>
+                    <span id="kpiRailTrack1Txt" class="font-semibold text-slate-600">T1: <?= (int)$rail_tracks['t1_loaded'] ?>/<?= (int)$rail_tracks['t1_total'] ?></span>
+                    <span id="kpiRailTrack2Txt" class="font-bold text-orange-600">T2: <?= (int)$rail_tracks['t2_loaded'] ?>/<?= (int)$rail_tracks['t2_total'] ?></span>
                 </div>
             </div>
 
@@ -674,7 +683,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path id="kpiReeferRing" class="text-cyan-600 transition-all duration-500" stroke-dasharray="<?= max(12, min(100, (int)$reefer_pct)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiReeferRing" class="text-cyan-600 transition-all duration-500" stroke-dasharray="<?= min(100, max(0, (int)round($reefer_pct))) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
                         <span id="kpiReeferPct" class="absolute text-xs font-extrabold text-cyan-900 font-mono"><?= round($reefer_pct) ?>%</span>
                     </div>
@@ -703,22 +712,22 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path class="text-emerald-500 transition-all duration-500" stroke-dasharray="<?= max(12, min(100, (int)$customs_percent)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiCustomsRing" class="text-emerald-500 transition-all duration-500" stroke-dasharray="<?= min(100, max(0, (int)round($customs_percent))) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
-                        <span class="absolute text-xs font-extrabold text-emerald-900 font-mono"><?= round($customs_percent) ?>%</span>
+                        <span id="kpiCustomsRingTxt" class="absolute text-xs font-extrabold text-emerald-900 font-mono"><?= round($customs_percent) ?>%</span>
                     </div>
                 </div>
 
                 <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
                     <span class="font-semibold text-slate-600"><?= __('kpi_customs_release', 'SPPB Otomatis') ?></span>
-                    <span class="text-emerald-700 font-bold"><?= __('kpi_customs_xray', 'X-Ray 6MeV OK') ?></span>
+                    <span id="kpiEsealBadge" class="<?= $eseal_tamper_cnt > 0 ? 'text-rose-700 font-black animate-pulse' : 'text-emerald-700 font-bold' ?>"><?= $eseal_tamper_cnt > 0 ? ($eseal_tamper_cnt . ' Tamper E-Seal!') : 'JT701 &amp; X-Ray OK' ?></span>
                 </div>
             </div>
 
-            <!-- KPI 6: Gudang CFS (Palet SSCC-18) & Billing -->
-            <div id="kpiCard_cfs" onclick="setBerandaStageFilter('stage_4')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-amber-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter pekerjaan Gudang CFS Stripping/Stuffing & Palet SSCC-18">
+            <!-- KPI 6: Gudang LCL (5 Pintu Rampa D1–D5 & Staging Tanpa Rak) -->
+            <div id="kpiCard_cfs" onclick="setBerandaStageFilter('stage_4')" class="cursor-pointer bg-white rounded-xl p-3.5 shadow-2xs border border-slate-200 hover:border-amber-400 hover:shadow-sm transition flex flex-col justify-between group overflow-hidden min-w-0" title="Klik untuk memfilter muatan Gudang LCL (Rampa D1–D5)">
                 <div class="flex items-center justify-between">
-                    <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 group-hover:text-amber-700 transition">Gudang CFS &amp; LCL</span>
+                    <span class="text-[11px] font-extrabold uppercase tracking-wider text-slate-600 group-hover:text-amber-700 transition">Gudang LCL (CFS)</span>
                     <span class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 border border-amber-100 flex items-center justify-center text-xs group-hover:scale-105 transition-transform flex-shrink-0">
                         <i class="fa-solid fa-warehouse"></i>
                     </span>
@@ -726,20 +735,20 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
 
                 <div class="my-2 flex items-center justify-between gap-2">
                     <div>
-                        <h3 class="text-xl sm:text-2xl font-black text-slate-900 tracking-tight leading-none"><span id="kpiCfsPalletsRack"><?= $cfs_pallets_rack ?></span> <span class="text-xs font-bold text-emerald-700">Palet</span></h3>
-                        <span class="text-[11px] text-amber-700 font-semibold mt-1 block"><span id="kpiCfsJobs"><?= $cfs_jobs ?></span> Job &bull; <span id="kpiCfsWeightTxt"><?= number_format($cfs_weight_kg, 0, ',', '.') ?></span> kg</span>
+                        <h3 class="text-xl sm:text-2xl font-black text-slate-900 tracking-tight leading-none"><span id="kpiCfsRampsUsed"><?= $cfs_ramps_used ?></span><span class="text-sm text-slate-400">/5</span> <span class="text-xs font-bold text-emerald-700">Rampa</span></h3>
+                        <span class="text-[11px] text-amber-700 font-semibold mt-1 block"><span id="kpiCfsPalletsRack"><?= $cfs_pallets_rack ?></span> Kargo &bull; <span id="kpiCfsWeightTxt"><?= number_format($cfs_weight_kg, 0, ',', '.') ?></span> kg</span>
                     </div>
                     <div class="relative w-12 h-12 flex-shrink-0 flex items-center justify-center">
                         <svg class="w-12 h-12 transform -rotate-90" viewBox="0 0 36 36">
                             <path class="text-slate-100" stroke-width="3.8" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
-                            <path id="kpiCfsRing" class="text-amber-500 transition-all duration-500" stroke-dasharray="<?= max(12, min(100, (int)$cfs_pct)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
+                            <path id="kpiCfsRing" class="text-amber-500 transition-all duration-500" stroke-dasharray="<?= min(100, max(0, (int)$cfs_pct)) ?>, 100" stroke-width="3.8" stroke-linecap="round" stroke="currentColor" fill="none" d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831" />
                         </svg>
                         <span id="kpiCfsPct" class="absolute text-xs font-extrabold text-amber-900 font-mono"><?= $cfs_pct ?>%</span>
                     </div>
                 </div>
 
                 <div class="pt-2 border-t border-slate-100 flex flex-wrap items-center justify-between gap-x-2 gap-y-0.5 text-[11px]">
-                    <span class="font-semibold text-slate-600">Rak A–F &bull; FL-01..04</span>
+                    <span class="font-semibold text-slate-600">D1–D5 &bull; ENV <span id="kpiCfsEnvTxt"><?= htmlspecialchars($cfs_env_temp) ?></span>&deg;C</span>
                     <span id="kpiBillingPaid" class="text-emerald-700 font-extrabold"><?= ($current_lang === 'en') ? 'Rp ' . number_format($paid_rev / 1000000, 1) . 'M Paid' : 'Rp ' . number_format($paid_rev / 1000000, 1) . 'Jt Lunas' ?></span>
                 </div>
             </div>
@@ -759,12 +768,12 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     </span>
                     <button type="button" id="ribbon_stage_1" onclick="setBerandaStageFilter('stage_1')" class="pipeline-stage-card px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-orange-50 hover:border-orange-300 text-[11px] font-bold text-slate-700 transition flex items-center gap-1.5 cursor-pointer">
                         <span class="w-4 h-4 rounded bg-[#0170b9] text-white text-[10px] font-mono font-black inline-flex items-center justify-center">1</span>
-                        <span>Gate ANPR</span>
+                        <span>Gate-In Auto-Paid</span>
                     </button>
                     <i class="fa-solid fa-chevron-right text-[9px] text-slate-300 hidden sm:inline"></i>
                     <button type="button" id="ribbon_stage_2" onclick="setBerandaStageFilter('stage_2')" class="pipeline-stage-card px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-orange-50 hover:border-orange-300 text-[11px] font-bold text-slate-700 transition flex items-center gap-1.5 cursor-pointer">
                         <span class="w-4 h-4 rounded bg-orange-600 text-white text-[10px] font-mono font-black inline-flex items-center justify-center">2</span>
-                        <span>Timbangan 80T</span>
+                        <span>Cek VGM 80T</span>
                     </button>
                     <i class="fa-solid fa-chevron-right text-[9px] text-slate-300 hidden sm:inline"></i>
                     <button type="button" id="ribbon_stage_3" onclick="setBerandaStageFilter('stage_3')" class="pipeline-stage-card px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-blue-50 hover:border-blue-300 text-[11px] font-bold text-slate-700 transition flex items-center gap-1.5 cursor-pointer">
@@ -774,7 +783,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <i class="fa-solid fa-chevron-right text-[9px] text-slate-300 hidden sm:inline"></i>
                     <button type="button" id="ribbon_stage_4" onclick="setBerandaStageFilter('stage_4')" class="pipeline-stage-card px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-amber-50 hover:border-amber-300 text-[11px] font-bold text-slate-700 transition flex items-center gap-1.5 cursor-pointer">
                         <span class="w-4 h-4 rounded bg-amber-600 text-white text-[10px] font-mono font-black inline-flex items-center justify-center">4</span>
-                        <span>Gudang CFS (<span id="ribbonCfsPalletCount"><?= $cfs_pallets_rack ?></span> Palet)</span>
+                        <span>Gudang LCL (<span id="ribbonCfsPalletCount"><?= $cfs_pallets_rack ?></span> Kargo)</span>
                     </button>
                     <i class="fa-solid fa-chevron-right text-[9px] text-slate-300 hidden sm:inline"></i>
                     <button type="button" id="ribbon_stage_5" onclick="setBerandaStageFilter('stage_5')" class="pipeline-stage-card px-2.5 py-1 rounded-lg border border-slate-200 bg-slate-50 hover:bg-cyan-50 hover:border-cyan-300 text-[11px] font-bold text-slate-700 transition flex items-center gap-1.5 cursor-pointer">
@@ -830,10 +839,10 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                 </a>
                 <a href="dashboard.php?page=cfs" class="p-2 rounded-lg bg-amber-50/50 border border-amber-200/80 hover:border-amber-400 transition flex items-center justify-between">
                     <div>
-                        <div class="text-[9.5px] font-bold text-amber-800 uppercase">Interior Gudang CFS</div>
-                        <div class="font-extrabold text-slate-900 font-mono mt-0.5"><span id="stripCfsPallets"><?= $cfs_pallets_rack ?></span> Palet &bull; <span id="stripCfsCbm"><?= number_format($cfs_volume_cbm, 1) ?></span> CBM</div>
+                        <div class="text-[9.5px] font-bold text-amber-800 uppercase">Gudang LCL (D1–D5)</div>
+                        <div class="font-extrabold text-slate-900 font-mono mt-0.5"><span id="stripCfsRamps"><?= $cfs_ramps_used ?></span>/5 Rampa &bull; <span id="stripCfsPallets"><?= $cfs_pallets_rack ?></span> Kargo</div>
                     </div>
-                    <span class="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-800 font-mono font-bold text-[9.5px]">Rak A–F</span>
+                    <span id="stripCfsEnvPill" class="px-1.5 py-0.5 rounded bg-white border border-amber-200 text-amber-800 font-mono font-bold text-[9.5px]">ENV <?= htmlspecialchars($cfs_env_temp) ?>&deg;C</span>
                 </a>
                 <a href="dashboard.php?page=twin" class="p-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white transition flex items-center justify-between shadow-2xs">
                     <div>
@@ -1019,9 +1028,13 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     <canvas id="modalSplitDonutChart"></canvas>
                 </div>
 
+                <?php
+                $__esgRail  = (int)round((float)($dp_kpis['modal_share_rail_pct'] ?? 0));
+                $__esgTruck = max(0, 100 - $__esgRail);
+                ?>
                 <div class="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[9.5px]">
-                    <span class="text-[#0170b9] font-bold">68% Kereta Api</span>
-                    <span class="text-[#ea580c] font-bold">32% Truk Jalan</span>
+                    <span class="text-[#0170b9] font-bold"><?= $__esgRail ?>% Kereta Api</span>
+                    <span class="text-[#ea580c] font-bold"><?= $__esgTruck ?>% Truk Jalan</span>
                     <span class="text-emerald-700 font-bold bg-emerald-50 px-1.5 py-0.2 rounded border border-emerald-200">
                         48 Truk Offset
                     </span>
@@ -1095,7 +1108,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <div id="zoneZ1Bar" class="bg-orange-500 h-1.5 rounded-full transition-all duration-500" style="width: <?= $zones['z1_pct'] ?>%"></div>
                         </div>
                         <div class="flex justify-between text-[9px] text-slate-500">
-                            <span>Antrean: <strong><?= $total_trucks ?> Truk Aktif</strong></span>
+                            <span>Antrean: <strong id="zoneZ1TruckTxt"><?= $total_trucks ?> Truk Aktif (6 In / 4 Out)</strong></span>
                             <span class="text-orange-600 font-bold">Klik Filter Z1 &rarr;</span>
                         </div>
                     </div>
@@ -1107,23 +1120,23 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                                 <span class="w-4 h-4 rounded bg-blue-100 text-[#0170b9] flex items-center justify-center text-[9px] font-mono font-bold">Z2</span>
                                 Stacking Yard Blok A–E (16.5 Ha)
                             </span>
-                            <span class="text-[9px] font-bold text-blue-700 bg-blue-50 px-1 py-0.2 rounded border border-blue-200"><?= $yard_occupancy ?>%</span>
+                            <span id="zoneZ2PctTxt" class="text-[9px] font-bold text-blue-700 bg-blue-50 px-1 py-0.2 rounded border border-blue-200"><?= $zones['z2_pct'] ?>%</span>
                         </div>
                         <div class="w-full bg-slate-200/80 rounded-full h-1.5 overflow-hidden mb-1">
                             <div id="zoneZ2Bar" class="bg-[#0170b9] h-1.5 rounded-full transition-all duration-500" style="width: <?= $zones['z2_pct'] ?>%"></div>
                         </div>
                         <div class="flex justify-between text-[9px] text-slate-500">
-                            <span><?= number_format($containers_yard) ?> / 12,500 TEU &bull; 4 RS + 4 E-RTG</span>
+                            <span><span id="zoneZ2ContainersTxt"><?= number_format($containers_yard) ?></span> / 12,500 TEU &bull; 4 RS + 4 E-RTG</span>
                             <span class="text-[#0170b9] font-bold">Klik Filter Z2 &rarr;</span>
                         </div>
                     </div>
 
-                    <!-- Z3: CFS Warehouse Rampa D1-D5 & Palet SSCC-18 -->
+                    <!-- Z3: Gudang LCL 5 Pintu Rampa D1-D5 & Lantai Staging (Tanpa Rak) -->
                     <div id="zoneCard_Z3" onclick="setBerandaZoneFilter('Z3')" class="spatial-zone-card cursor-pointer p-2 rounded-lg border border-slate-100 bg-slate-50/70 hover:border-amber-300 hover:bg-amber-50/30 transition">
                         <div class="flex justify-between items-center mb-1">
                             <span class="font-bold text-slate-800 flex items-center gap-1.5">
                                 <span class="w-4 h-4 rounded bg-amber-100 text-amber-700 flex items-center justify-center text-[9px] font-mono font-bold">Z3</span>
-                                Gudang CFS &amp; Rak A–F (6.8 Ha)
+                                Gudang LCL &amp; Rampa D1–D5 (6.8 Ha)
                             </span>
                             <span id="zoneZ3PctTxt" class="text-[9px] font-bold text-amber-800 bg-amber-50 px-1 py-0.2 rounded border border-amber-200"><?= $zones['z3_pct'] ?>%</span>
                         </div>
@@ -1131,12 +1144,12 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <div id="zoneZ3Bar" class="bg-amber-500 h-1.5 rounded-full transition-all duration-500" style="width: <?= $zones['z3_pct'] ?>%"></div>
                         </div>
                         <div class="flex justify-between text-[9px] text-slate-500">
-                            <span><strong><?= $cfs_pallets_rack ?> Palet SSCC-18</strong> &bull; <?= $cfs_jobs ?> Job &bull; FL-01..04</span>
+                            <span><strong id="zoneZ3RampsTxt"><?= $cfs_ramps_used ?>/5 Rampa</strong> &bull; <span id="zoneZ3CargoTxt"><?= $cfs_pallets_rack ?></span> Kargo Staging &bull; ENV <span id="zoneZ3EnvTxt"><?= htmlspecialchars($cfs_env_temp) ?></span>&deg;C</span>
                             <span class="text-amber-700 font-bold">Klik Filter Z3 &rarr;</span>
                         </div>
                     </div>
 
-                    <!-- Z4: Siding KA & Reefer Cold Chain -->
+                    <!-- Z4: Siding KA Dual Track & Reefer Cold Chain -->
                     <div id="zoneCard_Z4" onclick="setBerandaZoneFilter('Z4')" class="spatial-zone-card cursor-pointer p-2 rounded-lg border border-slate-100 bg-slate-50/70 hover:border-cyan-300 hover:bg-cyan-50/30 transition">
                         <div class="flex justify-between items-center mb-1">
                             <span class="font-bold text-slate-800 flex items-center gap-1.5">
@@ -1149,7 +1162,7 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <div id="zoneZ4Bar" class="bg-cyan-500 h-1.5 rounded-full transition-all duration-500" style="width: <?= $zones['z4_pct'] ?>%"></div>
                         </div>
                         <div class="flex justify-between text-[9px] text-slate-500">
-                            <span>RTG-01 Rel 2x600m &bull; <?= $reefer_plugs ?>/300 Plugs</span>
+                            <span>Dual Track 2&times;450m &bull; <span id="zoneZ4PlugsTxt"><?= $reefer_plugs ?></span>/300 Plugs</span>
                             <span class="text-cyan-700 font-bold">Klik Filter Z4 &rarr;</span>
                         </div>
                     </div>
@@ -1178,34 +1191,34 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                     </a>
                 </div>
 
-                <div class="space-y-3 py-0.5 flex-1 flex flex-col justify-between relative z-10">
+                <div class="space-y-2.5 py-0.5 flex-1 flex flex-col justify-between relative z-10">
                     <div>
                         <div class="flex justify-between text-[10px] mb-1">
                             <span class="font-bold text-slate-700">Pipeline Kanal Pabean:</span>
-                            <span class="font-bold text-emerald-700">SPPB Auto: 92%</span>
+                            <span id="ceisaAutoPctTxt" class="font-bold text-emerald-700">Hijau: <?= $customs_green_pct ?>%</span>
                         </div>
                         <div class="w-full bg-slate-100 rounded-full h-2.5 flex overflow-hidden border border-slate-200/80">
-                            <div class="bg-emerald-500 h-2.5 cursor-pointer" onclick="setBerandaCategoryFilter('all')" style="width: 92%" title="Jalur Hijau (92%) - SPPB Rilis Otomatis"></div>
-                            <div class="bg-rose-500 h-2.5 cursor-pointer" onclick="setBerandaCategoryFilter('customs_hold')" style="width: 8%" title="Jalur Merah (8%) - Wajib Behandle & X-Ray"></div>
+                            <div id="ceisaGreenBar" class="bg-emerald-500 h-2.5 cursor-pointer transition-all duration-500" onclick="setBerandaCategoryFilter('all')" style="width: <?= $customs_green_pct ?>%" title="Jalur Hijau / SPPB Cleared"></div>
+                            <div id="ceisaRedBar" class="bg-rose-500 h-2.5 cursor-pointer transition-all duration-500" onclick="setBerandaCategoryFilter('customs_hold')" style="width: <?= $customs_red_pct ?>%" title="Jalur Merah / Tahanan Pabean"></div>
                         </div>
                         <div class="flex justify-between items-center text-[9px] text-slate-500 mt-1">
                             <span class="flex items-center gap-1">
-                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Jalur Hijau (SPPB Auto): <strong>92%</strong>
+                                <span class="w-1.5 h-1.5 rounded-full bg-emerald-500"></span>Jalur Hijau: <strong id="ceisaGreenPctLbl"><?= $customs_green_pct ?>%</strong> (<span id="ceisaGreenCntLbl"><?= $customs_green_cnt ?></span>)
                             </span>
                             <button type="button" onclick="setBerandaCategoryFilter('customs_hold')" class="flex items-center gap-1 text-rose-600 hover:underline cursor-pointer">
-                                <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>Jalur Merah: <strong>8%</strong>
+                                <span class="w-1.5 h-1.5 rounded-full bg-rose-500"></span>Merah/Hold: <strong id="ceisaRedPctLbl"><?= $customs_red_pct ?>%</strong> (<span id="ceisaRedCntLbl"><?= $customs_red_cnt ?></span>)
                             </button>
                         </div>
                     </div>
 
-                    <div class="space-y-2">
-                        <div class="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between">
+                    <div class="space-y-1.5">
+                        <div class="p-2 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between">
                             <div class="flex items-center gap-2">
                                 <div class="w-7 h-7 rounded-md bg-blue-100 text-[#0170b9] flex items-center justify-center text-xs">
                                     <i class="fa-solid fa-barcode"></i>
                                 </div>
                                 <div>
-                                    <h4 class="font-bold text-slate-900 text-[11px]">Hi-Co Container X-Ray (HW-17)</h4>
+                                    <h4 class="font-bold text-slate-900 text-[11px]">Hi-Co Container X-Ray (HW-19)</h4>
                                     <p class="text-[9px] text-slate-400">Nuctech Bi-Energy 6MeV Pemindai Peti Kemas</p>
                                 </div>
                             </div>
@@ -1214,20 +1227,20 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             </span>
                         </div>
 
-                        <div class="p-2.5 rounded-lg border border-slate-200 bg-slate-50/70 flex items-center justify-between">
-                            <div class="flex items-center gap-2">
-                                <div class="w-7 h-7 rounded-md bg-orange-100 text-orange-700 flex items-center justify-center text-xs">
-                                    <i class="fa-solid fa-magnifying-glass-chart"></i>
+                        <a href="dashboard.php?page=customs#sectionEsealHardware" id="ceisaEsealRow" class="p-2 rounded-lg border <?= $eseal_tamper_cnt > 0 ? 'border-rose-300 bg-rose-50/80 hover:border-rose-400' : 'border-slate-200 bg-slate-50/70 hover:border-blue-300' ?> flex items-center justify-between transition">
+                            <div class="flex items-center gap-2 min-w-0">
+                                <div id="ceisaEsealIconBox" class="w-7 h-7 rounded-md <?= $eseal_tamper_cnt > 0 ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700' ?> flex items-center justify-center text-xs shrink-0">
+                                    <i class="fa-solid fa-shield-virus"></i>
                                 </div>
-                                <div>
-                                    <h4 class="font-bold text-slate-900 text-[11px]">Dermaga Pemeriksaan Behandle (Blok E)</h4>
-                                    <p class="text-[9px] text-slate-400">Forklift FL-02 &amp; Shuttle CDP-TT-02 Siaga</p>
+                                <div class="min-w-0">
+                                    <h4 class="font-bold text-slate-900 text-[11px] truncate">Smart E-Seal Koridor JT701 (HW-26)</h4>
+                                    <p id="ceisaEsealSub" class="text-[9px] <?= $eseal_tamper_cnt > 0 ? 'text-rose-700 font-bold' : 'text-slate-400' ?> truncate"><?= $eseal_tamper_cnt > 0 ? ('ALARM PUTUS KAWAT: ' . htmlspecialchars(implode(', ', $eseal_tamper_ctrs))) : 'Behandle 4 Bay Blok E &amp; Geofence Koridor' ?></p>
                                 </div>
                             </div>
-                            <span class="text-[8.5px] font-extrabold text-blue-700 bg-blue-50 border border-blue-200 px-1.5 py-0.5 rounded font-mono">
-                                4 DOCK SIAGA
+                            <span id="ceisaEsealPill" class="text-[8.5px] font-extrabold px-1.5 py-0.5 rounded font-mono shrink-0 <?= $eseal_tamper_cnt > 0 ? 'text-white bg-rose-600 animate-pulse' : 'text-emerald-700 bg-emerald-50 border border-emerald-200' ?>">
+                                <?= $eseal_tamper_cnt > 0 ? ($eseal_tamper_cnt . ' TAMPER') : 'KORIDOR AMAN' ?>
                             </span>
-                        </div>
+                        </a>
                     </div>
 
                     <div class="p-2 bg-emerald-50/70 border border-emerald-200/80 rounded-lg flex items-center justify-between">
@@ -1260,10 +1273,10 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                 </div>
 
                 <div class="mt-2 pt-1.5 border-t border-slate-100 flex items-center justify-between text-[9px] text-slate-600">
-                    <span><strong class="text-[#0170b9]">Lo-Lo:</strong> 45%</span>
-                    <span><strong class="text-[#ea580c]">Storage/CFS:</strong> 30%</span>
-                    <span><strong class="text-[#06b6d4]">Reefer:</strong> 15%</span>
-                    <span><strong class="text-[#6366f1]">VGM:</strong> 10%</span>
+                    <span><strong class="text-[#0170b9]">Lo-Lo:</strong> <span id="revLoLoPct"><?= (int)$rev_bd['lolo_pct'] ?></span>%</span>
+                    <span><strong class="text-[#ea580c]">Storage/CFS:</strong> <span id="revScfsPct"><?= (int)$rev_bd['scfs_pct'] ?></span>%</span>
+                    <span><strong class="text-[#06b6d4]">Reefer:</strong> <span id="revReeferPct"><?= (int)$rev_bd['reefer_pct'] ?></span>%</span>
+                    <span><strong class="text-[#6366f1]">Gate-In &amp; PPN:</strong> <span id="revOtherPct"><?= (int)($rev_bd['gatein_pct'] ?? $rev_bd['other_pct'] ?? 0) ?></span>%</span>
                 </div>
             </div>
 
@@ -1283,8 +1296,8 @@ $clear_issues_total = $flow_summary['customs_hold'] + $flow_summary['billing_unp
                             <h3 class="font-extrabold text-slate-900 text-xs sm:text-sm">
                                 Ringkasan Finansial &amp; Billing ERP
                             </h3>
-                            <span class="text-[8.5px] font-extrabold uppercase bg-emerald-50 text-emerald-700 border border-emerald-200 px-2 py-0.5 rounded-full font-mono">
-                                <i class="fa-solid fa-plug-circle-check mr-0.5"></i>XML-RPC CONNECTED (<span id="odooLatencyTxt"><?= $latencies['odoo_erp'] ?></span>ms)
+                            <span id="berandaOdooBadge" class="text-[8.5px] font-extrabold uppercase <?= ($fin['odoo_failed_cnt'] ?? 0) > 0 ? 'bg-rose-50 text-rose-700 border-rose-200' : (!empty($fin['odoo_connected']) ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-slate-100 text-slate-700 border-slate-200') ?> border px-2 py-0.5 rounded-full font-mono">
+                                <i class="fa-solid fa-plug-circle-check mr-0.5"></i><span id="berandaOdooStatusTxt"><?= htmlspecialchars((string)($fin['odoo_status'] ?? 'ODOO STANDBY')) ?></span> (<span id="odooLatencyTxt"><?= $latencies['odoo_erp'] ?></span>ms)
                             </span>
                         </div>
                     </div>
@@ -1742,18 +1755,18 @@ let berandaState = {
 };
 
 const stageNamesMap = {
-    'stage_1': 'Stage 1: Gate-In ANPR OCR & Identifikasi Truk',
-    'stage_2': 'Stage 2: Jembatan Timbang SOLAS VGM 80T',
+    'stage_1': 'Stage 1: Gate-In Barcode, ANPR OCR & Auto-Paid [SRV-GATE-IN]',
+    'stage_2': 'Stage 2: Sensor Timbangan 80T SOLAS VGM (Verifikasi Non-Billable)',
     'stage_3': 'Stage 3: Yard Stacking Blok A–E (4 RS + 4 E-RTG)',
-    'stage_4': 'Stage 4: Gudang CFS LCL Rampa D1–D5 & Rak Palet SSCC-18 (FL-01..04)',
+    'stage_4': 'Stage 4: Gudang LCL Rampa D1–D5 & Staging (FL-01..04)',
     'stage_5': 'Stage 5: Reefer Cold Chain Hub (-18.0°C • RS-03)',
     'stage_6': 'Stage 6: Jalur Siding Kereta Api KA Pasoso (RMGC RTG-01 & CDP-TT-01)'
 };
 
 const zoneNamesMap = {
-    'Z1': 'Zona Spasial Z1: Gerbang ANPR, Timbangan VGM & Buffer Truk (4.2 Ha)',
+    'Z1': 'Zona Spasial Z1: Gerbang Gate-In/Out (Barcode/ANPR), Timbangan 80T & Buffer Truk (4.2 Ha)',
     'Z2': 'Zona Spasial Z2: Lapangan Penumpukan Peti Kemas Blok A–E (16.5 Ha)',
-    'Z3': 'Zona Spasial Z3: Gudang Konsolidasi CFS & Rak Palet SSCC-18 (6.8 Ha)',
+    'Z3': 'Zona Spasial Z3: Gudang LCL 5 Pintu Rampa D1–D5 & Staging (6.8 Ha)',
     'Z4': 'Zona Spasial Z4: Siding Kereta Api Intermodal & Reefer Hub (7.5 Ha)'
 };
 
@@ -1824,14 +1837,17 @@ function renderBerandaInvoices() {
         return `
         <tr class="hover:bg-blue-50/30 transition">
             <td class="py-1.5 px-2 text-center font-mono text-slate-400">${idx + 1}</td>
-            <td class="py-1.5 px-2 font-mono font-bold text-slate-900">${inv.invoice_number}</td>
-            <td class="py-1.5 px-2 font-mono font-bold text-[#0170b9]">${inv.container_number}</td>
+            <td class="py-1.5 px-2 whitespace-nowrap">
+                <div class="font-mono font-bold text-slate-900">${inv.invoice_number}</div>
+                <div class="text-[9px] font-mono ${inv.paid_wib ? 'text-emerald-700 font-bold' : 'text-slate-400'}">${inv.paid_wib ? 'Lunas: ' + inv.paid_wib : (inv.created_wib || inv.date_str || '')}</div>
+            </td>
+            <td class="py-1.5 px-2 font-mono font-bold text-[#0170b9] whitespace-nowrap">${inv.container_number}</td>
             <td class="py-1.5 px-2 font-semibold text-slate-800 truncate max-w-[150px]">${inv.customer_name}</td>
             <td class="py-1.5 px-2 text-slate-600 truncate max-w-[140px]">${inv.service_type}</td>
-            <td class="py-1.5 px-2 font-mono font-bold text-slate-900 text-right">${formatRupiahJs(inv.total_amount)}</td>
-            <td class="py-1.5 px-2 text-center">${badge}</td>
-            <td class="py-1.5 px-2 text-right">
-                <button type="button" onclick="printBerandaSingleInvoice('${safeInv}')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-[#0170b9] hover:text-white text-slate-700 font-bold text-[9px] transition cursor-pointer" title="Cetak Faktur Resmi A4 dengan Stempel Basah">
+            <td class="py-1.5 px-2 font-mono font-bold text-slate-900 text-right whitespace-nowrap">${formatRupiahJs(inv.total_amount)}</td>
+            <td class="py-1.5 px-2 text-center whitespace-nowrap">${badge}</td>
+            <td class="py-1.5 px-2 text-right whitespace-nowrap">
+                <button type="button" onclick="printBerandaSingleInvoice('${safeInv}')" class="px-2 py-0.5 rounded bg-slate-100 hover:bg-[#0170b9] hover:text-white text-slate-700 font-bold text-[9px] transition cursor-pointer whitespace-nowrap" title="Cetak Faktur Resmi A4 dengan Stempel Basah">
                     <i class="fa-solid fa-print"></i> Faktur
                 </button>
             </td>
@@ -1997,13 +2013,16 @@ function renderBerandaConsignments() {
             </td>
             <td class="py-2 px-2 text-slate-700 font-medium">${c.size_type} <span class="text-slate-400 font-mono text-[9.5px]">(${c.iso_code})</span></td>
             <td class="py-2 px-2 font-mono text-[9.5px] text-purple-700 font-semibold">${c.rfid_tag}</td>
-            <td class="py-2 px-2">
+            <td class="py-2 px-2 whitespace-nowrap">
                 <div class="font-semibold text-slate-800 text-[10px]">${c.position_label}</div>
-                <div class="mt-0.5">${dwellBadge}</div>
+                <div class="mt-0.5 flex items-center gap-1.5 flex-nowrap">
+                    <span>${dwellBadge}</span>
+                    <span class="text-[9px] font-mono text-slate-400">${c.updated_wib || '-'}</span>
+                </div>
             </td>
-            <td class="py-2 px-2">${custBadge}</td>
-            <td class="py-2 px-2 text-right">
-                <button type="button" onclick="event.stopPropagation(); openBerandaInspectModal('${safeCtr}')" class="px-2 py-1 rounded-md bg-blue-50 group-hover:bg-[#0170b9] text-[#0170b9] group-hover:text-white border border-blue-200 font-bold text-[9.5px] transition cursor-pointer">
+            <td class="py-2 px-2 whitespace-nowrap">${custBadge}</td>
+            <td class="py-2 px-2 text-right whitespace-nowrap">
+                <button type="button" onclick="event.stopPropagation(); openBerandaInspectModal('${safeCtr}')" class="px-2 py-1 rounded-md bg-blue-50 group-hover:bg-[#0170b9] text-[#0170b9] group-hover:text-white border border-blue-200 font-bold text-[9.5px] transition cursor-pointer whitespace-nowrap">
                     <i class="fa-solid fa-magnifying-glass-plus mr-0.5"></i> 3-Flow
                 </button>
             </td>
@@ -2182,7 +2201,7 @@ async function fetchLiveBerandaTelemetry(manual = false) {
     if (feedBadge) feedBadge.innerHTML = `<i class="fa-solid fa-rotate fa-spin mr-0.5"></i>Syncing Telemetry...`;
 
     try {
-        const res = await fetch('api/beranda_telemetry.php?jitter=1&t=' + Date.now());
+        const res = await fetch('api/beranda_telemetry.php?t=' + Date.now());
         const data = await res.json();
         if (data && data.success) {
             berandaState.containers = data.containers || berandaState.containers;
@@ -2203,21 +2222,70 @@ async function fetchLiveBerandaTelemetry(manual = false) {
             setRing('kpiYardRing', k.yard_occupancy);
             setTxt('kpiGateVal', k.gate_turnaround);
             setTxt('kpiGateGaugeTxt', k.gate_turnaround + 'm');
+            setRing('kpiGateRing', k.gate_gauge_pct || 0);
             setTxt('kpiTrucksCount', k.total_trucks);
             setTxt('kpiRailVal', k.loaded_wagons + '/' + k.total_wagons);
             setTxt('kpiRailPct', Math.round(k.siding_pct) + '%');
             setRing('kpiRailRing', k.siding_pct);
+            if (k.rail_tracks) {
+                setTxt('kpiRailTrack1Txt', 'T1: ' + (k.rail_tracks.t1_loaded || 0) + '/' + (k.rail_tracks.t1_total || 30));
+                setTxt('kpiRailTrack2Txt', 'T2: ' + (k.rail_tracks.t2_loaded || 0) + '/' + (k.rail_tracks.t2_total || 30));
+            }
             setTxt('kpiReeferTemp', k.reefer_temp + '°C');
             setTxt('kpiReeferPlugs', k.reefer_plugs);
             setTxt('kpiReeferPct', Math.round(k.reefer_pct) + '%');
             setRing('kpiReeferRing', k.reefer_pct);
             setTxt('kpiCustomsVal', Number(k.customs_pct).toFixed(1) + '%');
+            setTxt('kpiCustomsRingTxt', Math.round(k.customs_pct) + '%');
+            setRing('kpiCustomsRing', k.customs_pct);
             setTxt('kpiCustomsBox', k.customs_cleared + '/' + k.customs_total);
+            if (typeof k.eseal_tamper_cnt !== 'undefined') {
+                const esBadge = document.getElementById('kpiEsealBadge');
+                if (esBadge) {
+                    esBadge.innerText = k.eseal_tamper_cnt > 0 ? (k.eseal_tamper_cnt + ' Tamper E-Seal!') : 'JT701 & X-Ray OK';
+                    esBadge.className = k.eseal_tamper_cnt > 0 ? 'text-rose-700 font-black animate-pulse' : 'text-emerald-700 font-bold';
+                }
+                const esRow = document.getElementById('ceisaEsealRow');
+                const esPill = document.getElementById('ceisaEsealPill');
+                const esSub = document.getElementById('ceisaEsealSub');
+                const esIcon = document.getElementById('ceisaEsealIconBox');
+                if (esRow && esPill && esSub && esIcon) {
+                    const hasT = k.eseal_tamper_cnt > 0;
+                    esRow.className = 'p-2 rounded-lg border flex items-center justify-between transition ' + (hasT ? 'border-rose-300 bg-rose-50/80 hover:border-rose-400' : 'border-slate-200 bg-slate-50/70 hover:border-blue-300');
+                    esIcon.className = 'w-7 h-7 rounded-md flex items-center justify-center text-xs shrink-0 ' + (hasT ? 'bg-rose-100 text-rose-700' : 'bg-emerald-100 text-emerald-700');
+                    esPill.className = 'text-[8.5px] font-extrabold px-1.5 py-0.5 rounded font-mono shrink-0 ' + (hasT ? 'text-white bg-rose-600 animate-pulse' : 'text-emerald-700 bg-emerald-50 border border-emerald-200');
+                    esPill.innerText = hasT ? (k.eseal_tamper_cnt + ' TAMPER') : 'KORIDOR AMAN';
+                    esSub.className = 'text-[9px] truncate ' + (hasT ? 'text-rose-700 font-bold' : 'text-slate-400');
+                    esSub.innerText = hasT ? ('ALARM PUTUS KAWAT: ' + (Array.isArray(k.eseal_tamper_ctrs) ? k.eseal_tamper_ctrs.join(', ') : 'Cek Bea Cukai')) : 'Behandle 4 Bay Blok E & Geofence Koridor';
+                }
+            }
+            if (typeof k.customs_green_pct !== 'undefined') {
+                setTxt('ceisaAutoPctTxt', 'Hijau: ' + k.customs_green_pct + '%');
+                setTxt('ceisaGreenPctLbl', k.customs_green_pct + '%');
+                setTxt('ceisaGreenCntLbl', k.customs_green_cnt || 0);
+                setTxt('ceisaRedPctLbl', k.customs_red_pct + '%');
+                setTxt('ceisaRedCntLbl', k.customs_red_cnt || 0);
+                const gb = document.getElementById('ceisaGreenBar');
+                const rb = document.getElementById('ceisaRedBar');
+                if (gb) gb.style.width = k.customs_green_pct + '%';
+                if (rb) rb.style.width = k.customs_red_pct + '%';
+            }
             setTxt('kpiCfsJobs', k.cfs_jobs);
+            if (typeof k.cfs_ramps_used !== 'undefined') {
+                setTxt('kpiCfsRampsUsed', k.cfs_ramps_used);
+                setTxt('stripCfsRamps', k.cfs_ramps_used);
+                setTxt('zoneZ3RampsTxt', k.cfs_ramps_used + '/5 Rampa');
+            }
+            if (typeof k.cfs_env_temp !== 'undefined') {
+                setTxt('kpiCfsEnvTxt', k.cfs_env_temp);
+                setTxt('stripCfsEnvPill', 'ENV ' + k.cfs_env_temp + '°C');
+                setTxt('zoneZ3EnvTxt', k.cfs_env_temp);
+            }
             if (typeof k.cfs_pallets_in_rack !== 'undefined') {
                 setTxt('kpiCfsPalletsRack', k.cfs_pallets_in_rack);
                 setTxt('ribbonCfsPalletCount', k.cfs_pallets_in_rack);
                 setTxt('stripCfsPallets', k.cfs_pallets_in_rack);
+                setTxt('zoneZ3CargoTxt', k.cfs_pallets_in_rack);
             }
             if (typeof k.cfs_weight_kg !== 'undefined') {
                 setTxt('kpiCfsWeightTxt', Math.round(k.cfs_weight_kg).toLocaleString('id-ID'));
@@ -2229,6 +2297,9 @@ async function fetchLiveBerandaTelemetry(manual = false) {
                 setTxt('kpiCfsPct', Math.round(k.cfs_pct) + '%');
                 setRing('kpiCfsRing', k.cfs_pct);
             }
+            setTxt('zoneZ1TruckTxt', k.total_trucks + ' Truk Aktif (6 In / 4 Out)');
+            setTxt('zoneZ2ContainersTxt', Number(k.containers_yard).toLocaleString('id-ID'));
+            setTxt('zoneZ4PlugsTxt', k.reefer_plugs);
             setTxt('badgeScadaUptime', 'SCADA ' + k.scada_uptime + '%');
             setTxt('ceisaSppbSec', k.sppb_sec + ' Detik');
 
@@ -2248,7 +2319,7 @@ async function fetchLiveBerandaTelemetry(manual = false) {
                     if (t) t.innerText = pct + '%';
                 };
                 setBar('zoneZ1Bar', 'zoneZ1PctTxt', data.zones.z1_pct);
-                setBar('zoneZ2Bar', null, data.zones.z2_pct);
+                setBar('zoneZ2Bar', 'zoneZ2PctTxt', data.zones.z2_pct);
                 setBar('zoneZ3Bar', 'zoneZ3PctTxt', data.zones.z3_pct);
                 setBar('zoneZ4Bar', 'zoneZ4PctTxt', data.zones.z4_pct);
             }
@@ -2287,6 +2358,23 @@ async function fetchLiveBerandaTelemetry(manual = false) {
                 setTxt('finDemurrageAccrual', formatRupiahJs(data.financial.demurrage_accrual_rp));
                 setTxt('finDemurrageCount', data.financial.demurrage_box_count);
                 setTxt('finSettlementPct', data.financial.settlement_pct + '%');
+                if (data.financial.rev_breakdown) {
+                    setTxt('revLoLoPct', data.financial.rev_breakdown.lolo_pct || 0);
+                    setTxt('revScfsPct', data.financial.rev_breakdown.scfs_pct || 0);
+                    setTxt('revReeferPct', data.financial.rev_breakdown.reefer_pct || 0);
+                    setTxt('revOtherPct', data.financial.rev_breakdown.gatein_pct ?? data.financial.rev_breakdown.other_pct ?? 0);
+                }
+                if (data.financial.weekly_revenue && window.cidpWeeklyRevChart) {
+                    const wr = data.financial.weekly_revenue;
+                    if (Array.isArray(wr.lolo)) window.cidpWeeklyRevChart.data.datasets[0].data = wr.lolo;
+                    if (Array.isArray(wr.scfs)) window.cidpWeeklyRevChart.data.datasets[1].data = wr.scfs;
+                    if (Array.isArray(wr.reefer)) window.cidpWeeklyRevChart.data.datasets[2].data = wr.reefer;
+                    if (Array.isArray(wr.gatein)) window.cidpWeeklyRevChart.data.datasets[3].data = wr.gatein;
+                    window.cidpWeeklyRevChart.update('none');
+                }
+                if (data.financial.odoo_status) {
+                    setTxt('berandaOdooStatusTxt', data.financial.odoo_status);
+                }
             }
 
             // Update Quantitative SLA Performance (OTIF, MAE/MAPE, Cycle Time, Cost Efficiency)
@@ -2318,7 +2406,7 @@ async function fetchLiveBerandaTelemetry(manual = false) {
     } finally {
         setTimeout(() => {
             if (spinner) spinner.classList.remove('fa-spin');
-            if (feedBadge) feedBadge.innerHTML = `<i class="fa-solid fa-bolt mr-0.5 text-[8px]"></i>Synced ${new Date().toLocaleTimeString('id-ID')} WIB`;
+            if (feedBadge) feedBadge.innerHTML = `<i class="fa-solid fa-bolt mr-0.5 text-[8px]"></i>Synced ${new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date())} WIB`;
         }, 300);
         berandaState.countdown = berandaState.syncInterval || 5;
     }
@@ -2369,11 +2457,15 @@ document.addEventListener('DOMContentLoaded', function() {
     function tickBerandaClockAndSync() {
         const el = document.getElementById('berandaLiveClock');
         if (el) {
-            const now = new Date();
-            const h = String(now.getHours()).padStart(2, '0');
-            const m = String(now.getMinutes()).padStart(2, '0');
-            const s = String(now.getSeconds()).padStart(2, '0');
-            el.innerText = h + ':' + m + ':' + s + ' WIB';
+            try {
+                el.innerText = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(new Date()) + ' WIB';
+            } catch (_) {
+                const now = new Date();
+                const h = String(now.getHours()).padStart(2, '0');
+                const m = String(now.getMinutes()).padStart(2, '0');
+                const s = String(now.getSeconds()).padStart(2, '0');
+                el.innerText = h + ':' + m + ':' + s + ' WIB';
+            }
         }
 
         if (berandaState.autoSyncEnabled) {
@@ -2585,15 +2677,21 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // 4. Multimodal Modal-Split & ESG: Segmented Donut Chart (Thick Ring & High Contrast)
+    // 4. Multimodal Modal-Split & ESG: Segmented Donut Chart (Database-Driven)
     const modalSplitCanvas = document.getElementById('modalSplitDonutChart');
     if (modalSplitCanvas) {
+        <?php
+        $__msRail  = (int)round((float)($dp_kpis['modal_share_rail_pct'] ?? 0));
+        $__msTruck = max(0, 100 - $__msRail);
+        ?>
+        const __msRailPct  = <?= $__msRail ?>;
+        const __msTruckPct = <?= $__msTruck ?>;
         new Chart(modalSplitCanvas, {
             type: 'doughnut',
             data: {
-                labels: ['Kereta Api (68%)', 'Truk Jalan (32%)'],
+                labels: [`Kereta Api (${__msRailPct}%)`, `Truk Jalan (${__msTruckPct}%)`],
                 datasets: [{
-                    data: [68, 32],
+                    data: [__msRailPct, __msTruckPct],
                     backgroundColor: ['#0170b9', '#ea580c'],
                     borderColor: '#ffffff',
                     borderWidth: 2.5,
@@ -2628,7 +2726,7 @@ document.addEventListener('DOMContentLoaded', function() {
                     ctx.textBaseline = 'middle';
                     ctx.font = "bold 0.82rem 'Plus Jakarta Sans', sans-serif";
                     ctx.fillStyle = "#0170b9";
-                    ctx.fillText("68% Rail", centerX, centerY - 2);
+                    ctx.fillText(`${__msRailPct}% Rail`, centerX, centerY - 2);
                     ctx.font = "600 0.55rem 'Plus Jakarta Sans', sans-serif";
                     ctx.fillStyle = "#64748b";
                     ctx.fillText("Green ICD", centerX, centerY + 10);
@@ -2638,33 +2736,33 @@ document.addEventListener('DOMContentLoaded', function() {
         });
     }
 
-    // 5. Weekly Revenue Breakdown: Stacked Bar Chart
+    // 5. Weekly Revenue Breakdown: Stacked Bar Chart (Database-Synced Hari Ini + Gate-In [SRV-GATE-IN])
     const revenueCanvas = document.getElementById('weeklyRevenueChart');
     if (revenueCanvas) {
         window.cidpWeeklyRevChart = new Chart(revenueCanvas, {
             type: 'bar',
             data: {
-                labels: ['H-6', 'H-5', 'H-4', 'H-3', 'H-2', 'H-1', 'Hari Ini'],
+                labels: <?= json_encode($weekly_rev['labels'] ?? ['H-6', 'H-5', 'H-4', 'H-3', 'H-2', 'H-1', 'Hari Ini']) ?>,
                 datasets: [
                     {
                         label: 'Lift-On/Off',
-                        data: [14.2, 15.8, 13.5, 17.2, 18.0, 12.4, 20.5],
+                        data: <?= json_encode($weekly_rev['lolo'] ?? [14.2, 15.8, 13.5, 17.2, 18.0, 12.4, 0]) ?>,
                         backgroundColor: '#0170b9',
                         borderRadius: { topLeft: 0, topRight: 0, bottomLeft: 2, bottomRight: 2 }
                     },
                     {
                         label: 'Storage & CFS',
-                        data: [9.5, 10.2, 9.8, 11.5, 12.0, 10.1, 13.8],
+                        data: <?= json_encode($weekly_rev['scfs'] ?? [9.5, 10.2, 9.8, 11.5, 12.0, 10.1, 0]) ?>,
                         backgroundColor: '#ea580c'
                     },
                     {
                         label: 'Reefer 380V',
-                        data: [5.8, 6.2, 5.9, 6.8, 7.1, 5.5, 7.8],
+                        data: <?= json_encode($weekly_rev['reefer'] ?? [5.8, 6.2, 5.9, 6.8, 7.1, 5.5, 0]) ?>,
                         backgroundColor: '#06b6d4'
                     },
                     {
-                        label: 'SOLAS VGM',
-                        data: [3.2, 3.8, 3.1, 4.2, 4.5, 2.8, 4.9],
+                        label: 'Jasa Gate-In & PPN',
+                        data: <?= json_encode($weekly_rev['gatein'] ?? [3.2, 3.8, 3.1, 4.2, 4.5, 2.8, 0]) ?>,
                         backgroundColor: '#6366f1',
                         borderRadius: { topLeft: 2, topRight: 2, bottomLeft: 0, bottomRight: 0 }
                     }

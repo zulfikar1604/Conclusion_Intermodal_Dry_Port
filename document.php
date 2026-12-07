@@ -24,14 +24,18 @@ require_once __DIR__ . '/connection.php';
 require_once __DIR__ . '/config/i18n.php';
 require_once __DIR__ . '/api/gate_lanes_helper.php';
 
-$allowed_types = ['invoice', 'gate_pass', 'sppb', 'cfs_tally', 'reefer_cert'];
+$allowed_types = ['invoice', 'gate_pass', 'sppb', 'cfs_tally', 'reefer_cert', 'ba_sop', 'eseal_bap'];
 $type = trim($_GET['type'] ?? 'invoice');
 if (!in_array($type, $allowed_types, true)) {
     $type = 'invoice';
 }
-$ref_id = trim($_GET['id'] ?? ($_GET['no'] ?? ($_GET['container'] ?? ($_GET['plate'] ?? ($_GET['job'] ?? '')))));
+$ref_id = trim($_GET['id'] ?? ($_GET['no'] ?? ($_GET['container'] ?? ($_GET['plate'] ?? ($_GET['job'] ?? ($_GET['ba'] ?? ''))))));
 $from_page = preg_replace('/[^a-z0-9_-]/i', '', $_GET['from'] ?? '');
 $auto_print = isset($_GET['autoprint']) && $_GET['autoprint'] == '1';
+$doc_format = strtolower(trim($_GET['format'] ?? 'a4'));
+if (!in_array($doc_format, ['a4', 'label'], true)) {
+    $doc_format = 'a4';
+}
 
 $default_back_map = [
     'invoice'     => 'billing',
@@ -39,13 +43,15 @@ $default_back_map = [
     'sppb'        => 'customs',
     'cfs_tally'   => 'cfs',
     'reefer_cert' => 'reefer',
+    'ba_sop'      => 'integration',
+    'eseal_bap'   => 'customs',
 ];
 $back_page = $from_page ?: ($default_back_map[$type] ?? 'beranda');
 $back_href = 'dashboard.php?page=' . rawurlencode($back_page);
 
 // Format tanggal & nomor dokumen default
 $doc_date = get_localized_date($current_lang ?? 'id');
-$doc_time = date('H:i') . ' WIB';
+$doc_time = date('H:i:s') . ' WIB';
 
 // =============================================================================
 // 1. DATA FETCHING SESUAI TIPE DOKUMEN + DAFTAR PILIHAN REAL DATABASE
@@ -224,6 +230,15 @@ if ($type === 'invoice') {
     $p_hash = abs(crc32($t_plate));
     $size_lbl = !empty($ctr_meta['size_type']) ? $ctr_meta['size_type'] . (!empty($ctr_meta['iso_code']) ? ' (' . $ctr_meta['iso_code'] . ')' : '') : '40FT HIGH CUBE (45G1)';
 
+    $pg_row = null;
+    if (isset($pdo)) {
+        try {
+            $stPg = $pdo->prepare("SELECT pre_gate_code, cycle_no, gate_scan_locked FROM preadvice WHERE (? <> '' AND container_number = ?) OR (? <> '' AND truck_plate = ?) ORDER BY cycle_no DESC, id DESC LIMIT 1");
+            $stPg->execute([$c_num, $c_num, $t_plate, $t_plate]);
+            $pg_row = $stPg->fetch(PDO::FETCH_ASSOC) ?: null;
+        } catch (Exception $e) {}
+    }
+
     $gate_cat = cidp_gate_lane_catalog();
     $is_gate_out_doc = (($truk['status'] ?? '') === 'gate_out' || !empty($truk['gate_out_lane']));
     $lane_dir = $is_gate_out_doc ? 'OUT' : 'IN';
@@ -234,6 +249,9 @@ if ($type === 'invoice') {
     $doc_data = [
         'title' => 'SURAT JALAN & TANDA TERIMA ALAT (GATE PASS / EIR)',
         'doc_no' => 'EIR-' . $lane_dir . '-' . date('Ymd') . '-' . str_pad(substr((string)$p_hash, 0, 4), 4, '0', STR_PAD_LEFT),
+        'pre_gate_code' => $pg_row['pre_gate_code'] ?? $c_num,
+        'cycle_no' => (int)($pg_row['cycle_no'] ?? 1),
+        'gate_scan_locked' => (int)($pg_row['gate_scan_locked'] ?? 0),
         'transporter' => !empty($truk['company']) ? $truk['company'] : (!empty($truk['transporter']) ? $truk['transporter'] : 'PT Samudera Logistik Prima'),
         'license_plate' => $t_plate,
         'driver_name' => $driver,
@@ -394,7 +412,7 @@ if ($type === 'invoice') {
                     'qty'    => (int)$pr['carton_count'],
                     'weight' => number_format((float)$pr['gross_weight_kg'], 0, ',', '.') . ' kg',
                     'cond'   => strtoupper($pr['status'] ?: 'BAIK (OK)'),
-                    'slot'   => $pr['rack_location'] ?: 'Rak A-01'
+                    'slot'   => (!empty($pr['rack_location']) && !preg_match('/^AISLE-/i', (string)$pr['rack_location'])) ? $pr['rack_location'] : 'Zona Staging LCL'
                 ];
             }
         } catch (Exception $e) {}
@@ -421,7 +439,7 @@ if ($type === 'invoice') {
                 'qty'    => $q,
                 'weight' => number_format($w, 0, ',', '.') . ' kg',
                 'cond'   => 'BAIK (OK)',
-                'slot'   => 'Rak ' . $rack_prefix . '-0' . $i
+                'slot'   => 'Staging LCL #0' . $i
             ];
         }
     }
@@ -514,6 +532,114 @@ if ($type === 'invoice') {
         'technician' => 'Armansyah Muchtarrom',
         'qa_inspector' => 'Naufal Andika Heditya, S.Log.',
         'compliance' => 'MEMENUHI SYARAT (100% HACCP COMPLIANT - ZERO TEMPERATURE ABUSE)'
+    ];
+} elseif ($type === 'ba_sop') {
+    // 6. BERITA ACARA PENOLAKAN / PENYELESAIAN SOP GATE & DLQ
+    $selector_param = 'ba';
+    $ba_req = trim($_GET['ba'] ?? ($_GET['id'] ?? ($_GET['no'] ?? '')));
+    if (isset($pdo)) {
+        try {
+            $ls1 = $pdo->query("SELECT ba_number, truck_plate, container_number, anomaly_code, resolution_status FROM preadvice WHERE ba_number IS NOT NULL AND ba_number <> '' ORDER BY id DESC LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($ls1 as $r1) {
+                $selector_items[] = ['val' => $r1['ba_number'], 'label' => $r1['ba_number'] . ' • ' . ($r1['truck_plate'] ?: '-') . ' (' . ($r1['container_number'] ?: '-') . ')'];
+            }
+            $ls2 = $pdo->query("SELECT ba_number, truck_plate, container_number, anomaly_code, status FROM integration_dlq WHERE ba_number IS NOT NULL AND ba_number <> '' ORDER BY id DESC LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+            $seenBa = array_column($selector_items, 'val');
+            foreach ($ls2 as $r2) {
+                if (!in_array($r2['ba_number'], $seenBa, true)) {
+                    $selector_items[] = ['val' => $r2['ba_number'], 'label' => $r2['ba_number'] . ' • ' . ($r2['truck_plate'] ?: '-') . ' (' . ($r2['container_number'] ?: '-') . ')'];
+                }
+            }
+        } catch (Exception $e) {}
+    }
+
+    $baRow = null;
+    if (isset($pdo)) {
+        try {
+            if ($ba_req !== '') {
+                $s1 = $pdo->prepare("SELECT pre_gate_code, truck_plate, container_number, driver_name, company, anomaly_code, anomaly_title, resolution_status, resolution_notes, ba_number, created_at AS ba_time FROM preadvice WHERE ba_number = ? LIMIT 1");
+                $s1->execute([$ba_req]);
+                $baRow = $s1->fetch(PDO::FETCH_ASSOC);
+                if (!$baRow) {
+                    $s2 = $pdo->prepare("SELECT pre_gate_code, truck_plate, container_number, 'Pengemudi Ekspedisi' AS driver_name, COALESCE(source_device, 'Transporter') AS company, anomaly_code, reason AS anomaly_title, status AS resolution_status, resolution_notes, ba_number, COALESCE(resolved_at, created_at) AS ba_time FROM integration_dlq WHERE ba_number = ? LIMIT 1");
+                    $s2->execute([$ba_req]);
+                    $baRow = $s2->fetch(PDO::FETCH_ASSOC);
+                }
+            }
+            if (!$baRow) {
+                $baRow = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, driver_name, company, anomaly_code, anomaly_title, resolution_status, resolution_notes, ba_number, created_at AS ba_time FROM preadvice WHERE ba_number IS NOT NULL AND ba_number <> '' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            }
+            if (!$baRow) {
+                $baRow = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, 'Pengemudi Ekspedisi' AS driver_name, COALESCE(source_device, 'Transporter') AS company, anomaly_code, reason AS anomaly_title, status AS resolution_status, resolution_notes, ba_number, COALESCE(resolved_at, created_at) AS ba_time FROM integration_dlq WHERE ba_number IS NOT NULL AND ba_number <> '' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            }
+        } catch (Exception $e) {}
+    }
+
+    $baNo = $baRow['ba_number'] ?? ($ba_req !== '' ? $ba_req : 'BA-CIDP/' . date('Ymd') . '/001');
+    $current_selector_val = $baNo;
+    $resStat = strtoupper((string)($baRow['resolution_status'] ?? ''));
+    $isRej = (strpos($resStat, 'REJECT') !== false || strpos($resStat, 'DISCARD') !== false || stripos($baNo, 'TOLAK') !== false);
+    $doc_data = [
+        'title'            => $isRej ? 'BERITA ACARA PENOLAKAN MASUK GATE (TURN-BACK)' : 'BERITA ACARA PENYELESAIAN & OVERRIDE SOP GATE',
+        'doc_no'           => $baNo,
+        'is_reject'        => $isRej,
+        'decision_label'   => $isRej ? 'DITOLAK & PUTAR BALIK (TURN-BACK GATE)' : 'DISELESAIKAN / OVERRIDE SESUAI SOP (CLEARED TO PROCEED)',
+        'pre_gate_code'    => $baRow['pre_gate_code'] ?? '-',
+        'truck_plate'      => $baRow['truck_plate'] ?? '-',
+        'container_number' => $baRow['container_number'] ?? '-',
+        'driver_name'      => $baRow['driver_name'] ?? 'Pengemudi Ekspedisi',
+        'company'          => $baRow['company'] ?? 'Perusahaan Angkutan',
+        'anomaly_code'     => $baRow['anomaly_code'] ?? '-',
+        'anomaly_title'    => $baRow['anomaly_title'] ?? 'Anomali Dokumen / Sensor Gate',
+        'action_taken'     => $baRow['resolution_notes'] ?? ($isRej ? 'Armada ditolak di lajur Gate-In dan diarahkan putar balik.' : 'Koreksi data diverifikasi, interlock dibuka dan dilanjutkan ke yard.'),
+        'timestamp'        => !empty($baRow['ba_time']) ? date('d M Y H:i:s', strtotime((string)$baRow['ba_time'])) . ' WIB' : ($doc_date . ' • ' . $doc_time),
+        'officer'          => 'Supervisor Gate & Klinik Dokumen TOC CIDP',
+    ];
+} elseif ($type === 'eseal_bap') {
+    // 7. BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701 — BEA CUKAI / PLP)
+    $selector_param = 'container';
+    if (isset($pdo)) {
+        try {
+            $lsEs = $pdo->query("SELECT container_number, owner_company, customs_status, seal_number FROM containers WHERE load_status = 'FULL' ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($lsEs as $re) {
+                $selector_items[] = ['val' => $re['container_number'], 'label' => $re['container_number'] . ' • ' . ($re['seal_number'] ?: 'JT701') . ' (' . ($re['owner_company'] ?: 'Importir') . ')'];
+            }
+        } catch (Exception $e) {}
+    }
+    $c_num = trim($_GET['container'] ?? ($_GET['no'] ?? ''));
+    $ctr_db = null;
+    $ev_db  = null;
+    if (isset($pdo)) {
+        try {
+            if ($c_num !== '') {
+                $sC = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
+                $sC->execute([$c_num]);
+                $ctr_db = $sC->fetch(PDO::FETCH_ASSOC);
+            }
+            if (!$ctr_db) {
+                $ctr_db = $pdo->query("SELECT * FROM containers WHERE load_status = 'FULL' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            }
+            $c_num = $ctr_db['container_number'] ?? ($c_num ?: 'MSKU7829104');
+            $sE = $pdo->prepare("SELECT * FROM yard_events WHERE container_number = ? AND event_type IN ('ESEAL_TAMPER_ALARM','ESEAL_OK') ORDER BY id DESC LIMIT 1");
+            $sE->execute([$c_num]);
+            $ev_db = $sE->fetch(PDO::FETCH_ASSOC);
+        } catch (Exception $e) {}
+    }
+    $c_num = $c_num ?: 'MSKU7829104';
+    $current_selector_val = $c_num;
+    $sealRaw = (string)($ctr_db['seal_number'] ?? 'JT701-ID-8821');
+    $isBreach = ($ev_db && $ev_db['event_type'] === 'ESEAL_TAMPER_ALARM') || stripos($sealRaw, 'TAMPER') !== false;
+    $doc_data = [
+        'title'            => 'BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701)',
+        'doc_no'           => 'BAP-ESEAL/' . date('Ymd') . '/' . substr(preg_replace('/[^A-Z0-9]/', '', $c_num), -4),
+        'container_number' => $c_num,
+        'seal_id'          => $sealRaw ?: 'JT701-ID-8821',
+        'owner_company'    => $ctr_db['owner_company'] ?? 'Mitra Importir CIDP',
+        'is_breach'        => $isBreach,
+        'wire_status'      => $isBreach ? 'BROKEN_TAMPERED' : 'INTACT',
+        'geofence_label'   => $isBreach ? 'DEVIATION / DI LUAR KORIDOR GEOFENCE' : 'CIDP GEOFENCE AMAN (TERVERIFIKASI)',
+        'notes'            => $ev_db['notes'] ?? ($isBreach ? 'Alarm tamper kawat terputus memicu kunci Jalur Merah CEISA.' : 'Telemetri Jointech JT701 normal tanpa pelanggaran.'),
+        'timestamp'        => !empty($ev_db['created_at']) ? date('d M Y H:i:s', strtotime((string)$ev_db['created_at'])) . ' WIB' : ($doc_date . ' • ' . $doc_time),
     ];
 }
 
@@ -700,11 +826,29 @@ function terbilangRupiah($n) {
                         <a href="document.php?type=sppb<?= $from_qs ?>" class="px-2.5 py-1 rounded-md <?= ($type === 'sppb') ? 'bg-orange-600 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold' ?>">SPPB Bea Cukai</a>
                         <a href="document.php?type=cfs_tally<?= $from_qs ?>" class="px-2.5 py-1 rounded-md <?= ($type === 'cfs_tally') ? 'bg-orange-600 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold' ?>">Tally CFS</a>
                         <a href="document.php?type=reefer_cert<?= $from_qs ?>" class="px-2.5 py-1 rounded-md <?= ($type === 'reefer_cert') ? 'bg-orange-600 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold' ?>">Reefer HACCP</a>
+                        <a href="document.php?type=ba_sop<?= $from_qs ?>" class="px-2.5 py-1 rounded-md <?= ($type === 'ba_sop') ? 'bg-orange-600 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold' ?>">BA SOP</a>
+                        <a href="document.php?type=eseal_bap<?= $from_qs ?>" class="px-2.5 py-1 rounded-md <?= ($type === 'eseal_bap') ? 'bg-orange-600 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900 font-semibold' ?>">BAP E-Seal</a>
                     </div>
 
+                    <?php if ($type === 'gate_pass'):
+                        $curPltQs = !empty($doc_data['license_plate']) ? ('&plate=' . urlencode($doc_data['license_plate'])) : '';
+                        $curCtrQs = !empty($doc_data['container_number']) ? ('&container=' . urlencode($doc_data['container_number'])) : '';
+                    ?>
+                        <?php if ($doc_format === 'label'): ?>
+                        <a href="document.php?type=gate_pass<?= $curPltQs . $curCtrQs . $from_qs ?>&format=a4" class="px-3 py-1.5 rounded-lg bg-slate-800 hover:bg-slate-700 text-white font-bold text-xs flex items-center gap-1.5 transition">
+                            <i class="fa-solid fa-file-lines"></i>
+                            <span>Surat Jalan A4</span>
+                        </a>
+                        <?php else: ?>
+                        <a href="document.php?type=gate_pass<?= $curPltQs . $curCtrQs . $from_qs ?>&format=label" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs flex items-center gap-1.5 transition">
+                            <i class="fa-solid fa-qrcode"></i>
+                            <span>Beralih ke Label QR</span>
+                        </a>
+                        <?php endif; ?>
+                    <?php endif; ?>
                     <button type="button" onclick="window.print()" class="px-3.5 py-1.5 rounded-lg bg-orange-600 hover:bg-orange-500 text-white font-extrabold text-xs flex items-center gap-1.5 shadow-2xs transition cursor-pointer">
                         <i class="fa-solid fa-print"></i>
-                        <span>Cetak PDF (A4)</span>
+                        <span><?= ($type === 'gate_pass' && $doc_format === 'label') ? 'Cetak Label QR' : 'Cetak PDF (A4)' ?></span>
                     </button>
                 </div>
             </div>
@@ -764,7 +908,63 @@ function terbilangRupiah($n) {
     <!-- ======================================================================= -->
     <main class="paper-sheet">
 
-        <?php if ($type === 'sppb'): ?>
+        <?php if ($type === 'gate_pass' && $doc_format === 'label'):
+            $lblPg = (string)($doc_data['pre_gate_code'] ?: ($doc_data['container_number'] ?: $doc_data['license_plate']));
+            $lblCtr = trim((string)($doc_data['container_number'] ?? ''));
+        ?>
+            <!-- =============================================================== -->
+            <!-- LABEL QR GATE PASS & BARCODE CODE128 (FORMAT THERMAL / STIKER)  -->
+            <!-- =============================================================== -->
+            <div style="max-width:440px; margin:16px auto; border:2px solid #0f172a; border-radius:12px; padding:16px 18px; background:#ffffff;">
+                <div class="flex items-center justify-between border-b-2 border-slate-900 pb-2 mb-2.5">
+                    <div>
+                        <div class="text-xs font-black text-slate-900 tracking-wide">CIDP 35 HA &bull; AUTOMATED GATE PASS</div>
+                        <div class="text-[9.5px] font-bold text-slate-500">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                    </div>
+                    <span class="px-2 py-0.5 rounded bg-[#004b87] text-white text-[9.5px] font-mono font-black"><?= htmlspecialchars($doc_data['gate_lane']) ?></span>
+                </div>
+
+                <div class="text-center p-2 rounded-lg bg-slate-50 border border-slate-300 mb-3">
+                    <div class="text-[10px] font-black text-[#004b87] uppercase tracking-wider">LABEL QR &amp; BARCODE GATE PASS GERBANG</div>
+                    <div class="text-[10px] font-mono text-slate-600 mt-0.5">Cetak Real-Time: <strong><?= htmlspecialchars($doc_date . ' ' . $doc_time) ?></strong></div>
+                </div>
+
+                <div class="text-center p-3 rounded-xl border border-slate-300 bg-white mb-3">
+                    <div class="text-[9px] font-extrabold text-slate-500 uppercase tracking-wider mb-2">Pindai QR / Barcode pada Kamera Scanner Gerbang</div>
+                    <div id="docLabelQrBox" class="inline-flex items-center justify-center p-2 bg-white border border-slate-200 rounded-lg mb-2" style="min-width:140px;min-height:140px;"></div>
+                    <svg id="docLabelBarcodeSvg" class="mx-auto block"></svg>
+                    <div class="font-mono-code font-black text-sm text-slate-900 mt-1"><?= htmlspecialchars($lblPg) ?></div>
+                </div>
+
+                <table class="formal-table text-[11px] mb-2">
+                    <tbody>
+                        <tr>
+                            <td class="font-bold text-slate-500 w-32">No. Polisi Truk</td>
+                            <td class="font-mono-code font-black text-slate-900"><?= htmlspecialchars($doc_data['license_plate']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-500">Peti Kemas</td>
+                            <td class="font-mono-code font-black text-[#004b87]"><?= htmlspecialchars($lblCtr ?: 'CHASSIS KOSONG') ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-500">No. EIR / Tiket</td>
+                            <td class="font-mono-code font-bold"><?= htmlspecialchars($doc_data['doc_no']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-500">Pengemudi / Mitra</td>
+                            <td class="font-bold"><?= htmlspecialchars($doc_data['driver_name'] . ' (' . $doc_data['transporter'] . ')') ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-500">Slot Yard / Tujuan</td>
+                            <td class="font-bold text-slate-700"><?= htmlspecialchars($doc_data['yard_slot']) ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+                <div class="text-[9px] text-slate-500 text-center border-t border-dashed border-slate-300 pt-1.5">
+                    Label QR Resmi CIDP DPMS &bull; <?= htmlspecialchars($doc_data['vgm_cert']) ?>
+                </div>
+            </div>
+        <?php elseif ($type === 'sppb'): ?>
             <!-- =============================================================== -->
             <!-- KOP SURAT RESMI PABEAN: KEMENTERIAN KEUANGAN RI - DJBC         -->
             <!-- =============================================================== -->
@@ -1072,7 +1272,7 @@ function terbilangRupiah($n) {
                             <th class="w-16 text-center">Koli</th>
                             <th class="w-24 text-right">Berat Koli</th>
                             <th class="w-20 text-center">Kondisi</th>
-                            <th class="w-20 text-center">Rak CFS</th>
+                            <th class="w-24 text-center">Area LCL</th>
                         </tr>
                     </thead>
                     <tbody>
@@ -1132,6 +1332,94 @@ function terbilangRupiah($n) {
                     <strong>Pernyataan Kepatuhan HACCP:</strong> <?= htmlspecialchars($doc_data['compliance']) ?>. Tidak terdeteksi lonjakan suhu (<em>temperature abuse</em>) melampaui toleransi 2.0°C sepanjang masa penyimpanan di reefer yard CIDP 35 Ha.
                 </div>
 
+            <?php elseif ($type === 'ba_sop'): ?>
+                <!-- =========================================================== -->
+                <!-- ISI BERITA ACARA PENOLAKAN / PENYELESAIAN SOP GATE          -->
+                <!-- =========================================================== -->
+                <?php $baRej = !empty($doc_data['is_reject']); ?>
+                <div class="p-3 rounded border mb-3 <?= $baRej ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-emerald-50 border-emerald-300 text-emerald-950' ?>">
+                    <div class="text-[9px] font-black uppercase tracking-wider <?= $baRej ? 'text-rose-700' : 'text-emerald-700' ?>">Keputusan Resmi Gate Automation &amp; TOC CIDP</div>
+                    <div class="text-xs font-black mt-0.5"><?= htmlspecialchars($doc_data['decision_label']) ?></div>
+                </div>
+
+                <table class="formal-table mb-3">
+                    <thead>
+                        <tr>
+                            <th colspan="2">Data Armada &amp; Peti Kemas</th>
+                            <th colspan="2">Parameter Deteksi &amp; Otorisasi</th>
+                        </tr>
+                    </thead>
+                    <tbody>
+                        <tr>
+                            <td class="font-bold text-slate-600 w-32">No. Berita Acara</td>
+                            <td class="font-mono-code font-bold"><?= htmlspecialchars($doc_data['doc_no']) ?></td>
+                            <td class="font-bold text-slate-600 w-32">Kode Anomali</td>
+                            <td class="font-mono-code font-bold <?= $baRej ? 'text-rose-700' : 'text-emerald-700' ?>"><?= htmlspecialchars($doc_data['anomaly_code']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-600">Kode Pre-Gate</td>
+                            <td class="font-mono-code font-bold"><?= htmlspecialchars($doc_data['pre_gate_code']) ?></td>
+                            <td class="font-bold text-slate-600">Kendala Terdeteksi</td>
+                            <td class="font-bold"><?= htmlspecialchars($doc_data['anomaly_title']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-600">No. Polisi Truk</td>
+                            <td class="font-mono-code font-black"><?= htmlspecialchars($doc_data['truck_plate']) ?></td>
+                            <td class="font-bold text-slate-600">Waktu Keputusan</td>
+                            <td class="font-mono-code"><?= htmlspecialchars($doc_data['timestamp']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-600">No. Peti Kemas</td>
+                            <td class="font-mono-code font-black text-blue-900"><?= htmlspecialchars($doc_data['container_number']) ?></td>
+                            <td class="font-bold text-slate-600">Pengemudi / Mitra</td>
+                            <td><?= htmlspecialchars($doc_data['driver_name']) ?> &bull; <?= htmlspecialchars($doc_data['company']) ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                <div class="p-2.5 bg-slate-50 border border-slate-300 rounded text-[11px] mb-3">
+                    <span class="font-extrabold text-slate-800 block uppercase text-[9.5px] mb-0.5">Tindakan SOP &amp; Instruksi Lapangan:</span>
+                    <div><?= htmlspecialchars($doc_data['action_taken']) ?></div>
+                </div>
+
+            <?php elseif ($type === 'eseal_bap'): ?>
+                <!-- =========================================================== -->
+                <!-- ISI BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701)        -->
+                <!-- =========================================================== -->
+                <?php $esBreach = !empty($doc_data['is_breach']); ?>
+                <div class="p-3 rounded border mb-3 <?= $esBreach ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-emerald-50 border-emerald-300 text-emerald-950' ?>">
+                    <div class="text-[9px] font-black uppercase tracking-wider <?= $esBreach ? 'text-rose-700' : 'text-emerald-700' ?>">Status Pengawasan PLP Koridor (PER-09/BC/2020)</div>
+                    <div class="text-xs font-black mt-0.5"><?= $esBreach ? 'ALARM TAMPER AKTIF — KAWAT TERPUTUS / DEVIASI GEOFENCE' : 'KAWAT SEGEL UTUH (INTACT) &amp; KORIDOR GEOFENCE AMAN' ?></div>
+                </div>
+
+                <table class="formal-table mb-3">
+                    <tbody>
+                        <tr>
+                            <td class="font-bold text-slate-600 w-36">ID Smart GPS E-Seal</td>
+                            <td class="font-mono-code font-bold"><?= htmlspecialchars($doc_data['seal_id']) ?></td>
+                            <td class="font-bold text-slate-600 w-36">Status Kawat</td>
+                            <td class="font-mono-code font-black <?= $esBreach ? 'text-rose-700' : 'text-emerald-700' ?>"><?= htmlspecialchars($doc_data['wire_status']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-600">No. Peti Kemas</td>
+                            <td class="font-mono-code font-black text-blue-900"><?= htmlspecialchars($doc_data['container_number']) ?></td>
+                            <td class="font-bold text-slate-600">Status Geofence</td>
+                            <td class="font-bold"><?= htmlspecialchars($doc_data['geofence_label']) ?></td>
+                        </tr>
+                        <tr>
+                            <td class="font-bold text-slate-600">Pemilik Barang</td>
+                            <td class="font-bold"><?= htmlspecialchars($doc_data['owner_company']) ?></td>
+                            <td class="font-bold text-slate-600">Waktu Telemetri</td>
+                            <td class="font-mono-code"><?= htmlspecialchars($doc_data['timestamp']) ?></td>
+                        </tr>
+                    </tbody>
+                </table>
+
+                <div class="p-2.5 bg-slate-50 border border-slate-300 rounded text-[11px] mb-3">
+                    <span class="font-extrabold text-slate-800 block uppercase text-[9.5px] mb-0.5">Catatan Kejadian Telemetri &amp; Pabean:</span>
+                    <div><?= htmlspecialchars($doc_data['notes']) ?></div>
+                </div>
+
             <?php endif; ?>
 
             <!-- =============================================================== -->
@@ -1141,13 +1429,13 @@ function terbilangRupiah($n) {
                 <div class="flex items-end justify-between">
                     <!-- QR Code Keabsahan Integritas -->
                     <div class="flex items-center gap-2">
-                        <div class="w-16 h-16 border border-slate-300 p-1 bg-white flex items-center justify-center flex-shrink-0">
+                        <div id="docRealQrBox" class="w-16 h-16 border border-slate-300 p-1 bg-white flex items-center justify-center flex-shrink-0 overflow-hidden">
                             <i class="fa-solid fa-qrcode text-4xl text-slate-800"></i>
                         </div>
                         <div class="text-[8.5px] text-slate-500 leading-snug">
                             <div class="font-extrabold text-slate-900 uppercase">Keabsahan Dokumen Elektronik</div>
                             <div>Diterbitkan oleh CIDP DPMS Core Database sesuai UU ITE No. 11/2008.</div>
-                            <div class="font-mono-code font-bold text-slate-800 mt-0.5">SHA256-<?= substr(md5($doc_data['doc_no']), 0, 16) ?></div>
+                            <div class="font-mono-code font-bold text-slate-800 mt-0.5"><?= ($type === 'gate_pass' && !empty($doc_data['pre_gate_code'])) ? htmlspecialchars($doc_data['pre_gate_code'] . ' • SIKLUS #' . (int)($doc_data['cycle_no'] ?? 1)) : ('SHA256-' . substr(md5($doc_data['doc_no']), 0, 16)) ?></div>
                         </div>
                     </div>
 
@@ -1169,7 +1457,7 @@ function terbilangRupiah($n) {
                     <div class="text-center relative w-48">
                         <div class="text-[8.5px] font-bold text-slate-500 uppercase">Cikarang, <?= $doc_date ?></div>
                         <div class="text-[9px] font-extrabold text-slate-900">
-                            <?= ($type === 'invoice') ? 'Head of Commercial & Billing' : (($type === 'cfs_tally') ? 'Head of CFS & Warehousing' : (($type === 'gate_pass') ? 'Kepala Operasional Gerbang' : 'QA & Cold Chain Compliance')) ?>
+                            <?= ($type === 'invoice') ? 'Head of Commercial & Billing' : (($type === 'cfs_tally') ? 'Head of CFS & Warehousing' : (($type === 'gate_pass' || $type === 'ba_sop') ? 'Kepala Operasional Gerbang' : (($type === 'eseal_bap') ? 'Pejabat Pengawas Pabean & E-Seal' : 'QA & Cold Chain Compliance'))) ?>
                         </div>
                         <div class="h-14 flex items-center justify-center relative my-0.5">
                             <!-- Stempel Basah Vektor Biru Pelindo / MTI -->
@@ -1182,12 +1470,12 @@ function terbilangRupiah($n) {
                                 <text x="60" y="88" font-size="6" font-weight="700" fill="#002f5e" text-anchor="middle">PT MULTI TERMINAL</text>
                             </svg>
                             <span class="font-signature text-2xl text-slate-900 relative z-10">
-                                <?= ($type === 'invoice') ? 'Afriansayah Ayubi' : (($type === 'cfs_tally') ? 'Juan Gamaliel' : (($type === 'gate_pass') ? 'Armansyah M.' : 'Naufal Andika H.')) ?>
+                                <?= ($type === 'invoice') ? 'Afriansayah Ayubi' : (($type === 'cfs_tally') ? 'Juan Gamaliel' : (($type === 'gate_pass' || $type === 'ba_sop') ? 'Armansyah M.' : (($type === 'eseal_bap') ? 'Hendra Kusuma' : 'Naufal Andika H.'))) ?>
                             </span>
                         </div>
                         <div class="border-t border-slate-700 pt-0.5">
                             <div class="text-[9.5px] font-black text-slate-900">
-                                <?= ($type === 'invoice') ? 'AFRIANSAYAH AYUBI, S.Log.' : (($type === 'cfs_tally') ? 'JUAN GAMALIEL, S.Log.' : (($type === 'gate_pass') ? 'ARMANSYAH MUCHTARROM, S.T.' : 'NAUFAL ANDIKA HEDITYA, S.Log.')) ?>
+                                <?= ($type === 'invoice') ? 'AFRIANSAYAH AYUBI, S.Log.' : (($type === 'cfs_tally') ? 'JUAN GAMALIEL, S.Log.' : (($type === 'gate_pass' || $type === 'ba_sop') ? 'ARMANSYAH MUCHTARROM, S.T.' : (($type === 'eseal_bap') ? 'HENDRA KUSUMA, S.E.' : 'NAUFAL ANDIKA HEDITYA, S.Log.'))) ?>
                             </div>
                             <div class="text-[7.5px] text-slate-500">PT Multi Terminal Indonesia</div>
                         </div>
@@ -1199,6 +1487,63 @@ function terbilangRupiah($n) {
 
     </main>
 
+    <script src="assets/vendor/qrcode.min.js"></script>
+    <script>
+        (function() {
+            const box = document.getElementById('docRealQrBox');
+            const qrVal = <?= json_encode((string)(($type === 'gate_pass' && !empty($doc_data['pre_gate_code'])) ? $doc_data['pre_gate_code'] : ($doc_data['doc_no'] ?? 'CIDP-DOC'))) ?>;
+            if (box && typeof QRCode !== 'undefined' && qrVal) {
+                box.innerHTML = '';
+                try {
+                    new QRCode(box, {
+                        text: qrVal,
+                        width: 56,
+                        height: 56,
+                        colorDark: '#0f172a',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+                } catch (e) {}
+            }
+        })();
+    </script>
+    <?php if ($type === 'gate_pass' && $doc_format === 'label'): ?>
+    <script src="assets/vendor/JsBarcode.all.min.js"></script>
+    <script>
+        (function() {
+            var lblVal = <?= json_encode((string)($doc_data['pre_gate_code'] ?: ($doc_data['container_number'] ?: $doc_data['license_plate']))) ?>;
+            var qrBox = document.getElementById('docLabelQrBox');
+            if (qrBox && typeof QRCode !== 'undefined' && lblVal) {
+                try {
+                    qrBox.innerHTML = '';
+                    new QRCode(qrBox, {
+                        text: lblVal,
+                        width: 132,
+                        height: 132,
+                        colorDark: '#0f172a',
+                        colorLight: '#ffffff',
+                        correctLevel: QRCode.CorrectLevel.M
+                    });
+                } catch (e) {}
+            }
+            var bcSvg = document.getElementById('docLabelBarcodeSvg');
+            if (bcSvg && typeof JsBarcode !== 'undefined' && lblVal) {
+                try {
+                    JsBarcode(bcSvg, lblVal, {
+                        format: 'CODE128',
+                        width: 2.0,
+                        height: 48,
+                        displayValue: true,
+                        fontSize: 11,
+                        font: 'monospace',
+                        lineColor: '#004b87',
+                        margin: 4
+                    });
+                } catch (e) {}
+            }
+        })();
+    </script>
+    <?php endif; ?>
     <?php if ($auto_print): ?>
     <script>
         window.addEventListener('load', function() {

@@ -22,12 +22,17 @@ require_once __DIR__ . '/odoo_sync_helper.php';
 global $pdo;
 ensure_integration_schema($pdo);
 cidp_ensure_odoo_billing_schema($pdo);
+if (session_status() === PHP_SESSION_ACTIVE) { @session_write_close(); }
 
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'status');
 
 function out($d, int $code = 200) {
+    global $pdo;
+    if (is_array($d) && !empty($_GET['with_bundle']) && !isset($d['bundle']) && isset($pdo) && $pdo instanceof PDO && function_exists('cidp_build_integration_bundle')) {
+        $d['bundle'] = cidp_build_integration_bundle($pdo, (string)($_GET['bundle_status'] ?? ($_GET['status'] ?? 'ALL')), (string)($_GET['dlq_filter'] ?? 'ACTIVE'));
+    }
     http_response_code($code);
-    echo json_encode($d, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+    echo json_encode($d, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
     exit;
 }
 
@@ -145,7 +150,22 @@ try {
             }
             $sql = "SELECT * FROM preadvice" . $where . " ORDER BY (status = 'HOLD_ANOMALY') DESC, id ASC";
             $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+            $apptsByCtr = [];
+            try {
+                $apSt = $pdo->query("SELECT appointment_code, container_number, slot_start, slot_end, gate_lane, status FROM truck_appointments WHERE status IN ('BOOKED','CHECKED_IN') ORDER BY id DESC LIMIT 300");
+                foreach ($apSt->fetchAll(PDO::FETCH_ASSOC) as $apR) {
+                    $ck = strtoupper(trim((string)($apR['container_number'] ?? '')));
+                    if ($ck !== '' && !isset($apptsByCtr[$ck])) $apptsByCtr[$ck] = $apR;
+                }
+            } catch (Throwable $e) {}
             foreach ($rows as &$rw) {
+                $ck = strtoupper(trim((string)($rw['container_number'] ?? '')));
+                $apInfo = ($ck !== '' && isset($apptsByCtr[$ck])) ? $apptsByCtr[$ck] : null;
+                $rw['appointment_code'] = $apInfo['appointment_code'] ?? null;
+                $rw['appt_status']      = $apInfo['status'] ?? null;
+                $rw['appt_gate_lane']   = $apInfo['gate_lane'] ?? null;
+                $rw['appt_slot_start']  = $apInfo['slot_start'] ?? null;
+                $rw['appt_slot_end']    = $apInfo['slot_end'] ?? null;
                 $meta = !empty($rw['anomaly_code']) ? cidp_get_anomaly_meta($rw['anomaly_code']) : null;
                 $rw['sop_reject']  = $meta['sop_reject'] ?? null;
                 $rw['sop_resolve'] = $meta['sop_resolve'] ?? null;
@@ -420,7 +440,7 @@ try {
                 $resNotes = $customNotes !== '' ? $customNotes : $meta['sop_reject'];
 
                 if ($pre) {
-                    $pdo->prepare("UPDATE preadvice SET status = 'REJECTED', resolution_status = 'REJECTED_TURNBACK', resolution_notes = ?, ba_number = ? WHERE id = ?")
+                    $pdo->prepare("UPDATE preadvice SET status = 'REJECTED', gate_scan_locked = 1, resolution_status = 'REJECTED_TURNBACK', resolution_notes = ?, ba_number = ?, action_recorded_at = NOW() WHERE id = ?")
                         ->execute([$resNotes, $baNo, $pre['id']]);
                 }
                 if ($plate !== '') {
@@ -442,7 +462,7 @@ try {
                 $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, notes, billable_amount) VALUES ('GATE_REJECT_TURNBACK', ?, 'GATE', 'OUTSIDE', ?, 0)")
                     ->execute([$cNo ?: 'UNKNOWN', "[{$baNo}] DITOLAK & PUTAR BALIK ({$meta['anomaly_code']}): {$resNotes}"]);
 
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
                 out([
                     'success'         => true,
                     'id'              => $dlqId,
@@ -485,7 +505,7 @@ try {
 
             if ($pre) {
                 $newPreStatus = ($pre['status'] === 'HOLD_ANOMALY' || $pre['status'] === 'REJECTED') ? 'SCHEDULED' : $pre['status'];
-                $pdo->prepare("UPDATE preadvice SET status = ?, resolution_status = 'OVERRIDDEN_APPROVED', resolution_notes = ?, ba_number = ? WHERE id = ?")
+                $pdo->prepare("UPDATE preadvice SET status = ?, resolution_status = 'OVERRIDDEN_APPROVED', resolution_notes = ?, ba_number = ?, action_recorded_at = NOW() WHERE id = ?")
                     ->execute([$newPreStatus, $resNotes, $baNo, $pre['id']]);
             }
 
@@ -584,7 +604,7 @@ try {
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, notes, billable_amount) VALUES ('ANOMALY_RESOLVED', ?, 'HOLD', 'GATE', ?, 0)")
                 ->execute([$cNo ?: 'UNKNOWN', "[{$baNo}] DISELESAIKAN SESUAI SOP ({$meta['anomaly_code']}): {$resNotes}"]);
 
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             out([
                 'success'          => true,
                 'id'               => $dlqId,
@@ -622,6 +642,9 @@ try {
 
         case 'bcp_status':
             out(['success' => true, 'bcp' => cidp_get_bcp_state($pdo)]);
+
+        case 'bundle':
+            out(cidp_build_integration_bundle($pdo, (string)($_GET['status'] ?? 'ALL'), (string)($_GET['dlq_filter'] ?? 'ACTIVE')));
 
         case 'bcp_toggle':
             $cur = cidp_get_bcp_state($pdo);
@@ -686,7 +709,7 @@ try {
                         ->execute(["Flush Edge Buffer selesai: {$resolved} transaksi dipulihkan penuh (RPO=0) dalam {$elapsedMs} ms."]);
                 } catch (Throwable $e) {}
             }
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             out([
                 'success' => true,
                 'replayed' => count($bufRows),

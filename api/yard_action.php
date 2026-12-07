@@ -155,6 +155,8 @@ try {
 
         $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE id = ?")
             ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $nextStat, $cur['id']]);
+        $pdo->prepare("UPDATE trucks SET target_block = ?, destination = ? WHERE container_number = ? AND status <> 'gate_out'")
+            ->execute([$val['block'], "Menuju Blok {$val['block']} ({$val['code']})", $ctr]);
 
         // Pastikan Work Order tercatat di tabel work_orders memakai Alat & Operator otomatis sesuai Blok tujuan
         $woRule = cidp_resolve_block_operator($pdo, $val['block']);

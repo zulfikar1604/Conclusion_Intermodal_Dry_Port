@@ -18,13 +18,24 @@ if (!defined('CIDP_SILENT_DB_FALLBACK')) {
 require_once __DIR__ . '/config/i18n.php';
 require_once __DIR__ . '/connection.php';
 require_once __DIR__ . '/api/beranda_telemetry.php';
+require_once __DIR__ . '/api/dryport_flow_engine.php';
 
 $telemetry   = build_beranda_telemetry($pdo ?? null, false);
+$dp_kpis_rep = (isset($pdo) && $pdo instanceof PDO && function_exists('cidp_compute_dryport_kpis_and_alerts'))
+    ? (cidp_compute_dryport_kpis_and_alerts($pdo)['kpis'] ?? [])
+    : [];
+$rep_modal_rail_pct = (int)round((float)($dp_kpis_rep['modal_share_rail_pct'] ?? 0));
 $kpi         = $telemetry['kpi'];
 $fin         = $telemetry['financial'];
 $latencies   = $telemetry['latencies'];
 $containers  = $telemetry['containers'];
 $events      = $telemetry['events'];
+$rep_eseal_tamper = (int)($kpi['eseal_tamper_cnt'] ?? 0);
+$rep_cfs_ramps    = (int)($kpi['cfs_ramps_used'] ?? 0);
+$rep_cfs_env      = (string)($kpi['cfs_env_temp'] ?? '24.2');
+$rep_green_pct    = (int)($kpi['customs_green_pct'] ?? 0);
+$rep_gate_pct     = (int)($kpi['gate_gauge_pct'] ?? 0);
+$rep_rail_tracks  = $kpi['rail_tracks'] ?? ['t1_loaded' => 0, 't1_total' => 30, 't2_loaded' => 0, 't2_total' => 30];
 
 $nama_user   = (!empty($_SESSION['nama']) && $_SESSION['nama'] !== 'Guest') ? $_SESSION['nama'] : 'Zulfikar Jafarudin Fatah';
 $doc_no      = 'CIDP/EXEC-3FLOW/' . date('Y/m/') . strtoupper(substr(md5(date('YmdH')), 0, 5));
@@ -48,7 +59,7 @@ $filter_mode = $_GET['scope'] ?? 'all';
     <script src="assets/vendor/tailwindcss.js"></script>
     <script src="assets/vendor/xlsx.full.min.js"></script>
     <script src="assets/js/export-utils.js"></script>
-    <script src="assets/js/print-engine.js"></script>
+    <script src="assets/js/print-engine.js?v=20261207d"></script>
     <style>
         @page {
             size: A4 portrait;
@@ -275,7 +286,7 @@ $filter_mode = $_GET['scope'] ?? 'all';
             </div>
             <div>
                 <span class="text-slate-400 font-semibold block uppercase">Status Konektivitas H2H:</span>
-                <strong class="text-emerald-700">CEISA 4.0 &bull; Inaportnet &bull; Odoo ERP OK</strong>
+                <strong class="<?= ($fin['odoo_failed_cnt'] ?? 0) > 0 ? 'text-rose-700' : 'text-emerald-700' ?>">CEISA 4.0 &bull; <?= htmlspecialchars((string)($fin['odoo_status'] ?? 'ODOO STANDBY')) ?></strong>
             </div>
             <div>
                 <span class="text-slate-400 font-semibold block uppercase">Hash Keamanan Dokumen:</span>
@@ -306,27 +317,27 @@ $filter_mode = $_GET['scope'] ?? 'all';
                 <tbody>
                     <tr>
                         <td class="font-mono-code font-bold text-center">01</td>
-                        <td><strong>Yard Stacking Occupancy</strong> (Blok A–C)</td>
+                        <td><strong>Yard Stacking Occupancy</strong> (Blok A–E)</td>
                         <td class="font-mono-code font-bold text-slate-900"><?= number_format($kpi['containers_yard']) ?> TEU</td>
                         <td><?= number_format($kpi['yard_cap_max']) ?> TEU (16.5 Ha)</td>
                         <td class="font-mono-code font-bold"><?= $kpi['yard_occupancy'] ?>%</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[8.5px]">OPTIMAL (&lt; 75% YOR)</span></td>
+                        <td><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[8.5px]"><?= $kpi['yard_occupancy'] >= 75 ? 'PADAT (>75% YOR)' : 'OPTIMAL (< 75% YOR)' ?></span></td>
                     </tr>
                     <tr>
                         <td class="font-mono-code font-bold text-center">02</td>
-                        <td><strong>Gate Turnaround Time</strong> (ANPR &amp; VGM 80T)</td>
+                        <td><strong>Gate Turnaround Time</strong> (10 Lajur: 6 In / 4 Out)</td>
                         <td class="font-mono-code font-bold text-orange-700"><?= $kpi['gate_turnaround'] ?> Menit (<?= $kpi['total_trucks'] ?> Truk)</td>
                         <td>Target INSA &le; 20.0 Menit</td>
-                        <td class="font-mono-code font-bold">98.0% VBS</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[8.5px]">MEMENUHI SLA INSA</span></td>
+                        <td class="font-mono-code font-bold"><?= $rep_gate_pct ?>% SLA</td>
+                        <td><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[8.5px]"><?= $kpi['total_trucks'] > 0 ? 'MEMENUHI SLA INSA' : 'PLAZA GATE SIAGA' ?></span></td>
                     </tr>
                     <tr>
                         <td class="font-mono-code font-bold text-center">03</td>
-                        <td><strong>Siding Kereta Api Intermodal</strong> (KA 2518)</td>
-                        <td class="font-mono-code font-bold text-[#0170b9]"><?= $kpi['loaded_wagons'] ?> / <?= $kpi['total_wagons'] ?> Gerbong Datar</td>
-                        <td>Jalur S-01 (2 &times; 600m)</td>
+                        <td><strong>Siding Kereta Api Intermodal</strong> (KA 2518 / 2519)</td>
+                        <td class="font-mono-code font-bold text-[#0170b9]"><?= $kpi['loaded_wagons'] ?> / <?= $kpi['total_wagons'] ?> Gerbong (T1: <?= (int)$rep_rail_tracks['t1_loaded'] ?> &bull; T2: <?= (int)$rep_rail_tracks['t2_loaded'] ?>)</td>
+                        <td>Dual Track (2 &times; 450m)</td>
                         <td class="font-mono-code font-bold"><?= $kpi['siding_pct'] ?>% Load</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-300 font-bold text-[8.5px]">SIAGA PEMBERANGKATAN</span></td>
+                        <td><span class="px-1.5 py-0.5 rounded bg-blue-50 text-blue-800 border border-blue-300 font-bold text-[8.5px]"><?= $kpi['loaded_wagons'] > 0 ? 'SIAGA OPERASIONAL KA' : 'TRACK SIAGA' ?></span></td>
                     </tr>
                     <tr>
                         <td class="font-mono-code font-bold text-center">04</td>
@@ -334,23 +345,23 @@ $filter_mode = $_GET['scope'] ?? 'all';
                         <td class="font-mono-code font-bold text-cyan-700"><?= $kpi['reefer_temp'] ?>&deg;C (<?= $kpi['reefer_plugs'] ?> Box)</td>
                         <td>300 Steker Reefer IoT</td>
                         <td class="font-mono-code font-bold"><?= $kpi['reefer_pct'] ?>% Plug</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-300 font-bold text-[8.5px]">HACCP 98.8% TERJAGA</span></td>
+                        <td><span class="px-1.5 py-0.5 rounded bg-cyan-50 text-cyan-800 border border-cyan-300 font-bold text-[8.5px]"><?= $kpi['reefer_plugs'] > 0 ? 'COLD CHAIN AKTIF' : 'PLUG SIAGA 380V' ?></span></td>
                     </tr>
                     <tr>
                         <td class="font-mono-code font-bold text-center">05</td>
-                        <td><strong>Kepatuhan Pabean Bea Cukai</strong> (CEISA 4.0)</td>
-                        <td class="font-mono-code font-bold text-emerald-700"><?= $kpi['customs_cleared'] ?> / <?= $kpi['customs_total'] ?> Box SPPB</td>
-                        <td>Rilis Otomatis &le; 15 Detik</td>
-                        <td class="font-mono-code font-bold"><?= $kpi['customs_pct'] ?>% Clear</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-emerald-50 text-emerald-800 border border-emerald-300 font-bold text-[8.5px]">HOST-TO-HOST AKTIF</span></td>
+                        <td><strong>Kepatuhan Pabean &amp; Smart E-Seal</strong> (CEISA 4.0)</td>
+                        <td class="font-mono-code font-bold <?= $rep_eseal_tamper > 0 ? 'text-rose-700' : 'text-emerald-700' ?>"><?= $kpi['customs_cleared'] ?> / <?= $kpi['customs_total'] ?> SPPB<?= $rep_eseal_tamper > 0 ? (' &bull; ' . $rep_eseal_tamper . ' TAMPER JT701') : '' ?></td>
+                        <td>X-Ray 6 MeV &amp; E-Seal JT701</td>
+                        <td class="font-mono-code font-bold"><?= $rep_green_pct ?>% Hijau</td>
+                        <td><span class="px-1.5 py-0.5 rounded border font-bold text-[8.5px] <?= $rep_eseal_tamper > 0 ? 'bg-rose-50 text-rose-800 border-rose-300' : 'bg-emerald-50 text-emerald-800 border-emerald-300' ?>"><?= $rep_eseal_tamper > 0 ? 'ALARM E-SEAL JT701' : 'HOST-TO-HOST AKTIF' ?></span></td>
                     </tr>
                     <tr>
                         <td class="font-mono-code font-bold text-center">06</td>
-                        <td><strong>Gudang CFS &amp; Realisasi Billing ERP</strong></td>
-                        <td class="font-mono-code font-bold text-slate-900"><?= $kpi['cfs_jobs'] ?> Jobs &bull; Rp <?= number_format($fin['paid_revenue'], 0, ',', '.') ?></td>
-                        <td>Rampa D1–D5 (4.000 m&sup2;)</td>
+                        <td><strong>Gudang LCL (D1–D5) &amp; Billing ERP</strong></td>
+                        <td class="font-mono-code font-bold text-slate-900"><?= $rep_cfs_ramps ?>/5 Rampa &bull; ENV <?= htmlspecialchars($rep_cfs_env) ?>&deg;C &bull; Rp <?= number_format($fin['paid_revenue'], 0, ',', '.') ?></td>
+                        <td>5 Rampa Tanpa Rak (4.000 m&sup2;)</td>
                         <td class="font-mono-code font-bold"><?= $fin['settlement_pct'] ?>% Paid</td>
-                        <td><span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[8.5px]">TERKONSOLIDASI ODOO</span></td>
+                        <td><span class="px-1.5 py-0.5 rounded bg-amber-50 text-amber-800 border border-amber-300 font-bold text-[8.5px]"><?= htmlspecialchars((string)($fin['odoo_status'] ?? 'ODOO STANDBY')) ?></span></td>
                     </tr>
                 </tbody>
             </table>
@@ -373,11 +384,11 @@ $filter_mode = $_GET['scope'] ?? 'all';
                         <span class="text-[8px] bg-blue-100 text-slate-900 px-1.5 py-0.2 rounded font-mono-code">4 ZONA</span>
                     </div>
                     <ul class="space-y-1 text-slate-700">
-                        <li class="flex justify-between"><span>&bull; Z1 Gerbang &amp; VGM 80T:</span><strong>4.2 Ha (Lancar)</strong></li>
-                        <li class="flex justify-between"><span>&bull; Z2 Stacking Blok A–C:</span><strong>16.5 Ha (<?= $kpi['yard_occupancy'] ?>%)</strong></li>
-                        <li class="flex justify-between"><span>&bull; Z3 Gudang CFS LCL:</span><strong>6.8 Ha (<?= $kpi['cfs_jobs'] ?> Jobs)</strong></li>
-                        <li class="flex justify-between"><span>&bull; Z4 Siding KA &amp; Reefer:</span><strong>7.5 Ha (2&times;600m)</strong></li>
-                        <li class="flex justify-between pt-1 border-t border-slate-200 text-[#0170b9]"><span>&bull; Modal Split Kereta:</span><strong>68% Rail (-1.84T CO&sup2;)</strong></li>
+                        <li class="flex justify-between"><span>&bull; Z1 Gerbang 10 Lajur &amp; VGM:</span><strong>4.2 Ha (<?= $kpi['total_trucks'] ?> Truk)</strong></li>
+                        <li class="flex justify-between"><span>&bull; Z2 Stacking Blok A–E:</span><strong>16.5 Ha (<?= $kpi['yard_occupancy'] ?>%)</strong></li>
+                        <li class="flex justify-between"><span>&bull; Z3 Gudang LCL (D1–D5):</span><strong>6.8 Ha (<?= $rep_cfs_ramps ?>/5 Rampa)</strong></li>
+                        <li class="flex justify-between"><span>&bull; Z4 Siding KA &amp; Reefer:</span><strong>7.5 Ha (2&times;450m)</strong></li>
+                        <li class="flex justify-between pt-1 border-t border-slate-200 text-[#0170b9]"><span>&bull; Modal Split Kereta:</span><strong><?= $rep_modal_rail_pct ?>% Rail vs <?= max(0, 100 - $rep_modal_rail_pct) ?>% Truk</strong></li>
                     </ul>
                 </div>
 
@@ -388,7 +399,7 @@ $filter_mode = $_GET['scope'] ?? 'all';
                         <span class="text-[8px] bg-emerald-100 text-emerald-800 px-1.5 py-0.2 rounded font-mono-code">5 GATEWAY</span>
                     </div>
                     <ul class="space-y-1 text-slate-700">
-                        <li class="flex justify-between"><span>&bull; Bea Cukai CEISA 4.0:</span><strong class="font-mono-code text-emerald-700"><?= $latencies['ceisa'] ?> ms (SPPB 92%)</strong></li>
+                        <li class="flex justify-between"><span>&bull; Bea Cukai CEISA 4.0:</span><strong class="font-mono-code <?= $rep_eseal_tamper > 0 ? 'text-rose-700' : 'text-emerald-700' ?>"><?= $latencies['ceisa'] ?> ms (Hijau <?= $rep_green_pct ?>% &bull; E-Seal <?= $rep_eseal_tamper > 0 ? 'TAMPER' : 'OK' ?>)</strong></li>
                         <li class="flex justify-between"><span>&bull; Inaportnet Kemenhub:</span><strong class="font-mono-code text-emerald-700"><?= $latencies['inaport'] ?> ms (Sinkron)</strong></li>
                         <li class="flex justify-between"><span>&bull; KAI Logistik EDI:</span><strong class="font-mono-code text-emerald-700"><?= $latencies['kai_edi'] ?> ms (KA 2518)</strong></li>
                         <li class="flex justify-between"><span>&bull; LoRaWAN Reefer 868MHz:</span><strong class="font-mono-code text-cyan-700"><?= $latencies['lorawan'] ?> ms (SHT40)</strong></li>

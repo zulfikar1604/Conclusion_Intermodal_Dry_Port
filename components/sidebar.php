@@ -9,6 +9,7 @@
 // Hitung indikator operasional real-time untuk badge pemantau di sidebar
 $sb_badges = [
     'customs_hold' => 0,
+    'eseal_tamper' => 0,
     'demurrage'    => 0,
     'pending_inv'  => 0,
     'gate_trucks'  => (int)($db_stats['total_gate_trucks'] ?? 0),
@@ -22,6 +23,9 @@ if (isset($pdo) && $pdo instanceof PDO) {
     try {
         $sb_badges['customs_hold'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM containers WHERE status='in_yard' AND customs_status IN ('DOC_HOLD','RED_LANE_CHECK','RED_LANE','HOLD')"
+        )->fetchColumn();
+        $sb_badges['eseal_tamper'] = (int)$pdo->query(
+            "SELECT COUNT(*) FROM containers WHERE status <> 'gate_out' AND UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%'"
         )->fetchColumn();
         $sb_badges['demurrage'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM containers WHERE status='in_yard' AND gate_in_time IS NOT NULL AND DATEDIFF(NOW(), gate_in_time) > 5"
@@ -142,11 +146,15 @@ $menu_status_badges = [
         'dot' => 'bg-amber-500 animate-pulse',
     ] : null,
     'cfs' => $sb_badges['cfs_jobs'] > 0 ? [
-        'text' => $sb_badges['cfs_jobs'] . ' Job',
+        'text' => $sb_badges['cfs_jobs'] . ' Rampa',
         'class' => 'bg-amber-50/80 text-amber-800 border-amber-200',
-        'dot' => '',
+        'dot' => 'bg-amber-500 animate-pulse',
     ] : null,
-    'customs' => $sb_badges['customs_hold'] > 0 ? [
+    'customs' => ($sb_badges['eseal_tamper'] > 0) ? [
+        'text' => $sb_badges['eseal_tamper'] . ' Seal',
+        'class' => 'bg-rose-50 text-rose-700 border-rose-200',
+        'dot' => 'bg-rose-500 animate-pulse',
+    ] : ($sb_badges['customs_hold'] > 0 ? [
         'text' => $sb_badges['customs_hold'] . ' Hold',
         'class' => 'bg-rose-50 text-rose-700 border-rose-200',
         'dot' => 'bg-rose-500 animate-pulse',
@@ -154,7 +162,7 @@ $menu_status_badges = [
         'text' => 'OK',
         'class' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
         'dot' => 'bg-emerald-500',
-    ],
+    ]),
     'billing' => $sb_badges['pending_inv'] > 0 ? [
         'text' => $sb_badges['pending_inv'] . ' VA',
         'class' => 'bg-amber-50 text-amber-800 border-amber-200',
@@ -300,7 +308,7 @@ $menu_status_badges = [
                 <!-- Daftar Item Menu dalam Zona -->
                 <div class="space-y-1">
                     <?php foreach ($filtered_items as $key => $item):
-                        $is_active = ($page === $key || ($key === 'twin' && $page === 'simulator'));
+                        $is_active = ($page === $key);
                         $badge = $menu_status_badges[$key] ?? null;
                         // Ikon khusus Reefer menggunakan warna es (cyan) agar langsung dikenali
                         $icon_box_idle = ($key === 'reefer')

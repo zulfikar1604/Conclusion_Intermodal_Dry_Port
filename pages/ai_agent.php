@@ -172,10 +172,6 @@ $initTools = array_map(static fn($d) => [
                     class="px-2.5 py-1.5 rounded-lg bg-purple-50 hover:bg-purple-100 border border-purple-200 text-purple-800 text-[11px] font-semibold cursor-pointer">
                     Muat KA 2519
                 </button>
-                <button type="button" onclick="aiSendText('Terbitkan invoice Rp 6500000 untuk jasa khusus terminal pada kontainer MSKU9821450')"
-                    class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 border border-amber-200 text-amber-800 text-[11px] font-semibold cursor-pointer">
-                    Uji HITL Billing (&ge;5Jt)
-                </button>
             </div>
         </div>
 

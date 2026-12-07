@@ -13,10 +13,6 @@ require_once __DIR__ . '/../api/odoo_sync_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) {
     ensure_integration_schema($pdo);
     cidp_ensure_odoo_billing_schema($pdo);
-    // Sinkronisasi 2 arah otomatis (throttled tiap 10 dtk) tanpa perlu menekan tombol
-    if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'GET') {
-        cidp_odoo_auto_sync_if_stale($pdo, 10);
-    }
 }
 
 function formatRupiah($angka){
@@ -59,12 +55,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
                 ? (" Tersinkron otomatis ke Odoo (" . htmlspecialchars($odooRes['odoo_move_name'] ?? $inv_num) . ").")
                 : (" (Catatan Odoo: " . htmlspecialchars($odooRes['error'] ?? 'Antre retry') . ")");
 
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
 
             $billing_alert = [
                 'type' => 'success',
-                'title' => 'Tahap 7 Selesai: Tagihan Terminal Lunas (PAID)',
-                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 5: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
+                'title' => 'Tahap 6 Selesai: Tagihan Terminal Lunas (PAID)',
+                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 4: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
             ];
         } catch (Exception $e) {
             $billing_alert = ['type' => 'error', 'title' => 'Gagal Pembayaran Faktur', 'msg' => $e->getMessage()];
@@ -115,6 +111,7 @@ if (isset($pdo)) {
                     'id'              => $row['id'],
                     'no'              => $row['invoice_number'],
                     'tgl'             => date('Y-m-d', strtotime($row['created_at'])),
+                    'tgl_ts'          => $row['created_at'],
                     'pelanggan'       => $row['customer_name'],
                     'layanan'         => $row['service_type'],
                     'nilai'           => $amt,
@@ -195,10 +192,10 @@ $billing_info = [
             </div>
             <div class="flex items-center gap-1.5 shrink-0">
                 <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-3 py-1.5 rounded-xl bg-[#004b87] hover:bg-[#0170b9] text-white text-xs font-extrabold">
-                    Tahap 5: Lift-On Alat Berat &rarr;
+                    Tahap 4: Lift-On Alat Berat &rarr;
                 </a>
-                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
-                    Tahap 8: Rilis Gate-Out &rarr;
+                <a href="dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel" class="px-3 py-1.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-extrabold">
+                    Tahap 2B: Scan Gate-Out &rarr;
                 </a>
             </div>
         </div>
@@ -332,23 +329,15 @@ $billing_info = [
         <?php endforeach; ?>
     </div>
 
-    <!-- Tab Navigasi (Pill Executive Style Aligned with Sidebar) -->
+    <!-- Tab Navigasi (Fokus Operasional Faktur & Odoo ERP) -->
     <div class="bg-white rounded-xl p-1 border border-slate-200/80 shadow-2xs mb-2.5 flex items-center gap-1 overflow-x-auto">
         <button type="button" onclick="switchBillingTab('tab-monitor')" id="btn-tab-monitor" class="tab-btn active px-2.5 py-1.5 rounded-lg text-[11.5px] font-bold bg-[#d9531e] text-white shadow-xs whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-monitor">
             <i class="fa-solid fa-file-lines text-[11px]"></i>
             <span>Daftar Faktur &amp; Invoice</span>
         </button>
-        <button type="button" onclick="switchBillingTab('tab-kalkulator')" id="btn-tab-kalkulator" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-kalkulator">
-            <i class="fa-solid fa-calculator text-[11px]"></i>
-            <span>Kalkulator Tarif</span>
-        </button>
         <button type="button" onclick="switchBillingTab('tab-odoo')" id="btn-tab-odoo" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-odoo">
             <i class="fa-solid fa-server text-[11px]"></i>
             <span>Integrasi Odoo ERP</span>
-        </button>
-        <button type="button" onclick="switchBillingTab('tab-laporan')" id="btn-tab-laporan" class="tab-btn px-2.5 py-1.5 rounded-lg text-[11.5px] font-medium text-slate-600 hover:bg-slate-100 whitespace-nowrap flex items-center space-x-1.5 cursor-pointer" data-target="tab-laporan">
-            <i class="fa-solid fa-chart-pie text-[11px]"></i>
-            <span>Laporan &amp; Aging</span>
         </button>
     </div>
 
@@ -386,7 +375,7 @@ $billing_info = [
                         <tr class="bg-slate-50 text-slate-500 text-[9.5px] font-bold uppercase tracking-wider border-b border-slate-200/80">
                             <th class="px-2.5 py-1.5 text-center w-10">No</th>
                             <th class="px-3 py-1.5">No. Invoice &amp; Kontainer</th>
-                            <th class="px-3 py-1.5">Tanggal</th>
+                            <th class="px-3 py-1.5 whitespace-nowrap">Waktu (WIB)</th>
                             <th class="px-3 py-1.5">Pelanggan</th>
                             <th class="px-3 py-1.5">Jenis Layanan</th>
                             <th class="px-3 py-1.5 text-right">Nilai (IDR)</th>
@@ -415,7 +404,13 @@ $billing_info = [
                                     </span>
                                 <?php endif; ?>
                             </td>
-                            <td class="px-3 py-1.5 text-slate-600 text-[11px] whitespace-nowrap"><?= date('d M Y', strtotime($inv['tgl'])) ?></td>
+                            <td class="px-3 py-1.5 text-slate-600 text-[11px] whitespace-nowrap font-mono">
+                                <?php $invTsRaw = $inv['tgl_ts'] ?? ($inv['created_at'] ?? null); ?>
+                                <div><?= $invTsRaw ? date('d/m H:i:s', strtotime($invTsRaw)) . ' WIB' : date('d M Y', strtotime($inv['tgl'])) ?></div>
+                                <?php if (!empty($inv['paid_at'])): ?>
+                                    <div class="text-[10px] font-bold text-emerald-700 mt-0.5">Lunas: <?= date('d/m H:i:s', strtotime($inv['paid_at'])) ?> WIB</div>
+                                <?php endif; ?>
+                            </td>
                             <td class="px-3 py-1.5 font-bold text-slate-800"><?= $inv['pelanggan'] ?></td>
                             <td class="px-3 py-1.5 text-slate-500 text-[11px]"><?= $inv['layanan'] ?></td>
                             <td class="px-3 py-1.5 text-right font-extrabold text-slate-900 font-mono"><?= formatRupiah($inv['nilai']) ?></td>
@@ -429,7 +424,7 @@ $billing_info = [
                                 </div>
                             </td>
                             <td class="px-3 py-1.5 text-center whitespace-nowrap">
-                                <div class="flex items-center justify-center space-x-1">
+                                <div class="cidp-cell-actions inline-flex items-center justify-center gap-1 whitespace-nowrap" data-align="center">
                                     <button onclick="openInvoiceModal('<?= $inv['no'] ?>', '<?= htmlspecialchars(addslashes($inv['pelanggan'])) ?>', <?= $inv['nilai'] ?>, '<?= $inv['status'] ?>')" class="w-6 h-6 rounded-md bg-blue-50 text-blue-600 hover:bg-[#0170b9] hover:text-white transition-colors flex items-center justify-center shadow-2xs cursor-pointer" title="Lihat Rincian Faktur ERP">
                                         <i class="fa-solid fa-eye text-[10px]"></i>
                                     </button>
@@ -463,97 +458,7 @@ $billing_info = [
         </div>
     </div>
 
-    <!-- Konten Tab 2: Kalkulator Tarif -->
-    <div id="tab-kalkulator" class="tab-content hidden">
-        <div class="bg-white rounded-xl shadow-2xs border border-slate-200/80 p-3.5">
-            <h3 class="text-[12.5px] font-extrabold text-slate-900 mb-3 border-b border-slate-100 pb-2 flex items-center">
-                <i class="fa-solid fa-calculator text-orange-600 mr-2 text-[11px]"></i>Kalkulator Tarif Jasa Pelabuhan Kering
-            </h3>
-            
-            <div class="grid grid-cols-1 lg:grid-cols-3 gap-4">
-                <div class="lg:col-span-2 space-y-3">
-                    <div class="grid grid-cols-1 sm:grid-cols-2 gap-3">
-                        <div>
-                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Jenis Kontainer</label>
-                            <select id="calc-tipe" class="w-full border border-slate-200 rounded-lg p-1.5 text-[11.5px] bg-white text-slate-800 focus:ring-1 focus:ring-orange-500 focus:border-orange-500" onchange="calculateTariff()">
-                                <option value="20GP">20' General Purpose (GP)</option>
-                                <option value="40GP">40' General Purpose (GP)</option>
-                                <option value="40HC">40' High Cube (HC)</option>
-                                <option value="20RF">20' Reefer (RF)</option>
-                                <option value="40RF">40' Reefer (RF)</option>
-                            </select>
-                        </div>
-                        <div>
-                            <label class="block text-[11px] font-bold text-slate-700 mb-1">Masa Penumpukan (Hari)</label>
-                            <input type="number" id="calc-hari" value="5" min="1" class="w-full border border-slate-200 rounded-lg p-1.5 text-[11.5px] bg-white text-slate-800 focus:ring-1 focus:ring-orange-500 focus:border-orange-500" onchange="calculateTariff()" onkeyup="calculateTariff()">
-                        </div>
-                    </div>
-                    
-                    <div class="space-y-2">
-                        <label class="block text-[11px] font-bold text-slate-700">Layanan Tambahan</label>
-                        
-                        <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
-                            <input type="checkbox" id="calc-lolo" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()" checked>
-                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Jasa Bongkar Muat (Lift-On/Lift-Off)</span>
-                        </label>
-
-                        <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
-                            <input type="checkbox" id="calc-strip" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()">
-                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Jasa Stripping / Stuffing</span>
-                        </label>
-                        
-                        <label class="flex items-center p-2 border border-slate-200 rounded-lg hover:bg-orange-50/30 cursor-pointer transition-colors bg-white">
-                            <input type="checkbox" id="calc-customs" class="w-3.5 h-3.5 text-orange-600 rounded focus:ring-orange-500" onchange="calculateTariff()">
-                            <span class="ml-2.5 text-[11.5px] font-bold text-slate-800">Customs Clearance Fee</span>
-                        </label>
-                    </div>
-                </div>
-                
-                <div class="bg-slate-50/70 rounded-xl border border-slate-200/80 p-3.5 flex flex-col justify-between">
-                    <div>
-                        <h4 class="text-[10px] font-bold text-slate-400 uppercase tracking-widest mb-2.5">Rincian Estimasi Biaya</h4>
-                        <div class="space-y-2 text-[11.5px]">
-                            <div class="flex justify-between text-slate-600">
-                                <span>Penumpukan (<span id="out-hari">5</span> hari)</span>
-                                <span id="out-penumpukan" class="font-bold text-slate-900 font-mono">Rp 0</span>
-                            </div>
-                            <div class="flex justify-between text-slate-600">
-                                <span>Lift-On / Lift-Off</span>
-                                <span id="out-lolo" class="font-bold text-slate-900 font-mono">Rp 0</span>
-                            </div>
-                            <div class="flex justify-between text-slate-600">
-                                <span>Stripping / Stuffing</span>
-                                <span id="out-strip" class="font-bold text-slate-900 font-mono">Rp 0</span>
-                            </div>
-                            <div class="flex justify-between text-slate-600">
-                                <span>Customs Clearance</span>
-                                <span id="out-customs" class="font-bold text-slate-900 font-mono">Rp 0</span>
-                            </div>
-                            <div class="border-t border-slate-200 pt-2 flex justify-between text-slate-800 font-bold">
-                                <span>Subtotal</span>
-                                <span id="out-subtotal" class="font-mono">Rp 0</span>
-                            </div>
-                            <div class="flex justify-between text-slate-500 text-[10px]">
-                                <span>PPN (11%)</span>
-                                <span id="out-ppn" class="font-mono">Rp 0</span>
-                            </div>
-                        </div>
-                    </div>
-                    <div class="mt-4 pt-3 border-t-2 border-dashed border-slate-300">
-                        <div class="flex justify-between items-center mb-3">
-                            <span class="text-[11px] font-bold text-slate-700 uppercase tracking-wider">TOTAL BIAYA</span>
-                            <span id="out-total" class="text-base font-extrabold text-orange-600 font-mono">Rp 0</span>
-                        </div>
-                        <button onclick="createDraftInvoiceFromCalc()" class="w-full py-1.5 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11.5px] font-bold rounded-lg transition-all shadow-xs cursor-pointer">
-                            <i class="fa-solid fa-file-invoice mr-1.5"></i>Buat Draft Invoice
-                        </button>
-                    </div>
-                </div>
-            </div>
-        </div>
-    </div>
-
-    <!-- Konten Tab 3: Integrasi Odoo -->
+    <!-- Konten Tab 2: Integrasi Odoo -->
     <div id="tab-odoo" class="tab-content hidden">
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-3">
             <div class="lg:col-span-1 space-y-3">
@@ -802,117 +707,6 @@ $billing_info = [
             </div>
         </div>
     </div>
-
-    <!-- Konten Tab 4: Laporan & Aging -->
-    <div id="tab-laporan" class="tab-content hidden">
-        <div class="grid grid-cols-1 lg:grid-cols-2 gap-3">
-            <!-- Aging Report -->
-            <div class="bg-white rounded-xl shadow-2xs border border-slate-200/80 p-3.5">
-                <h3 class="text-[12px] font-extrabold text-slate-900 mb-2.5 flex items-center"><i class="fa-solid fa-chart-bar text-orange-600 mr-2 text-[11px]"></i>Account Receivable Aging Report</h3>
-                <div class="overflow-x-auto">
-                    <table class="w-full text-left border-collapse text-[11px]">
-                        <thead>
-                            <tr class="bg-slate-50 text-slate-500 text-[9.5px] font-bold uppercase tracking-wider border-b border-slate-200/80">
-                                <th class="px-2.5 py-1.5">Kategori Umur</th>
-                                <th class="px-2.5 py-1.5 text-right">Jumlah (IDR)</th>
-                                <th class="px-2.5 py-1.5 text-center">% Total</th>
-                            </tr>
-                        </thead>
-                        <tbody class="text-slate-700 divide-y divide-slate-100">
-                            <tr>
-                                <td class="px-2.5 py-1 flex items-center"><span class="w-2 h-2 rounded-full bg-emerald-500 mr-1.5"></span>Current (Belum Jatuh Tempo)</td>
-                                <td class="px-2.5 py-1 text-right font-bold text-slate-900 font-mono">Rp 648.250.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-500">70.2%</td>
-                            </tr>
-                            <tr>
-                                <td class="px-2.5 py-1 flex items-center"><span class="w-2 h-2 rounded-full bg-yellow-400 mr-1.5"></span>1 - 30 Hari</td>
-                                <td class="px-2.5 py-1 text-right font-bold text-slate-900 font-mono">Rp 125.000.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-500">13.5%</td>
-                            </tr>
-                            <tr>
-                                <td class="px-2.5 py-1 flex items-center"><span class="w-2 h-2 rounded-full bg-orange-500 mr-1.5"></span>31 - 60 Hari</td>
-                                <td class="px-2.5 py-1 text-right font-bold text-slate-900 font-mono">Rp 85.500.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-500">9.2%</td>
-                            </tr>
-                            <tr>
-                                <td class="px-2.5 py-1 flex items-center"><span class="w-2 h-2 rounded-full bg-red-500 mr-1.5"></span>61 - 90 Hari</td>
-                                <td class="px-2.5 py-1 text-right font-bold text-slate-900 font-mono">Rp 45.000.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-500">4.9%</td>
-                            </tr>
-                            <tr>
-                                <td class="px-2.5 py-1 flex items-center"><span class="w-2 h-2 rounded-full bg-red-800 mr-1.5"></span>> 90 Hari</td>
-                                <td class="px-2.5 py-1 text-right font-bold text-slate-900 font-mono">Rp 20.000.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-500">2.2%</td>
-                            </tr>
-                            <tr class="bg-slate-50 font-bold border-t border-slate-200/80">
-                                <td class="px-2.5 py-1 text-right text-slate-700">TOTAL PIUTANG</td>
-                                <td class="px-2.5 py-1 text-right text-orange-600 font-mono font-extrabold">Rp 923.750.000</td>
-                                <td class="px-2.5 py-1 text-center text-slate-700">100%</td>
-                            </tr>
-                        </tbody>
-                    </table>
-                </div>
-            </div>
-
-            <!-- Revenue Breakdown -->
-            <div class="bg-white rounded-xl shadow-2xs border border-slate-200/80 p-3.5">
-                <h3 class="text-[12px] font-extrabold text-slate-900 mb-2.5 flex items-center"><i class="fa-solid fa-pie-chart text-orange-600 mr-2 text-[11px]"></i>Distribusi Pendapatan (Bulan Ini)</h3>
-                
-                <div class="space-y-2">
-                    <div>
-                        <div class="flex justify-between text-[11px] mb-0.5">
-                            <span class="font-bold text-slate-700">Jasa Penumpukan (Storage)</span>
-                            <span class="font-extrabold text-slate-900 font-mono">45%</span>
-                        </div>
-                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div class="bg-orange-500 h-1.5 rounded-full" style="width: 45%"></div>
-                        </div>
-                    </div>
-                    <div>
-                        <div class="flex justify-between text-[11px] mb-0.5">
-                            <span class="font-bold text-slate-700">Lift-On / Lift-Off</span>
-                            <span class="font-extrabold text-slate-900 font-mono">25%</span>
-                        </div>
-                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div class="bg-[#0170b9] h-1.5 rounded-full" style="width: 25%"></div>
-                        </div>
-                    </div>
-                    <div>
-                        <div class="flex justify-between text-[11px] mb-0.5">
-                            <span class="font-bold text-slate-700">Stripping / Stuffing</span>
-                            <span class="font-extrabold text-slate-900 font-mono">15%</span>
-                        </div>
-                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div class="bg-sky-500 h-1.5 rounded-full" style="width: 15%"></div>
-                        </div>
-                    </div>
-                    <div>
-                        <div class="flex justify-between text-[11px] mb-0.5">
-                            <span class="font-bold text-slate-700">Customs Clearance</span>
-                            <span class="font-extrabold text-slate-900 font-mono">10%</span>
-                        </div>
-                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div class="bg-emerald-500 h-1.5 rounded-full" style="width: 10%"></div>
-                        </div>
-                    </div>
-                    <div>
-                        <div class="flex justify-between text-[11px] mb-0.5">
-                            <span class="font-bold text-slate-700">Reefer &amp; Lainnya</span>
-                            <span class="font-extrabold text-slate-900 font-mono">5%</span>
-                        </div>
-                        <div class="w-full bg-slate-100 rounded-full h-1.5 overflow-hidden">
-                            <div class="bg-teal-400 h-1.5 rounded-full" style="width: 5%"></div>
-                        </div>
-                    </div>
-                </div>
-                
-                <div class="mt-3 p-2 bg-orange-50/50 rounded-lg text-center border border-orange-200/60">
-                    <span class="block text-[9.5px] text-orange-700 font-bold uppercase tracking-wider mb-0.5">Prediksi Akhir Bulan</span>
-                    <span class="block text-[14px] font-extrabold text-slate-900 font-mono">Rp 3.550.000.000 <i class="fa-solid fa-arrow-trend-up text-emerald-500 text-xs ml-1"></i></span>
-                </div>
-            </div>
-        </div>
-    </div>
 </div>
 
 <!-- Modal Detail Invoice -->
@@ -1091,39 +885,6 @@ $billing_info = [
         return new Intl.NumberFormat('id-ID', { style: 'currency', currency: 'IDR', minimumFractionDigits: 0 }).format(angka);
     }
 
-    function calculateTariff() {
-        const tipe = document.getElementById('calc-tipe').value;
-        const hari = parseInt(document.getElementById('calc-hari').value) || 0;
-        
-        const isLolo = document.getElementById('calc-lolo').checked;
-        const isStrip = document.getElementById('calc-strip').checked;
-        const isCustoms = document.getElementById('calc-customs').checked;
-
-        const base = tarif[tipe];
-        
-        const cost_penumpukan = base.storage * hari;
-        const cost_lolo = isLolo ? base.lolo * 2 : 0; // In and Out
-        const cost_strip = isStrip ? base.strip : 0;
-        const cost_customs = isCustoms ? customs_fee : 0;
-
-        const subtotal = cost_penumpukan + cost_lolo + cost_strip + cost_customs;
-        const ppn = subtotal * 0.11;
-        const total = subtotal + ppn;
-
-        document.getElementById('out-hari').textContent = hari;
-        document.getElementById('out-penumpukan').textContent = formatIDR(cost_penumpukan);
-        document.getElementById('out-lolo').textContent = formatIDR(cost_lolo);
-        document.getElementById('out-strip').textContent = formatIDR(cost_strip);
-        document.getElementById('out-customs').textContent = formatIDR(cost_customs);
-        
-        document.getElementById('out-subtotal').textContent = formatIDR(subtotal);
-        document.getElementById('out-ppn').textContent = formatIDR(ppn);
-        document.getElementById('out-total').textContent = formatIDR(total);
-    }
-
-    // Init calculation
-    document.addEventListener('DOMContentLoaded', calculateTariff);
-
     // Modal Logic & Official Print System
     let currentInvoiceData = null;
 
@@ -1171,7 +932,7 @@ $billing_info = [
 
     function printCurrentInvoice() {
         if (!currentInvoiceData) return;
-        const invNo = encodeURIComponent(currentInvoiceData.number || currentInvoiceData.invoiceNumber || '');
+        const invNo = encodeURIComponent(currentInvoiceData.no || currentInvoiceData.number || '');
         const ctr = encodeURIComponent(currentInvoiceData.containerNumber || '');
         window.open(`document.php?type=invoice&no=${invNo}&container=${ctr}&autoprint=1`, '_blank');
     }
@@ -1179,23 +940,6 @@ $billing_info = [
     function closeInvoiceModal() {
         document.getElementById('invoiceModal').classList.add('hidden');
         document.getElementById('invoiceModal').classList.remove('flex');
-    }
-
-    function createDraftInvoiceFromCalc() {
-        const tipe = document.getElementById('calc-tipe')?.value || '20GP';
-        const hari = document.getElementById('calc-hari')?.value || '3';
-        const totalText = document.getElementById('out-total')?.textContent || 'Rp 0';
-        
-        // Parse numeric total dari hasil kalkulasi
-        const totalNum = parseInt(totalText.replace(/[^0-9]/g, '')) || 850000;
-        const now = new Date();
-        const yearMonth = now.getFullYear() + String(now.getMonth() + 1).padStart(2, '0');
-        const randomId = Math.floor(1000 + Math.random() * 9000);
-        const invNo = 'INV-' + yearMonth + '-' + randomId;
-        const custName = 'PT Shipper Nusantara (Simulasi Peti ' + tipe + ', ' + hari + ' Hari)';
-        
-        // Buka modal invoice resmi dengan stempel dan opsi cetak
-        openInvoiceModal(invNo, custName, totalNum, 'Menunggu');
     }
 
     // -------------------------------------------------------------------------
@@ -1370,7 +1114,7 @@ $billing_info = [
         }
     }
 
-    // URL Deep-Linking Initializer
+    // URL Deep-Linking Initializer & Sync Odoo Non-Blocking Latar Belakang
     setTimeout(() => {
         try {
             const urlParams = new URLSearchParams(window.location.search);
@@ -1383,5 +1127,6 @@ $billing_info = [
                 }
             }
         } catch(e) {}
-    }, 200);
+        fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' }).catch(() => {});
+    }, 350);
 </script>

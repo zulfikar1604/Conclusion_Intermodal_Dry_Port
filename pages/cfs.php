@@ -54,7 +54,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                     ORDER BY (c.status = 'in_transit') DESC, c.id DESC
                     LIMIT 1")->fetch(PDO::FETCH_ASSOC);
                 if (!$autoRow) {
-                    throw new Exception('Tidak ada antrean truk/kontainer LCL di lapangan. Silakan masukkan truk LCL dari Appointment Truk -> Gate-In terlebih dahulu.');
+                    throw new Exception('Tidak ada antrean truk/kontainer LCL di lapangan. Silakan pindai masuk truk LCL dari Pre-Advice -> Kamera Scan Gate terlebih dahulu.');
                 }
                 $ctr_num   = strtoupper((string)$autoRow['container_number']);
                 $plate     = $plate !== '' ? $plate : strtoupper((string)$autoRow['auto_plate']);
@@ -77,7 +77,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                 'total_weight_kg'   => $weight,
                 'source'            => 'Sensor Ultrasonik HW-06 Rampa',
             ]);
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             $action_alert = [
                 'type'  => 'success',
                 'title' => "Rampa {$res['dock_ramp']} Aktif Otomatis ({$res['mode_label']})",
@@ -114,7 +114,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
                 'source'            => 'Panggilan Ambil Kargo LCL (HW-06 Rampa)',
             ]);
             $pdo->prepare("UPDATE cfs_pallets SET status = 'STAGING_OUT' WHERE id = ?")->execute([$pRow['id']]);
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             $action_alert = [
                 'type'  => 'success',
                 'title' => "Truk Pengambil Sandar di Rampa {$res['dock_ramp']} (AMBIL LCL)",
@@ -124,12 +124,12 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
             $job_id    = (int)($_POST['job_id'] ?? 0);
             $dock_ramp = strtoupper(trim((string)($_POST['dock_ramp'] ?? '')));
             $done      = cidp_cfs_complete_job_unified($pdo, $job_id, $dock_ramp !== '' ? $dock_ramp : null);
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             $modeDone = ($done['job_type'] === 'STRIPPING') ? 'Bongkar LCL' : 'Ambil LCL';
             $action_alert = [
                 'type'  => 'success',
                 'title' => "Selesai {$modeDone} di Rampa {$done['dock_ramp']} — Truk Siap Gate-Out",
-                'msg'   => "Job <strong>{$done['job_number']}</strong> tuntas &amp; Rampa <strong>{$done['dock_ramp']}</strong> kembali kosong (Siaga).{$done['extra_desc']} <a href='dashboard.php?page=gate#gateTriggerSection' class='underline font-extrabold ml-1'>Buka Tahap 8: Trigger Gate-Out &rarr;</a>"
+                'msg'   => "Job <strong>{$done['job_number']}</strong> tuntas &amp; Rampa <strong>{$done['dock_ramp']}</strong> kembali kosong (Siaga).{$done['extra_desc']} <a href='dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel' class='underline font-extrabold ml-1'>Buka Kamera Scan Gate-Out &rarr;</a>"
             ];
         } elseif ($cfs_action === 'weigh_add_cargo') {
             $ctr_orig  = strtoupper(trim((string)($_POST['container_origin'] ?? '')));
@@ -147,7 +147,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
                 VALUES ('FLOOR_SCALE_WEIGH', ?, ?, 'CFS', 'HW-21 Scale 3T & HW-19 Barcode', ?, NOW())")
                 ->execute([$ctr_orig ?: $sscc, $cfsEqId, "Timbangan HW-21 & Scan HW-19 mencatat kargo LCL {$sscc} ({$commodity}, {$cartons} koli, {$weight} kg, {$cbm} CBM) berstatus Siap Diambil."]);
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             $action_alert = [
                 'type'  => 'success',
                 'title' => 'Kargo LCL Ditimbang (HW-21) & Siap Diambil',
@@ -159,7 +159,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['cfs_action
             $pdo->prepare("INSERT INTO yard_events (event_type, to_block, operator_name, notes, created_at)
                 VALUES ('CFS_ENV_TELEMETRY', 'CFS', 'ENV-01 LoRaWAN SHT40', ?, NOW())")
                 ->execute(["Sensor suhu & kelembaban Gudang LCL: {$temp}°C, {$hum}% RH (Aman)."]);
-            get_live_twin_state($pdo, true);
+            cidp_invalidate_live_twin_cache();
             $action_alert = [
                 'type'  => 'success',
                 'title' => 'Sensor Lingkungan Gudang LCL (ENV-01) Terbaca',
@@ -335,12 +335,6 @@ foreach ($dock_status as $dk => $dv) {
                     <span class="px-1.5 py-0.5 rounded text-[9px] font-bold bg-blue-50 text-[#0170b9] border border-blue-200">
                         <?= htmlspecialchars($cfsEqId . ' • ' . $cfsOpNm) ?>
                     </span>
-                    <form method="POST" class="inline">
-                        <input type="hidden" name="cfs_action" value="ping_env">
-                        <button type="submit" class="px-1.5 py-0.5 rounded text-[9px] font-mono font-bold bg-slate-100 hover:bg-emerald-50 text-slate-700 border border-slate-200 cursor-pointer" title="Klik untuk uji sensor suhu & kelembaban ENV-01 SHT40">
-                            <i class="fa-solid fa-temperature-half text-emerald-600 mr-0.5"></i>ENV-01: <?= htmlspecialchars($env_temp_disp) ?>°C / <?= htmlspecialchars($env_hum_disp) ?>%
-                        </button>
-                    </form>
                 </div>
             </div>
         </div>
@@ -446,8 +440,8 @@ foreach ($dock_status as $dk => $dv) {
                 </div>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
-                <a href="dashboard.php?page=trucking" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">Tahap 2: Jadwal Truk</a>
-                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 3 / 8: Gate-In &amp; Out &rarr;</a>
+                <a href="dashboard.php?page=trucking" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">Milestone Truk</a>
+                <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 2: Kamera Gate (IN / OUT) &rarr;</a>
             </div>
         </div>
     </div>
@@ -608,13 +602,14 @@ foreach ($dock_status as $dk => $dv) {
                         <th class="py-2.5 px-3">Barang &amp; Penerima (Consignee)</th>
                         <th class="py-2.5 px-3 text-right">Koli / Berat / CBM</th>
                         <th class="py-2.5 px-3 text-center">Status di Gudang</th>
-                        <th class="py-2.5 px-3 text-right">Pengambilan / Label</th>
+                        <th class="py-2.5 px-3 whitespace-nowrap">Waktu Catat (WIB)</th>
+                        <th class="py-2.5 px-3 text-right whitespace-nowrap">Pengambilan / Label</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     <?php if (empty($cfs_pallets)): ?>
                     <tr>
-                        <td colspan="7" class="py-8 text-center text-slate-500">
+                        <td colspan="8" class="py-8 text-center text-slate-500">
                             Belum ada kargo LCL tersimpan di gudang. Selesaikan bongkar di Rampa D1–D5 atau klik <strong>+ Timbang Kargo (HW-21)</strong> di atas.
                         </td>
                     </tr>
@@ -653,8 +648,13 @@ foreach ($dock_status as $dk => $dv) {
                                 <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold bg-emerald-50 text-emerald-700 border border-emerald-200">SIAP DIAMBIL</span>
                             <?php endif; ?>
                         </td>
+                        <td class="py-2.5 px-3 whitespace-nowrap font-mono text-[10.5px]">
+                            <?php $cfsTsRaw = $p['created_at'] ?? ($p['entry_date'] ?? null); ?>
+                            <div class="font-bold text-slate-700"><?= $cfsTsRaw ? date('d/m H:i:s', strtotime($cfsTsRaw)) . ' WIB' : '-' ?></div>
+                            <div class="text-[9.5px] <?= $isOut ? 'text-emerald-700 font-bold' : 'text-slate-400' ?>"><?= $isOut ? 'Status: Dispatched' : 'Staging Gudang LCL' ?></div>
+                        </td>
                         <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                            <div class="inline-flex items-center gap-1">
+                            <div class="cidp-cell-actions inline-flex items-center gap-1" data-align="right">
                                 <?php if (!$isOut && !$isLoadingRamp): ?>
                                 <form method="POST" class="inline">
                                     <input type="hidden" name="cfs_action" value="pickup_cargo_ramp">
@@ -666,8 +666,8 @@ foreach ($dock_status as $dk => $dv) {
                                 <?php elseif ($isLoadingRamp): ?>
                                 <span class="text-[10px] font-bold text-cyan-700 mr-1">Klik Selesai di Kartu Rampa &uarr;</span>
                                 <?php else: ?>
-                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">
-                                    Cek Gate-Out &rarr;
+                                <a href="dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10px] font-bold">
+                                    Scan Gate-Out &rarr;
                                 </a>
                                 <?php endif; ?>
                                 <button type="button" onclick="showGs1LabelModal('<?= htmlspecialchars($p['pallet_sscc'], ENT_QUOTES) ?>', '<?= htmlspecialchars($p['commodity_name'] ?? '', ENT_QUOTES) ?>', '<?= htmlspecialchars($p['consignee'] ?? '', ENT_QUOTES) ?>', '<?= (int)($p['carton_count'] ?? 0) ?>', '<?= (float)($p['gross_weight_kg'] ?? 0) ?>')" class="w-7 h-7 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-600 inline-flex items-center justify-center text-xs cursor-pointer" title="Cetak Label Barcode GS1">
@@ -893,8 +893,8 @@ function printCurrentGs1Label() {
     const weight = document.getElementById('lblWeight')?.textContent.trim() || '';
     if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printGS1Label === 'function') {
         CIDPPrint.printGS1Label({ sscc, consignee, commodity, rack: 'GUDANG-LCL', cartons, weight });
-    } else {
-        window.print();
+    } else if (window.cidpToast) {
+        window.cidpToast('Modul Cetak Belum Siap', 'Pastikan print-engine dimuat sebelum mencetak label GS1.', 'warning');
     }
 }
 
@@ -927,8 +927,8 @@ function exportCfsExcel() {
 }
 
 function printCfsRekap() {
-    if (typeof CIDPPrint === 'undefined') {
-        window.print();
+    if (typeof CIDPPrint === 'undefined' || typeof CIDPPrint.printTableReport !== 'function') {
+        window.open('document.php?type=cfs_tally&autoprint=1', '_blank');
         return;
     }
     const headers = ['SSCC-18', 'Ex-Kontainer', 'Komoditas', 'Consignee', 'Koli', 'Berat (kg)', 'Status'];

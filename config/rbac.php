@@ -79,7 +79,7 @@ if (!function_exists('cidp_role_catalog')) {
             'dispatcher' => [
                 'label' => 'Dispatcher Armada & Rel',
                 'badge' => 'bg-amber-100 text-amber-800 border-amber-200',
-                'desc'  => 'Mengatur Appointment Truk, Armada Langsir, Jadwal Kereta Intermodal, dan Gate Check-In.',
+                'desc'  => 'Memantau Milestone Truk, Armada Langsir, Jadwal Kereta Intermodal, dan Kamera Barcode Gate.',
                 'menus' => ['beranda', 'twin', 'simulator', 'trucking', 'intermodal', 'gate', 'kontainer', 'scanner'],
                 'caps'  => ['dispatch_ops', 'gate_ops'],
             ],
@@ -100,7 +100,7 @@ if (!function_exists('cidp_role_catalog')) {
             'driver' => [
                 'label' => 'Pengemudi / Mitra Truk',
                 'badge' => 'bg-amber-50 text-amber-800 border-amber-200',
-                'desc'  => 'Melihat jadwal appointment truk, status gate, dan kode tracking kontainer.',
+                'desc'  => 'Melihat milestone perjalanan truk, status gate, dan kode tracking kontainer.',
                 'menus' => ['beranda', 'trucking', 'kontainer', 'scanner', 'simulator'],
                 'caps'  => ['dispatch_ops'],
             ],

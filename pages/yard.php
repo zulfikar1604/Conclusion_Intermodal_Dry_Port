@@ -14,13 +14,13 @@ $yard_info = [
     'status' => 'Matriks YMS Real-Time & RTK Terintegrasi'
 ];
 
-// Data KPI Yard Lapangan 15 Ha
+// Data KPI Yard Lapangan 16.5 Ha (Blok A-E, kapasitas desain 12.500 TEU)
 $yard_kpis = [
     [
         'label' => 'Kapasitas Yard',
-        'val' => '15.000',
+        'val' => '12.500',
         'unit' => 'TEUs',
-        'sub' => 'Yard 15 Hektar',
+        'sub' => 'Yard 16.5 Hektar',
         'icon' => 'fa-cubes-stacked',
         'color' => 'blue'
     ],
@@ -114,7 +114,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
                     ->execute([$equip_id, $operator, $ctr_num]);
                 accrue_billing($pdo, $ctr_num, "Relokasi Yard ($from_block -> {$val['block']})", 'lolo_amount', 200000);
 
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
 
                 $warnNote = !empty($val['gravity_warning']) ? (' <br><span class="text-amber-700 font-semibold">' . htmlspecialchars($val['gravity_warning']) . '</span>') : '';
                 $yard_alert = [
@@ -168,7 +168,7 @@ if (isset($pdo)) {
         $stmtC = $pdo->query("SELECT * FROM containers WHERE status = 'in_yard' ORDER BY id ASC");
         $rawYard = $stmtC->fetchAll(PDO::FETCH_ASSOC);
         $db_all_containers = $rawYard;
-        $validCyBlocks = array_keys(yard_block_catalog());
+        $validCyBlocks = array_values(array_diff(array_keys(yard_block_catalog()), ['CFS']));
 
         if (true || !empty($rawYard)) {
             $yard_containers = [];
@@ -229,7 +229,7 @@ if (isset($pdo)) {
             if (true || !empty($live_mapped)) {
                 $yard_containers = $live_mapped;
                 $__teu = 0; foreach ($yard_containers as $__yc) { $__teu += (strpos($__yc['iso'] ?? '', '22') === 0 ? 1 : 2); }
-                $yard_kpis[1]['val'] = round(($__teu / 15000) * 100, 2) . '%';
+                $yard_kpis[1]['val'] = number_format(round(($__teu / 12500) * 100, 2), 2, ',', '.') . '%';
                 $yard_kpis[1]['unit'] = '(' . $__teu . ' TEUs)';
 
                 // SSoT KPI dinamis: CRP Reshuffle Ratio, Rata-rata Dwell Time & Armada MHE dari MySQL
@@ -277,7 +277,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
                             (SELECT p.target_block FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
                             '') AS pref_block
             FROM containers c
-            WHERE c.status IN ('in_transit', 'on_rail')
+            WHERE (c.status = 'in_transit' OR (c.status = 'on_rail' AND COALESCE(c.flow_direction,'IMPORT_FULL') NOT LIKE 'EXPORT%' AND COALESCE(c.lifecycle_state,'') <> 'LOADED_TO_RAIL_TRUCK'))
             ORDER BY c.id DESC
         ");
         foreach ($stmtPutQ->fetchAll(PDO::FETCH_ASSOC) as $pq) {
@@ -362,7 +362,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             </a>
             <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5">
                 <i class="fa-solid fa-dolly text-amber-300 text-[10px]"></i>
-                <span>Ke Tahap 5: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
+                <span>Ke Tahap 4: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
             </a>
             <button onclick="openModalYardRelocate()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
                 <i class="fa-solid fa-arrows-up-down-left-right text-[10px]"></i>
@@ -408,7 +408,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             </div>
             <div class="flex items-center gap-1.5 text-[11px]">
                 <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold flex items-center gap-1.5">
-                    <span>Tahap 5: Buka Alat Berat (Work Order)</span>
+                    <span>Tahap 4: Buka Alat Berat (Work Order)</span>
                     <span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono text-[9.5px]"><?= count($slot_assigned_rows) ?></span>
                     <i class="fa-solid fa-arrow-right text-[9px]"></i>
                 </a>
@@ -426,9 +426,15 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     </span>
                 <?php endforeach; ?>
             </div>
-            <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
-                Eksekusi di Alat Berat &rarr;
-            </a>
+            <div class="flex flex-wrap items-center gap-1.5 shrink-0">
+                <button type="button" onclick="runBatchLiftOffToYard(<?= count($slot_assigned_rows) + count($slot_unassigned_rows) ?>, this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] shadow-2xs cursor-pointer inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-layer-group"></i>
+                    <span>Tumpuk Semua ke Yard (<?= count($slot_assigned_rows) + count($slot_unassigned_rows) ?> Box)</span>
+                </button>
+                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
+                    Buka Alat Berat &rarr;
+                </a>
+            </div>
         </div>
         <?php endif; ?>
 
@@ -440,8 +446,8 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     <strong class="text-slate-800 block">Semua kontainer sudah dialokasikan slot.</strong>
                 </div>
             </div>
-            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
-                <i class="fa-solid fa-door-open mr-1"></i>Tahap 3: Gate-In
+            <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-3 py-1.5 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[11px] shrink-0">
+                <i class="fa-solid fa-camera mr-1"></i>Tahap 2: Scan Gate-In
             </a>
         </div>
         <?php else: ?>
@@ -539,32 +545,41 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
         </div>
 
         <!-- Summary Strip & Dynamic Progress Bar -->
+        <?php
+            $__ymStats   = $yard_initial_twin['physical']['yard_matrix_stats'] ?? [];
+            $__ymBlocks  = (int)($__ymStats['total_blocks'] ?? 8);
+            $__ymOcc     = (int)($__ymStats['occupied_yard_slots'] ?? 0);
+            $__ymTotSlot = (int)($__ymStats['total_slots'] ?? 1024);
+            $__ymEmpty   = (int)($__ymStats['empty_yard_slots'] ?? max(0, $__ymTotSlot - $__ymOcc));
+            $__ymTeus    = (int)($__ymStats['teus_in_yard'] ?? 0);
+            $__ymPct     = (float)($__ymStats['occupancy_pct'] ?? 0.0);
+        ?>
         <div class="grid grid-cols-2 sm:grid-cols-4 lg:grid-cols-6 gap-2.5 items-center bg-slate-50/80 p-3 rounded-xl border border-slate-200/80">
             <div class="bg-white rounded-lg p-2 border border-slate-200/70 text-center">
                 <div class="text-[9.5px] font-bold uppercase text-slate-400">Blok CY</div>
-                <div class="text-sm font-black font-mono text-slate-900" id="yardSumBlocks">8</div>
+                <div class="text-sm font-black font-mono text-slate-900" id="yardSumBlocks"><?= $__ymBlocks ?></div>
             </div>
             <div class="bg-white rounded-lg p-2 border border-slate-200/70 text-center">
                 <div class="text-[9.5px] font-bold uppercase text-slate-400">Slot Terisi</div>
-                <div class="text-sm font-black font-mono text-[#0170b9]" id="yardSumOccupied">0</div>
+                <div class="text-sm font-black font-mono text-[#0170b9]" id="yardSumOccupied"><?= $__ymOcc ?></div>
             </div>
             <div class="bg-white rounded-lg p-2 border border-slate-200/70 text-center">
                 <div class="text-[9.5px] font-bold uppercase text-slate-400">Slot Kosong</div>
-                <div class="text-sm font-black font-mono text-emerald-700" id="yardSumEmpty">928</div>
+                <div class="text-sm font-black font-mono text-emerald-700" id="yardSumEmpty"><?= $__ymEmpty ?></div>
             </div>
             <div class="bg-white rounded-lg p-2 border border-slate-200/70 text-center">
                 <div class="text-[9.5px] font-bold uppercase text-slate-400">Total TEUs CY</div>
-                <div class="text-sm font-black font-mono text-indigo-700" id="yardSumTeus">0</div>
+                <div class="text-sm font-black font-mono text-indigo-700" id="yardSumTeus"><?= $__ymTeus ?></div>
             </div>
             <div class="col-span-2 bg-white rounded-lg p-2.5 border border-slate-200/70">
                 <div class="flex items-center justify-between text-[10.5px] font-bold text-slate-700 mb-1">
                     <span>Okupansi Matriks CY (Blok A–REEFER)</span>
-                    <span id="yardOccPctLabel" class="font-mono text-[#0170b9]">0.0%</span>
+                    <span id="yardOccPctLabel" class="font-mono text-[#0170b9]"><?= number_format($__ymPct, 1, '.', '') ?>%</span>
                 </div>
                 <div class="w-full h-2.5 rounded-full bg-slate-200 overflow-hidden">
-                    <div id="yardOccBarFill" class="h-full rounded-full bg-gradient-to-r from-[#0170b9] via-sky-500 to-emerald-500 transition-all duration-300" style="width: 0%;"></div>
+                    <div id="yardOccBarFill" class="h-full rounded-full bg-gradient-to-r from-[#0170b9] via-sky-500 to-emerald-500 transition-all duration-300" style="width: <?= max(0, min(100, $__ymPct)) ?>%;"></div>
                 </div>
-                <div id="yardOccText" class="text-[10px] text-slate-500 font-mono mt-1">Memuat sinkronisasi slot lapangan...</div>
+                <div id="yardOccText" class="text-[10px] text-slate-500 font-mono mt-1"><?= $__ymOcc ?> dari <?= $__ymTotSlot ?> slot CY terisi aktif (<?= $__ymTeus ?> TEUs di <?= $__ymBlocks ?> Blok CY)</div>
             </div>
         </div>
 
@@ -652,8 +667,8 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 <button type="button" onclick="exportYardHistoryCsv()" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer flex items-center gap-1">
                     <i class="fa-solid fa-file-excel"></i><span>Export Excel</span>
                 </button>
-                <button type="button" onclick="window.print()" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer flex items-center gap-1">
-                    <i class="fa-solid fa-print text-[#0170b9]"></i><span>Cetak</span>
+                <button type="button" onclick="printYardHistoryReport()" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 border border-slate-200 text-xs font-bold cursor-pointer flex items-center gap-1">
+                    <i class="fa-solid fa-print text-[#0170b9]"></i><span>Cetak A4</span>
                 </button>
                 <select id="yardVmtLimitSelect" data-limit-target="#yardVmtTable" class="px-2.5 py-1 bg-slate-50 border border-slate-200 rounded-lg text-xs font-bold text-slate-700">
                     <option value="10" selected>Tampil: 10</option>
@@ -701,7 +716,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                     ?>
                     <tr class="hover:bg-slate-50/70 transition-colors">
                         <td class="py-2.5 px-2.5 text-center font-mono text-gray-400" data-row-num><?= $v_idx + 1 ?></td>
-                        <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap"><?= !empty($ev['created_at']) ? date('d/m H:i:s', strtotime($ev['created_at'])) : '-' ?></td>
+                        <td class="py-2.5 px-3 font-mono text-[11px] text-slate-500 whitespace-nowrap"><?= !empty($ev['created_at']) ? date('d/m H:i:s', strtotime($ev['created_at'])) . ' WIB' : '-' ?></td>
                         <td class="py-2.5 px-3">
                             <span class="px-2 py-0.5 rounded-md text-[10px] font-extrabold border <?= $evMeta[1] ?>"><?= htmlspecialchars($evMeta[0]) ?></span>
                         </td>
@@ -1402,12 +1417,12 @@ function renderBayCrossSectionHtml(blk, bayStr, changedSlotKeys = new Set(), com
     const cfg = cat[blk] || { rows: 4, tiers: 4, color: 'blue', name: 'Blok ' + blk, equipment: 'RS-01' };
     const bayMap = normObj(currentYardTwinState?.physical?.yard_matrix_grid?.[blk]?.[bayStr]);
 
-    let maxRow = Math.max(4, parseInt(cfg.rows || 4, 10));
-    let maxTier = Math.max(4, parseInt(cfg.tiers || 4, 10));
+    let maxRow = Math.max(1, parseInt(cfg.rows || 4, 10));
+    let maxTier = Math.max(1, parseInt(cfg.tiers || 4, 10));
     Object.keys(bayMap).forEach(rK => {
-        maxRow = Math.max(maxRow, parseInt(rK, 10) || 4);
+        maxRow = Math.max(maxRow, parseInt(rK, 10) || maxRow);
         const rObj = normObj(bayMap[rK]);
-        Object.keys(rObj).forEach(tK => { maxTier = Math.max(maxTier, parseInt(tK, 10) || 4); });
+        Object.keys(rObj).forEach(tK => { maxTier = Math.max(maxTier, parseInt(tK, 10) || maxTier); });
     });
 
     const theme = getYardBlockTheme(cfg.color);
@@ -1501,8 +1516,16 @@ function renderYardBlockTabsAndMatrix(physical, changedBayKeys = new Set(), chan
 
     if (!blocks[selectedMatrixBlock]) selectedMatrixBlock = 'A';
     const curBlkSum = blocks[selectedMatrixBlock] || { name: 'Blok A', zone: 'LADEN_EXP', bays: 10, rows: 4, tiers: 4, equipment: 'RS-01', color: 'blue' };
-    const maxBayForBlk = Math.max(4, parseInt(curBlkSum.bays || 10, 10));
+    const maxBayForBlk = Math.max(1, parseInt(curBlkSum.bays || 10, 10));
     if (parseInt(selectedMatrixBay, 10) > maxBayForBlk) selectedMatrixBay = '01';
+    // Jika bay terpilih kosong padahal blok ini punya isi di bay lain, arahkan otomatis ke bay terisi pertama agar user langsung melihat tumpukannya
+    const selBlkBayCounts = normObj(bayCountsAll[selectedMatrixBlock]);
+    if (parseInt(selBlkBayCounts[selectedMatrixBay] || 0, 10) === 0) {
+        const occBayKeys = Object.keys(selBlkBayCounts).filter(k => parseInt(selBlkBayCounts[k] || 0, 10) > 0).sort();
+        if (occBayKeys.length > 0) {
+            selectedMatrixBay = pad2(occBayKeys[0]);
+        }
+    }
 
     // Render Block Overview Cards (Layer 1)
     const overviewEl = document.getElementById('yardBlocksOverviewGrid');
@@ -1514,7 +1537,8 @@ function renderYardBlockTabsAndMatrix(physical, changedBayKeys = new Set(), chan
             const isSelectedBlk = (bCode === selectedMatrixBlock);
             const bCounts = normObj(bayCountsAll[bCode]);
             const blkGrid = normObj(grid[bCode]);
-            const maxBays = Math.max(4, parseInt(bs.bays || 4, 10));
+            const maxBays = Math.max(1, parseInt(bs.bays || 4, 10));
+            const tileColsCls = (maxBays <= 4) ? 'grid-cols-4' : ((maxBays === 6) ? 'grid-cols-3' : ((maxBays <= 10) ? 'grid-cols-5' : 'grid-cols-4'));
 
             let bayTiles = '';
             for (let b = 1; b <= maxBays; b++) {
@@ -1548,7 +1572,7 @@ function renderYardBlockTabsAndMatrix(physical, changedBayKeys = new Set(), chan
             }
 
             cardsHtml += `
-                <div class="rounded-xl p-3 border transition-all bg-white ${isSelectedBlk ? 'border-[#0170b9] ring-2 ring-blue-100 shadow-xs' : 'border-slate-200 hover:border-slate-300'}">
+                <div class="rounded-xl p-3 border transition-all bg-white h-full flex flex-col justify-between ${isSelectedBlk ? 'border-[#0170b9] ring-2 ring-blue-100 shadow-xs' : 'border-slate-200 hover:border-slate-300'}">
                     <div class="flex items-start justify-between gap-2 mb-2">
                         <button type="button" onclick="selectYardMatrixBlock('${bCode}')" class="text-left cursor-pointer min-w-0">
                             <div class="flex items-center gap-1.5">
@@ -1561,7 +1585,7 @@ function renderYardBlockTabsAndMatrix(physical, changedBayKeys = new Set(), chan
                             <span class="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono font-bold text-[10px]">${bs.occupied}/${bs.total_slots}</span>
                         </div>
                     </div>
-                    <div class="grid grid-cols-5 gap-1">${bayTiles}</div>
+                    <div class="grid ${tileColsCls} gap-1 mt-auto">${bayTiles}</div>
                 </div>
             `;
         });
@@ -1712,7 +1736,7 @@ function renderLiveYardMatrix(physical, toastHint = null, force3DRebuild = false
 
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
     setTxt('yardHeaderBoxCount', `MySQL Sync (${occCnt} Box)`);
-    setTxt('yardKpiVal-1', `${((teus / 15000) * 100).toFixed(2)}%`);
+    setTxt('yardKpiVal-1', `${((teus / 12500) * 100).toFixed(2).replace('.', ',')}%`);
     setTxt('yardKpiUnit-1', `(${teus} TEUs)`);
     setTxt('yardGateStageCnt', stats.gate_staging_count ?? 0);
     setTxt('yardCfsStageCnt', stats.cfs_dock_count ?? 0);
@@ -1727,7 +1751,7 @@ function renderLiveYardMatrix(physical, toastHint = null, force3DRebuild = false
     const fillEl = document.getElementById('yardOccBarFill');
     if (fillEl) fillEl.style.width = `${Math.max(0, Math.min(100, occPct))}%`;
     const occTextEl = document.getElementById('yardOccText');
-    if (occTextEl) occTextEl.textContent = `${occCnt} dari ${totalSlots} slot CY terisi aktif (${teus} TEUs across 8 Blok Yard)`;
+    if (occTextEl) occTextEl.textContent = `${occCnt} dari ${totalSlots} slot CY terisi aktif (${teus} TEUs di ${stats.total_blocks ?? 8} Blok CY)`;
 
     // Refresh #relocateContainerSelect options dynamically
     const relocSel = document.getElementById('relocateContainerSelect');
@@ -1959,6 +1983,19 @@ function syncRowOperator(selEl, opInputId) {
     }
 }
 
+window.runBatchLiftOffToYard = function(cnt, btnEl) {
+    return window.cidpTriggerAction({
+        title: 'Tumpuk Semua Kontainer Antrean ke Lapangan Yard',
+        target: cnt + ' Kontainer (Auto-Stacking Vertikal Tier 1-4)',
+        message: 'Eksekusi seluruh Work Order Lift-Off untuk ' + cnt + ' kontainer yang sudah Gate-In agar langsung masuk dan bertumpuk vertikal di Blok Yard serta tampil real-time di Digital Twin 3D?',
+        confirmText: 'Ya, Tumpuk Semua Sekarang',
+        cancelText: 'Batal',
+        btn: btnEl,
+        endpoint: 'api/dryport_action.php',
+        payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt) }
+    });
+};
+
 window.executeRowSlotAssign = function(ctr, rowKey, btnEl) {
     const blk = document.getElementById(rowKey + '_blk')?.value || 'B';
     const slotVal = document.getElementById(rowKey + '_slot')?.value || '';
@@ -1994,6 +2031,41 @@ function exportYardHistoryCsv() {
     a.href = URL.createObjectURL(blob);
     a.download = 'Laporan_Pergerakan_Blok_Yard_CIDP_' + new Date().toISOString().slice(0, 10) + '.csv';
     a.click();
+}
+
+function printYardHistoryReport() {
+    const headers = ['Waktu', 'Tahap / Aktivitas', 'Nomor Kontainer', 'Lokasi Asal → Tujuan', 'Alat Berat & Eksekutor', 'Biaya Layanan'];
+    const rows = [];
+    document.querySelectorAll('#yardVmtTable tbody tr').forEach(tr => {
+        if (tr.hasAttribute('data-empty-row') || tr.dataset.filteredOut === '1') return;
+        const tds = tr.querySelectorAll('td');
+        if (tds.length >= 7) {
+            rows.push([
+                tds[1].innerText.replace(/\s+/g, ' ').trim(),
+                tds[2].innerText.replace(/\s+/g, ' ').trim(),
+                tds[3].innerText.replace(/\s+/g, ' ').trim(),
+                tds[4].innerText.replace(/\s+/g, ' ').trim(),
+                tds[5].innerText.replace(/\s+/g, ' ').trim(),
+                tds[6].innerText.replace(/\s+/g, ' ').trim()
+            ]);
+        }
+    });
+    if (rows.length === 0) {
+        if (window.cidpToast) window.cidpToast('Data Kosong', 'Belum ada riwayat pergerakan yard untuk dicetak.', 'warning');
+        return;
+    }
+    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printTableReport === 'function') {
+        CIDPPrint.printTableReport('LAPORAN AUDIT PERGERAKAN BLOK YARD & ALAT BERAT (VMT)', headers, rows, {
+            category: 'YARD-VMT',
+            stats: [
+                { label: 'Total Aktivitas Tercatat', value: rows.length + ' Log' },
+                { label: 'Standar Akurasi RTK', value: '±2 cm GPS' },
+                { label: 'Status SSoT', value: 'TERVERIFIKASI' }
+            ]
+        });
+    } else if (window.cidpToast) {
+        window.cidpToast('Modul Cetak Belum Siap', 'Muat ulang halaman agar modul cetak A4 tersedia.', 'warning');
+    }
 }
 
 function cidpInitRowSlotDropdowns() {

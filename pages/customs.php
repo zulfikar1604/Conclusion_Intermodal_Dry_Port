@@ -26,7 +26,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['customs_ac
         try {
             if ($c_action === 'release_sppb') {
                 $dec = cidp_apply_ceisa_risk_decision($pdo, $ctr_num, ['issue_green_clearance' => true, 'officer' => $officer]);
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
                 if (($dec['lane'] ?? 'GREEN') === 'RED') {
                     $customs_alert = [
                         'type'  => 'warning',
@@ -45,7 +45,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['customs_ac
                     'nhi_reason' => $notes !== '' ? $notes : 'Nota Hasil Intelijen (NHI) P2 DJBC',
                     'officer'    => $officer
                 ]);
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
                 $customs_alert = [
                     'type'  => 'warning',
                     'title' => 'Penahanan NHI P2 (Jalur Merah & WO Behandle)',
@@ -120,7 +120,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
                 'id'             => $idxDoc,
                 'no_aju'         => '000020-001234-' . date('Ymd') . '-' . str_pad((string)$idxDoc, 6, '0', STR_PAD_LEFT),
                 'no_daftar'      => $cdRow['doc_number'] ?? (str_pad((string)(42800 + (int)$r['id']), 6, '0', STR_PAD_LEFT) . '/KPU.01/2026'),
-                'tgl_daftar'     => $r['gate_in_time'] ?? date('Y-m-d H:i'),
+                'tgl_daftar'     => !empty($r['gate_in_time']) ? $r['gate_in_time'] : ($r['created_at'] ?? date('Y-m-d H:i')),
                 'jenis_dok'      => $isExp ? 'PEB (BC 3.0)' : ($cStat === 'BC23_TRANSIT' ? 'BC 2.3 (PLP/TPB)' : 'PIB (BC 2.0)'),
                 'clr_label'      => $isExp ? 'NPE' : 'SPPB',
                 'is_exp'         => $isExp,
@@ -145,7 +145,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
                 'status'         => $isCleared ? 'SPPB_TERBIT' : ($isRed ? 'DALAM_BEHANDLE' : 'PROSES_VERIFIKASI'),
                 'alasan_jalur'   => $alasanTxt,
                 'no_sppb'        => $isCleared ? ($r['sppb_npe_no'] ?: ($cdRow['clearance_number'] ?? ('SPPB-' . str_pad((string)(42800 + (int)$r['id']), 6, '0', STR_PAD_LEFT) . '/KPU.01/2026'))) : '-',
-                'tgl_sppb'       => $isCleared ? (date('Y-m-d H:i') . ' WIB') : '-',
+                'tgl_sppb'       => $isCleared ? (!empty($cdRow['cleared_at']) ? date('d/m H:i:s', strtotime($cdRow['cleared_at'])) . ' WIB' : (!empty($r['gate_in_time']) ? date('d/m H:i:s', strtotime($r['gate_in_time'])) . ' WIB' : date('d/m H:i:s') . ' WIB')) : '-',
                 'do_ok'          => (($r['do_status'] ?? 'PENDING') === 'RELEASED'),
                 'do_number'      => $r['do_number'] ?: 'DO-PENDING',
                 'do_status'      => $r['do_status'] ?: 'PENDING',
@@ -196,8 +196,26 @@ usort($xray_candidates, function ($a, $b) {
     $pb = ($b['is_red'] ? 0 : ($b['is_cleared'] ? 2 : 1));
     return $pa <=> $pb;
 });
-$defaultXrayItem = $xray_candidates[0] ?? null;
-$defaultXrayCtr  = $defaultXrayItem['no_kontainer'] ?? 'MSKU7829104';
+$eseal_candidates = $xray_candidates;
+if (empty($eseal_candidates) && isset($pdo) && $pdo instanceof PDO) {
+    try {
+        $stPreEseal = $pdo->query("SELECT container_number, customs_status, seal_number, owner_company FROM containers WHERE load_status = 'FULL' ORDER BY (status IN ('in_yard','in_transit','on_rail')) DESC, id ASC LIMIT 6");
+        foreach ($stPreEseal->fetchAll(PDO::FETCH_ASSOC) as $erow) {
+            $cnEs = strtoupper((string)$erow['container_number']);
+            $sNo  = (string)($erow['seal_number'] ?: ('JT701-' . substr($cnEs, -4)));
+            $eseal_candidates[] = [
+                'no_kontainer'  => $cnEs,
+                'jalur'         => 'CORRIDOR',
+                'is_cleared'    => false,
+                'e_seal_id'     => $sNo,
+                'e_seal_status' => (stripos($sNo, 'TAMPER') !== false) ? 'TAMPER_ALARM' : 'LOCKED_GPS',
+                'corridor_pre'  => true,
+            ];
+        }
+    } catch (Throwable $e) {}
+}
+$defaultXrayItem = $xray_candidates[0] ?? ($eseal_candidates[0] ?? null);
+$defaultXrayCtr  = $defaultXrayItem['no_kontainer'] ?? '';
 $latestXray      = $recent_xray_logs[0] ?? null;
 ?>
 
@@ -224,9 +242,6 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                 <div class="flex flex-wrap items-center gap-1.5">
                     <h1 class="text-sm sm:text-base font-extrabold text-slate-900">Bea Cukai CEISA 4.0 &amp; Rilis D/O</h1>
                     <span class="px-1.5 py-0.5 rounded text-[9.5px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">KPPBC Cikarang</span>
-                    <button type="button" onclick="openVerifyStampModal()" class="px-2 py-0.5 rounded text-[9.5px] font-bold bg-blue-50 hover:bg-blue-100 text-[#004b87] border border-blue-200 cursor-pointer">
-                        <i class="fa-solid fa-certificate mr-1"></i>Stempel BSrE
-                    </button>
                 </div>
             </div>
         </div>
@@ -236,7 +251,7 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                 <span>Analisis Risiko Semua (CEISA)</span>
             </button>
             <a href="dashboard.php?page=billing" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold flex items-center gap-1">
-                <span>Tahap 7: Billing &rarr;</span>
+                <span>Tahap 6: Billing &rarr;</span>
             </a>
         </div>
     </div>
@@ -314,21 +329,22 @@ $latestXray      = $recent_xray_logs[0] ?? null;
 
         <div class="overflow-x-auto">
             <table class="w-full text-left text-xs border-collapse" id="customsTable" data-cidp-grid="1" data-grid-search="false" data-grid-limit="10">
-                <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px] font-extrabold">
+                    <thead class="bg-slate-50 border-b border-slate-200 text-slate-600 uppercase text-[10px] font-extrabold">
                     <tr>
                         <th class="py-2.5 px-3 text-center w-9">No</th>
                         <th class="py-2.5 px-3">Kontainer &amp; Lokasi Yard</th>
                         <th class="py-2.5 px-3">Dokumen &amp; Pemilik Barang</th>
                         <th class="py-2.5 px-3">Jalur Pabean &amp; SPPB</th>
                         <th class="py-2.5 px-3">Delivery Order (D/O) &amp; Hold</th>
-                        <th class="py-2.5 px-3 text-right">Aksi Resmi</th>
+                        <th class="py-2.5 px-3 whitespace-nowrap">Waktu Rekam (WIB)</th>
+                        <th class="py-2.5 px-3 text-right whitespace-nowrap">Aksi Resmi</th>
                     </tr>
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     <?php if (empty($customs_docs)): ?>
                     <tr data-empty-row>
-                        <td colspan="6" class="py-8 text-center text-slate-500">
-                            Belum ada kontainer isi di dalam terminal. Terima truk di <a href="dashboard.php?page=gate#gateTriggerSection" class="text-[#0170b9] font-bold underline">Tahap 3: Gate-In</a> terlebih dahulu.
+                        <td colspan="7" class="py-8 text-center text-slate-500">
+                            Belum ada kontainer isi di dalam terminal. Terima truk di <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="text-[#0170b9] font-bold underline">Tahap 2: Kamera Gate-In</a> terlebih dahulu.
                         </td>
                     </tr>
                     <?php else: foreach ($customs_docs as $idx => $doc):
@@ -372,8 +388,14 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                                 <?= htmlspecialchars($doc['lifecycle_state']) ?>
                             </div>
                         </td>
+                        <td class="py-2.5 px-3 whitespace-nowrap font-mono">
+                            <div class="text-[10.5px] font-bold text-slate-700">In: <?= htmlspecialchars($doc['tgl_daftar'] ? date('d/m H:i:s', strtotime($doc['tgl_daftar'])) : '-') ?> WIB</div>
+                            <div class="text-[9.5px] <?= $doc['is_cleared'] ? 'text-emerald-700 font-bold' : 'text-slate-400' ?> mt-0.5">
+                                <?= $doc['is_cleared'] ? ('Clear: ' . htmlspecialchars($doc['tgl_sppb'])) : 'Clear: Menunggu' ?>
+                            </div>
+                        </td>
                         <td class="py-2.5 px-3 text-right whitespace-nowrap">
-                            <div class="inline-flex items-center gap-1">
+                            <div class="cidp-cell-actions inline-flex items-center gap-1" data-align="right">
                                 <button type="button" onclick="viewDocDetail(<?= $doc['id'] ?>)" class="w-7 h-7 rounded-lg bg-slate-100 hover:bg-blue-100 text-slate-700 hover:text-[#0170b9] inline-flex items-center justify-center cursor-pointer" title="Detail Dokumen PIB">
                                     <i class="fa-solid fa-eye text-[11px]"></i>
                                 </button>
@@ -459,17 +481,14 @@ $latestXray      = $recent_xray_logs[0] ?? null;
             <div class="xl:col-span-7 space-y-3">
                 <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 bg-slate-50 p-2.5 rounded-xl border border-slate-200">
                     <div class="flex flex-wrap items-center gap-2 flex-1">
-                        <select id="xrayContainerSelect" onchange="changeXRaySample()" class="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900">
-                            <?php if (empty($xray_candidates)): ?>
-                                <option value="ONEU5207825">ONEU5207825 (DEMO)</option>
-                            <?php else: foreach ($xray_candidates as $xd): ?>
-                                <option value="<?= htmlspecialchars($xd['no_kontainer']) ?>"><?= htmlspecialchars($xd['no_kontainer']) ?> (<?= htmlspecialchars($xd['jalur']) ?><?= $xd['is_cleared'] ? ' • SPPB' : '' ?>)</option>
+                        <select id="xrayContainerSelect" onchange="changeXRaySample()" class="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-mono font-bold text-slate-900 flex-1 min-w-[240px]">
+                            <?php if (empty($xray_candidates) && empty($eseal_candidates)): ?>
+                                <option value="" data-in-yard="0" data-red="0">Belum ada kontainer penuh terdaftar</option>
+                            <?php elseif (!empty($xray_candidates)): foreach ($xray_candidates as $xd): ?>
+                                <option value="<?= htmlspecialchars($xd['no_kontainer']) ?>" data-in-yard="1" data-red="<?= ($xd['jalur'] === 'MERAH') ? '1' : '0' ?>"><?= htmlspecialchars($xd['no_kontainer']) ?> (<?= htmlspecialchars($xd['jalur']) ?><?= $xd['is_cleared'] ? ' • SPPB' : '' ?>)</option>
+                            <?php endforeach; else: foreach ($eseal_candidates as $xd): ?>
+                                <option value="<?= htmlspecialchars($xd['no_kontainer']) ?>" data-in-yard="0" data-red="0"><?= htmlspecialchars($xd['no_kontainer']) ?> (Koridor Transit)</option>
                             <?php endforeach; endif; ?>
-                        </select>
-                        <select id="xraySampleSelect" onchange="changeXRaySample()" class="px-2.5 py-1.5 bg-white border border-slate-200 rounded-lg text-xs font-bold text-slate-800 flex-1 min-w-[200px]">
-                            <option value="sample_clean">Citra A: Bersih &amp; Sesuai Manifest (Lolos)</option>
-                            <option value="sample_suspicious">Citra B: Terdeteksi Barang Anomali (&rarr; Jalur Merah)</option>
-                            <option value="sample_chemicals">Citra C: Indikasi Bahan Kimia B3 (&rarr; Jalur Merah)</option>
                         </select>
                     </div>
                     <button type="button" onclick="triggerXRayScan()" id="btnStartXRay" class="px-3.5 py-2 bg-rose-600 hover:bg-rose-700 text-white rounded-lg text-xs font-extrabold shadow-xs flex items-center justify-center gap-1.5 cursor-pointer shrink-0 transition">
@@ -593,10 +612,10 @@ $latestXray      = $recent_xray_logs[0] ?? null;
     </div>
 
     <!-- ===================================================================== -->
-    <!-- BAGIAN 3: HARDWARE #26 SMART GPS E-SEAL (JT701) & STEMPEL DIGITAL     -->
+    <!-- BAGIAN 3: HARDWARE #26 SMART GPS E-SEAL (JT701) & GEOPOLISI CORRIDOR  -->
     <!-- ===================================================================== -->
     <div id="sectionEsealHardware" class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div class="xl:col-span-8 bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
+        <div class="xl:col-span-12 bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                 <div class="flex items-center gap-3">
                     <img src="assets/img/hardware/converted/item_26.png" alt="Smart GPS E-Seal JT701" class="w-12 h-12 object-contain bg-slate-50 rounded-xl p-1 border border-slate-200 shrink-0" />
@@ -607,7 +626,12 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                         </div>
                     </div>
                 </div>
-                <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold shrink-0">Geofence Aktif</span>
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold">Geofence Aktif</span>
+                    <button type="button" onclick="printCurrentEsealReport()" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-[10.5px] cursor-pointer inline-flex items-center gap-1">
+                        <i class="fa-solid fa-print"></i><span>Cetak BAP E-Seal (A4)</span>
+                    </button>
+                </div>
             </div>
 
             <div class="overflow-x-auto">
@@ -618,25 +642,27 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                             <th class="py-2 px-2.5">Kontainer</th>
                             <th class="py-2 px-2.5">Koridor &amp; Status Kawat</th>
                             <th class="py-2 px-2.5 text-center">Status Kunci</th>
-                            <th class="py-2 px-2.5 text-right">Aksi Remote</th>
+                            <th class="py-2 px-2.5 whitespace-nowrap">Waktu Ping</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Aksi Remote</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
-                        <?php $esealRows = array_slice($xray_candidates, 0, 3);
+                        <?php $esealRows = array_slice(!empty($xray_candidates) ? $xray_candidates : $eseal_candidates, 0, 3);
                         if (empty($esealRows)): ?>
-                            <tr><td colspan="5" class="py-4 text-center text-slate-400">Belum ada unit e-Seal aktif terpasang.</td></tr>
+                            <tr><td colspan="6" class="py-4 text-center text-slate-400">Belum ada unit e-Seal aktif terpasang.</td></tr>
                         <?php else: foreach ($esealRows as $er): ?>
-                        <tr class="hover:bg-slate-50">
-                            <td class="py-2 px-2.5 font-mono font-bold text-slate-900"><?= htmlspecialchars($er['e_seal_id']) ?></td>
-                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($er['no_kontainer']) ?></td>
-                            <td class="py-2 px-2.5 text-emerald-700 font-semibold"><i class="fa-solid fa-link mr-1"></i>CIDP Geofence Aman (95%)</td>
-                            <td class="py-2 px-2.5 text-center">
+                        <tr class="hover:bg-slate-50" data-eseal-ctr="<?= htmlspecialchars($er['no_kontainer']) ?>">
+                            <td class="py-2 px-2.5 font-mono font-bold text-slate-900 whitespace-nowrap"><?= htmlspecialchars($er['e_seal_id']) ?></td>
+                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87] whitespace-nowrap"><?= htmlspecialchars($er['no_kontainer']) ?></td>
+                            <td class="py-2 px-2.5 font-semibold whitespace-nowrap" data-eseal-corridor><span class="text-emerald-700"><i class="fa-solid fa-link mr-1"></i>CIDP Geofence Aman (95%)</span></td>
+                            <td class="py-2 px-2.5 text-center whitespace-nowrap" data-eseal-status>
                                 <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $er['e_seal_status'] === 'UNLOCKED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
                                     <?= htmlspecialchars($er['e_seal_status']) ?>
                                 </span>
                             </td>
-                            <td class="py-2 px-2.5 text-right">
-                                <button type="button" onclick="remoteUnlockESeal('<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>')" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer">
+                            <td class="py-2 px-2.5 font-mono text-[10.5px] text-slate-600 whitespace-nowrap"><?= !empty($er['tgl_daftar']) ? date('d/m H:i:s', strtotime($er['tgl_daftar'])) . ' WIB' : date('d/m H:i:s') . ' WIB' ?></td>
+                            <td class="py-2 px-2.5 text-right whitespace-nowrap">
+                                <button type="button" onclick="remoteUnlockESeal('<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer whitespace-nowrap">
                                     Buka Kunci
                                 </button>
                             </td>
@@ -644,32 +670,6 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                         <?php endforeach; endif; ?>
                     </tbody>
                 </table>
-            </div>
-        </div>
-
-        <div class="xl:col-span-4 bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3 flex flex-col justify-between">
-            <div class="space-y-2.5">
-                <h3 class="text-xs font-extrabold text-slate-900 uppercase tracking-wider flex items-center gap-1.5">
-                    <i class="fa-solid fa-shield-virus text-rose-600"></i>Uji Tamper Kawat E-Seal &amp; EDI
-                </h3>
-                <div id="tamperResultBox" class="p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700">
-                    Status Kawat: <span class="text-emerald-700 font-bold">&#10003; Normal &bull; Tidak Ada Pelanggaran</span>
-                </div>
-                <div class="grid grid-cols-2 gap-1.5 text-xs">
-                    <button type="button" onclick="simulateWireTamper()" class="py-1.5 px-2 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded-lg font-bold cursor-pointer">
-                        <i class="fa-solid fa-scissors mr-1"></i>Uji Putus Kawat
-                    </button>
-                    <button type="button" onclick="resetWireStatus()" class="py-1.5 px-2 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded-lg font-bold cursor-pointer">
-                        Reset Normal
-                    </button>
-                </div>
-            </div>
-
-            <div class="pt-2.5 border-t border-slate-100 flex items-center justify-between gap-2 text-xs">
-                <span class="text-[10.5px] text-slate-500">Standar EDI CUSRES:</span>
-                <button type="button" onclick="downloadEDIFACTFile()" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 rounded-lg font-bold text-[10.5px] cursor-pointer">
-                    <i class="fa-solid fa-download mr-1"></i>Unduh .EDI
-                </button>
             </div>
         </div>
     </div>
@@ -762,34 +762,6 @@ $latestXray      = $recent_xray_logs[0] ?? null;
     </div>
 </div>
 
-<!-- MODAL VERIFIKASI STEMPEL DIGITAL BSrE -->
-<div id="modalVerifyStamp" class="fixed inset-0 z-50 bg-black/60 backdrop-blur-xs flex items-center justify-center p-3 sm:p-4 hidden animate-fadeIn">
-    <div class="bg-white rounded-2xl max-w-lg w-full shadow-2xl overflow-hidden border border-gray-200 flex flex-col">
-        <div class="bg-[#0170b9] text-white px-6 py-4 flex items-center justify-between">
-            <div>
-                <h3 class="font-bold text-sm sm:text-base">Verifikasi Stempel Digital BSrE BSSN</h3>
-                <p class="text-[10px] text-blue-100">KPPBC TMP Cikarang &bull; CEISA 4.0 DJBC</p>
-            </div>
-            <button type="button" onclick="closeModal('modalVerifyStamp')" class="w-8 h-8 rounded-full hover:bg-white/10 flex items-center justify-center cursor-pointer"><i class="fa-solid fa-xmark"></i></button>
-        </div>
-        <div class="p-5 space-y-3 text-xs">
-            <div class="p-3.5 bg-emerald-50 rounded-xl border border-emerald-200 text-emerald-900">
-                <strong>&#10003; STEMPEL DIGITAL SAH &amp; TERVERIFIKASI (SHA-256 RSA 2048-bit)</strong>
-                <div class="text-[11px] mt-1">Ditandatangani secara elektronik oleh Gateway Sentral CEISA 4.0 DJBC &bull; BSrE BSSN.</div>
-            </div>
-            <div class="p-3 bg-slate-50 rounded-xl border border-slate-200 font-mono text-[11px] space-y-1">
-                <div>CA: Root CA BSrE &bull; Sub-CA DJBC Kemenkeu</div>
-                <div>Serial: 0428-BSSN-BSRE-2026-0929-8819</div>
-                <div>Berlaku: 01 Jan 2026 s/d 31 Des 2028 (Aktif)</div>
-            </div>
-        </div>
-        <div class="p-4 bg-gray-50 border-t border-gray-200 flex justify-between items-center">
-            <button type="button" onclick="downloadPublicCert()" class="px-3.5 py-1.5 bg-white border border-gray-300 hover:bg-gray-100 text-gray-700 rounded-lg text-xs font-bold cursor-pointer">Unduh Sertifikat (.cer)</button>
-            <button type="button" onclick="closeModal('modalVerifyStamp')" class="px-5 py-1.5 bg-[#0170b9] text-white rounded-lg text-xs font-bold cursor-pointer">Tutup</button>
-        </div>
-    </div>
-</div>
-
 <script>
 var customsData = <?= json_encode($customs_docs) ?>;
 
@@ -860,38 +832,37 @@ window.resetCustomsFilter = function() {
 
 window.focusContainerInXRay = function(ctrNo, isRed) {
     const sel = document.getElementById('xrayContainerSelect');
-    const smp = document.getElementById('xraySampleSelect');
     if (sel) {
-        if (!Array.from(sel.options).some(o => o.value === ctrNo)) {
-            const opt = document.createElement('option');
+        let opt = Array.from(sel.options).find(o => o.value === ctrNo);
+        if (!opt) {
+            opt = document.createElement('option');
             opt.value = ctrNo;
             opt.textContent = ctrNo + (isRed ? ' (MERAH)' : '');
+            opt.dataset.inYard = '1';
             sel.prepend(opt);
         }
+        opt.dataset.red = isRed ? '1' : '0';
         sel.value = ctrNo;
-    }
-    if (smp) {
-        smp.value = isRed ? 'sample_suspicious' : 'sample_clean';
     }
     window.changeXRaySample();
     document.getElementById('sectionXrayBehandle')?.scrollIntoView({ behavior: 'smooth', block: 'center' });
 };
 
 window.changeXRaySample = function() {
-    const val = document.getElementById('xraySampleSelect')?.value || 'sample_clean';
-    const selCtr = document.getElementById('xrayContainerSelect')?.value || 'MSKU7829104';
+    const selEl = document.getElementById('xrayContainerSelect');
+    const selectedOpt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
+    const isRed = selectedOpt ? (selectedOpt.dataset.red === '1') : false;
+    const selCtr = selEl?.value || '<?= htmlspecialchars($defaultXrayCtr, ENT_QUOTES) ?>';
     const suspGroup = document.getElementById('xraySuspiciousGroup');
     const aiVerdict = document.getElementById('xrayAiVerdict');
     const containerId = document.getElementById('xraySvgContainerId');
 
     if (containerId) containerId.textContent = selCtr;
-    if (val === 'sample_suspicious' || val === 'sample_chemicals') {
+    if (isRed) {
         suspGroup?.classList.remove('hidden');
         if (aiVerdict) {
             aiVerdict.className = 'text-amber-400 font-bold';
-            aiVerdict.textContent = val === 'sample_chemicals'
-                ? 'Pratinjau Citra: Terdeteksi Indikasi Kimia B3 (Siap Pindai)'
-                : 'Pratinjau Citra: Terdeteksi Objek Anomali (Siap Pindai)';
+            aiVerdict.textContent = 'Pratinjau Citra: Terdeteksi Jalur Merah / Anomali (Siap Pindai)';
         }
     } else {
         suspGroup?.classList.add('hidden');
@@ -908,13 +879,13 @@ window.applyLastXrayVisual = function(resInfo) {
     const aiVerdict     = document.getElementById('xrayAiVerdict');
     const lastBox       = document.getElementById('xrayLastResultBox');
     const sel           = document.getElementById('xrayContainerSelect');
-    const smp           = document.getElementById('xraySampleSelect');
 
-    if (sel && resInfo.container_number && Array.from(sel.options).some(o => o.value === resInfo.container_number)) {
-        sel.value = resInfo.container_number;
-    }
-    if (smp && resInfo.sampleMode) {
-        smp.value = resInfo.sampleMode;
+    if (sel && resInfo.container_number) {
+        const opt = Array.from(sel.options).find(o => o.value === resInfo.container_number);
+        if (opt) {
+            opt.dataset.red = resInfo.isAnomaly ? '1' : '0';
+            sel.value = resInfo.container_number;
+        }
     }
     window.changeXRaySample();
 
@@ -944,8 +915,30 @@ window.triggerXRayScan = function() {
     const laser      = document.getElementById('xrayScanLaser');
     const overlay    = document.getElementById('xrayStatusOverlay');
     const btn        = document.getElementById('btnStartXRay');
-    const sampleMode = document.getElementById('xraySampleSelect')?.value || 'sample_clean';
-    const ctrNo      = (document.getElementById('xrayContainerSelect')?.value || document.getElementById('xraySvgContainerId')?.textContent || 'MSKU7829104').trim();
+    const selCtrEl   = document.getElementById('xrayContainerSelect');
+    const selectedOpt = selCtrEl && selCtrEl.selectedIndex >= 0 ? selCtrEl.options[selCtrEl.selectedIndex] : null;
+    const isRedFlag  = selectedOpt ? (selectedOpt.dataset.red === '1') : false;
+    const sampleMode = isRedFlag ? 'sample_suspicious' : 'sample_clean';
+    const ctrNo      = (selCtrEl?.value || document.getElementById('xraySvgContainerId')?.textContent || '').trim();
+    if (!ctrNo || (selectedOpt && selectedOpt.dataset.inYard === '0')) {
+        const preMsg = ctrNo
+            ? `Kontainer ${ctrNo} masih di koridor Pre-Gate (belum Gate-In). Jalankan Gate-In terlebih dahulu sebelum pemindaian X-Ray 6 MeV.`
+            : 'Belum ada kontainer penuh di terminal untuk dipindai X-Ray 6 MeV.';
+        const preRes = {
+            container_number: ctrNo || 'PRE-GATE',
+            sampleMode,
+            rejected: true,
+            isAnomaly: true,
+            badgeText: 'MENUNGGU GATE-IN',
+            verdictLine: 'Menunggu Kedatangan Gate Inbound',
+            reason: preMsg,
+            nextAction: 'Lakukan Gate-In pada modul Gate & EIR atau Pre-Advice.'
+        };
+        window.__cidpLastXrayResult = preRes;
+        window.applyLastXrayVisual(preRes);
+        if (window.cidpToast) window.cidpToast('Menunggu Gate-In (' + (ctrNo || '-') + ')', preMsg, 'warning');
+        return;
+    }
 
     if (!laser || !btn) return;
     btn.disabled = true;
@@ -960,7 +953,7 @@ window.triggerXRayScan = function() {
 
     let pos = 0;
     const interval = setInterval(() => {
-        pos += 5;
+        pos += 18;
         laser.style.left = Math.min(98, pos) + '%';
         if (pos >= 100) {
             clearInterval(interval);
@@ -977,6 +970,7 @@ window.triggerXRayScan = function() {
                         body: JSON.stringify({
                             event_type: 'XRAY_SCAN_RESULT',
                             source_device: 'GANTRY-XRAY-6MEV',
+                            defer_twin_refresh: true,
                             payload: { container_number: ctrNo, scan_result: scanResultCode }
                         })
                     });
@@ -1013,15 +1007,9 @@ window.triggerXRayScan = function() {
                         nextAction: dec.next_action || ''
                     };
                     window.__cidpLastXrayResult = okRes;
-
-                    if (window.cidpSoftRefreshContent) {
-                        await window.cidpSoftRefreshContent({
-                            title: 'Hasil X-Ray 6 MeV (' + ctrNo + ')',
-                            message: okRes.reason,
-                            type: isAnomaly ? 'warning' : 'success'
-                        });
-                    } else {
-                        window.applyLastXrayVisual(okRes);
+                    window.applyLastXrayVisual(okRes);
+                    if (window.cidpToast) {
+                        window.cidpToast('Hasil X-Ray 6 MeV (' + ctrNo + ')', okRes.reason, isAnomaly ? 'warning' : 'success');
                     }
                 } catch (err) {
                     btn.disabled = false;
@@ -1038,9 +1026,9 @@ window.triggerXRayScan = function() {
                     };
                     window.applyLastXrayVisual(netRes);
                 }
-            }, 200);
+            }, 40);
         }
-    }, 30);
+    }, 22);
 };
 
 window.cidpOnSoftRefresh = function() {
@@ -1123,7 +1111,51 @@ function viewDocDetail(docId) {
     document.getElementById('modalPIBDetail')?.classList.remove('hidden');
 }
 
-async function remoteUnlockESeal(sealId, containerNo) {
+function syncEsealRowVisual(containerNo, mode, sealId = 'JT701-ID-8821') {
+    const tr = document.querySelector(`#sectionEsealHardware tr[data-eseal-ctr="${containerNo}"]`);
+    if (!tr) return;
+    const corrCell = tr.querySelector('[data-eseal-corridor]');
+    const statCell = tr.querySelector('[data-eseal-status] span');
+    if (mode === 'BROKEN_TAMPERED') {
+        if (corrCell) corrCell.innerHTML = '<span class="text-rose-700 font-bold"><i class="fa-solid fa-scissors mr-1"></i>Kawat Putus &bull; Keluar Geofence</span>';
+        if (statCell) {
+            statCell.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-rose-100 text-rose-800';
+            statCell.textContent = 'TAMPER_ALARM';
+        }
+    } else if (mode === 'UNLOCKED') {
+        if (corrCell) corrCell.innerHTML = '<span class="text-emerald-700"><i class="fa-solid fa-link mr-1"></i>CIDP Geofence Aman (95%)</span>';
+        if (statCell) {
+            statCell.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-emerald-100 text-emerald-800';
+            statCell.textContent = 'UNLOCKED';
+        }
+    } else {
+        if (corrCell) corrCell.innerHTML = '<span class="text-emerald-700"><i class="fa-solid fa-link mr-1"></i>CIDP Geofence Aman (95%)</span>';
+        if (statCell) {
+            statCell.className = 'px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-800';
+            statCell.textContent = 'LOCKED_GPS';
+        }
+    }
+}
+
+function setCustomsBtnBusy(btn, busy, busyHtml) {
+    if (!btn) return;
+    if (busy) {
+        if (btn.dataset.cidpBusy === '1') return;
+        btn.dataset.cidpBusy = '1';
+        btn.dataset.origHtml = btn.innerHTML;
+        btn.disabled = true;
+        btn.classList.add('opacity-75', 'pointer-events-none');
+        btn.innerHTML = busyHtml || '<i class="fa-solid fa-spinner fa-spin mr-1"></i>Proses...';
+    } else if (btn.dataset.cidpBusy === '1') {
+        btn.disabled = false;
+        btn.classList.remove('opacity-75', 'pointer-events-none');
+        if (btn.dataset.origHtml !== undefined) btn.innerHTML = btn.dataset.origHtml;
+        delete btn.dataset.cidpBusy;
+        delete btn.dataset.origHtml;
+    }
+}
+
+async function remoteUnlockESeal(sealId, containerNo, btnEl = null) {
     const ok = window.cidpConfirm
         ? await window.cidpConfirm({
             title: 'Buka Kunci Smart GPS E-Seal',
@@ -1135,6 +1167,7 @@ async function remoteUnlockESeal(sealId, containerNo) {
         })
         : true;
     if (!ok) return;
+    setCustomsBtnBusy(btnEl, true, '<i class="fa-solid fa-spinner fa-spin"></i> Membuka...');
     try {
         const res = await fetch('api/ingest_event.php', {
             method: 'POST',
@@ -1143,91 +1176,46 @@ async function remoteUnlockESeal(sealId, containerNo) {
             body: JSON.stringify({
                 event_type: 'ESEAL_TELEMETRY',
                 source_device: 'JT701-GATEWAY',
+                defer_twin_refresh: true,
                 payload: { container_number: containerNo, seal_id: sealId, wire_status: 'UNLOCKED', geofence_ok: true }
             })
         });
         const data = await res.json();
+        syncEsealRowVisual(containerNo, 'UNLOCKED', sealId);
         if (window.cidpToast) {
             window.cidpToast('E-Seal Dibuka (' + sealId + ')', data.decision_summary?.reason || 'Segel elektronik kini berstatus UNLOCKED.', 'success');
         }
     } catch (e) {
-        if (window.cidpToast) window.cidpToast('E-Seal Dibuka', sealId + ' kini UNLOCKED.', 'success');
+        if (window.cidpToast) window.cidpToast('Gangguan Koneksi', e?.message || 'Gagal membuka kunci E-Seal.', 'error');
+    } finally {
+        setCustomsBtnBusy(btnEl, false);
     }
 }
 
-async function simulateWireTamper() {
-    const box = document.getElementById('tamperResultBox');
-    const targetCtr = document.getElementById('xrayContainerSelect')?.value || customsData[0]?.no_kontainer || 'MSKU7829104';
-    try {
-        const res = await fetch('api/ingest_event.php', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                event_type: 'ESEAL_TELEMETRY',
-                source_device: 'JT701-GATEWAY',
-                payload: { container_number: targetCtr, seal_id: 'JT701-ID-8821', wire_status: 'BROKEN_TAMPERED', geofence_ok: false }
-            })
-        });
-        const data = await res.json();
-        if (box) {
-            box.className = 'p-3 rounded-xl bg-rose-50 border border-rose-300 text-[11px] font-mono text-rose-900';
-            box.innerHTML = '<strong>&#9888; ALARM TAMPER (' + targetCtr + ')!</strong> ' + (data.decision_summary?.reason || 'Kawat terputus -> dikunci ke Jalur Merah.');
-        }
-        if (window.cidpSoftRefreshContent) {
-            await window.cidpSoftRefreshContent({ title: 'Alarm E-Seal (' + targetCtr + ')', message: 'Kawat terputus di luar geofence: dikunci ke Jalur Merah.', type: 'warning' });
-        }
-    } catch (e) {
-        if (box) box.textContent = 'Alarm Tamper dipicu untuk ' + targetCtr;
+window.__cidpLastEsealReport = null;
+
+window.printCurrentEsealReport = function() {
+    const targetCtr = document.getElementById('xrayContainerSelect')?.value || customsData[0]?.no_kontainer || '<?= htmlspecialchars($defaultXrayCtr, ENT_QUOTES) ?>';
+    const rep = (window.__cidpLastEsealReport && window.__cidpLastEsealReport.container_number === targetCtr)
+        ? window.__cidpLastEsealReport
+        : {
+            container_number: targetCtr,
+            seal_id: 'JT701-ID-8821',
+            wire_status: 'INTACT',
+            geofence_ok: true,
+            verdict: 'ESEAL_GEOFENCE_VERIFIED',
+            reason: 'Ping GPS koridor aman; kawat segel elektronis JT701-ID-8821 terverifikasi utuh (INTACT).',
+            next_action: 'Kontainer siap melalui gerbang atau proses kepabeanan reguler.',
+            timestamp: new Date().toLocaleString('id-ID')
+        };
+    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printESealTamperReport === 'function') {
+        CIDPPrint.printESealTamperReport(rep);
+    } else {
+        window.open('document.php?type=eseal_bap&container=' + encodeURIComponent(targetCtr), '_blank');
     }
-}
+};
 
-async function resetWireStatus() {
-    const box = document.getElementById('tamperResultBox');
-    const targetCtr = document.getElementById('xrayContainerSelect')?.value || customsData[0]?.no_kontainer || 'MSKU7829104';
-    try {
-        await fetch('api/ingest_event.php', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                event_type: 'ESEAL_TELEMETRY',
-                source_device: 'JT701-GATEWAY',
-                payload: { container_number: targetCtr, seal_id: 'JT701-ID-8821', wire_status: 'INTACT', geofence_ok: true }
-            })
-        });
-    } catch (_) {}
-    if (box) {
-        box.className = 'p-3 rounded-xl bg-slate-50 border border-slate-200 text-[11px] font-mono text-slate-700';
-        box.innerHTML = 'Status Kawat: <span class="text-emerald-700 font-bold">&#10003; Normal &bull; Tidak Ada Pelanggaran</span>';
-    }
-}
-
-function downloadEDIFACTFile() {
-    const doc = customsData[0] || { no_daftar: '042819/KPU.01/2026', no_aju: '000020-001234', no_kontainer: 'MSKU7829104', importir: 'PT MITRA CIDP', jalur: 'HIJAU', no_sppb: 'SPPB-042819', total_pungutan: 242396250 };
-    const edi = "UNA:+.? '\nUNB+UNOC:3+IDCKG:CUSTOMS+CIDP:TERMINAL+260929:0816+042819'\nUNH+1+CUSRES:D:95B:UN:DJBC40'\nBGM+961+" + doc.no_sppb + "+9'\nEQD+CN+" + doc.no_kontainer + "+45G1:102:5++2+1'\nGIS+1+" + doc.jalur + ":CHANNEL:STATUS'\nUNT+5+1'\nUNZ+1+042819'";
-    const blob = new Blob([edi], { type: 'text/plain;charset=utf-8' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'CUSRES_CIDP_' + new Date().toISOString().slice(0, 10) + '.edi';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-}
-
-function openVerifyStampModal() { document.getElementById('modalVerifyStamp')?.classList.remove('hidden'); }
 function closeModal(id) { document.getElementById(id)?.classList.add('hidden'); }
-function downloadPublicCert() {
-    const blob = new Blob(["-----BEGIN CERTIFICATE-----\nMIIBKPPBCCIKARANG2026CEISA40\n-----END CERTIFICATE-----"], { type: 'application/x-x509-ca-cert' });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement('a');
-    a.href = url;
-    a.download = 'KPPBC_Cikarang_CEISA40_BSrE.cer';
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-}
 
 function getCustomsExportData() {
     const headers = ['No. Daftar', 'Kontainer', 'Importir', 'Jalur', 'Status', 'No. SPPB', 'Status D/O'];

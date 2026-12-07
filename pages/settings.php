@@ -237,10 +237,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
 
         <!-- Tombol Aksi Cepat Header -->
         <div class="flex flex-wrap items-center gap-1.5 self-start md:self-auto flex-shrink-0">
-            <button onclick="exportSettingsJson()" class="px-2.5 py-1 bg-white border border-slate-200 hover:bg-orange-50/60 text-slate-700 text-[11px] font-semibold rounded-lg shadow-2xs transition flex items-center space-x-1" title="Ekspor Seluruh Parameter ke Format JSON">
-                <i class="fa-solid fa-file-code text-orange-600 text-[10px]"></i>
-                <span>Ekspor JSON</span>
-            </button>
             <button onclick="openAddUserModal()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1">
                 <i class="fa-solid fa-user-plus text-[10px]"></i>
                 <span>+ Pengguna</span>
@@ -440,21 +436,21 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     </div>
 
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
-                        <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Gudang Kargo CFS</span>
+                        <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Gudang Kargo LCL (CFS)</span>
                         <div class="flex items-baseline space-x-1 mt-1">
                             <input type="number" name="cfs_area" value="4000" class="w-24 font-black text-lg text-indigo-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">m²</span>
                         </div>
-                        <span class="text-[10px] text-gray-500 mt-1 block">5 Loading Docks &bull; 80 Pallet Racks</span>
+                        <span class="text-[10px] text-gray-500 mt-1 block">5 Pintu Rampa D1–D5 &bull; Lantai Staging (Tanpa Rak)</span>
                     </div>
 
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Jalur Siding Kereta Api</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="text" name="rail_length" value="2 x 400" class="w-20 font-black text-lg text-amber-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="text" name="rail_length" value="2 x 450" class="w-20 font-black text-lg text-amber-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">Meter</span>
                         </div>
-                        <span class="text-[10px] text-gray-500 mt-1 block">Kapasitas 60 TEUs per Langsiran</span>
+                        <span class="text-[10px] text-gray-500 mt-1 block">Dual Track (2 &times; 30 Gerbong Impor/Ekspor)</span>
                     </div>
 
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -471,7 +467,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         <div class="flex items-baseline space-x-1 mt-1">
                             <input type="text" name="gate_lanes" value="6 In / 4 Out" class="w-28 font-black text-lg text-gray-800 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                         </div>
-                        <span class="text-[10px] text-gray-500 mt-1 block">6 Portal OCR/ANPR + 4 Timbang 80T + 4 Outbound</span>
+                        <span class="text-[10px] text-gray-500 mt-1 block">6 Lajur Gate-In (4 Timbang 80T) + 4 Gate-Out</span>
                     </div>
 
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
@@ -720,15 +716,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <div><span class="text-gray-400">Latensi Transmisi:</span> <strong class="text-gray-900">42 ms (SSL/TLS 1.3)</strong></div>
                         </div>
                     </div>
-                    <form method="POST" action="dashboard.php?page=settings">
-                        <input type="hidden" name="action_type" value="test_api_gateway">
-                        <input type="hidden" name="gateway_name" value="CEISA 4.0 Bea Cukai">
-                        <input type="hidden" name="gateway_endpoint" value="https://ceisa40.beacukai.go.id/tps/v2">
-                        <button type="submit" class="w-full py-2 bg-white hover:bg-red-50 text-red-700 border border-red-200 font-bold text-xs rounded-lg transition flex items-center justify-center space-x-1.5 shadow-2xs">
-                            <i class="fa-solid fa-satellite-dish"></i>
-                            <span>Uji Ping Gateway CEISA 4.0</span>
-                        </button>
-                    </form>
                 </div>
 
                 <!-- Gateway 2: Inaportnet Pelindo Hub -->
@@ -750,15 +737,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <div><span class="text-gray-400">Latensi Transmisi:</span> <strong class="text-gray-900">58 ms (RESTful HTTPS)</strong></div>
                         </div>
                     </div>
-                    <form method="POST" action="dashboard.php?page=settings">
-                        <input type="hidden" name="action_type" value="test_api_gateway">
-                        <input type="hidden" name="gateway_name" value="Inaportnet Pelindo Priok">
-                        <input type="hidden" name="gateway_endpoint" value="https://inaportnet.dephub.go.id/api/edi/v1">
-                        <button type="submit" class="w-full py-2 bg-white hover:bg-blue-50 text-blue-700 border border-blue-200 font-bold text-xs rounded-lg transition flex items-center justify-center space-x-1.5 shadow-2xs">
-                            <i class="fa-solid fa-ship"></i>
-                            <span>Uji Ping Inaportnet</span>
-                        </button>
-                    </form>
                 </div>
 
                 <!-- Gateway 3: Odoo ERP v17 & SAP Financial Bridge -->
@@ -780,15 +758,10 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <div><span class="text-gray-400">Status Sinkronisasi:</span> <strong class="text-emerald-700">Auto-Sync On Invoice Paid</strong></div>
                         </div>
                     </div>
-                    <form method="POST" action="dashboard.php?page=settings">
-                        <input type="hidden" name="action_type" value="test_api_gateway">
-                        <input type="hidden" name="gateway_name" value="Odoo ERP v17 Financials">
-                        <input type="hidden" name="gateway_endpoint" value="http://localhost:8069/xmlrpc/2/object">
-                        <button type="submit" class="w-full py-2 bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 font-bold text-xs rounded-lg transition flex items-center justify-center space-x-1.5 shadow-2xs">
-                            <i class="fa-solid fa-file-invoice-dollar"></i>
-                            <span>Uji Ping Odoo ERP XML-RPC</span>
-                        </button>
-                    </form>
+                    <a href="dashboard.php?page=billing" class="w-full py-2 bg-white hover:bg-purple-50 text-purple-700 border border-purple-200 font-bold text-xs rounded-lg transition flex items-center justify-center space-x-1.5 shadow-2xs">
+                        <i class="fa-solid fa-file-invoice-dollar"></i>
+                        <span>Buka Integrasi Billing &amp; Odoo &rarr;</span>
+                    </a>
                 </div>
 
                 <!-- Gateway 4: ChirpStack LoRaWAN Network Server 868MHz -->
@@ -810,15 +783,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <div><span class="text-gray-400">Tingkat Paket:</span> <strong class="text-gray-900">12 Uplink Packets / Menit</strong></div>
                         </div>
                     </div>
-                    <form method="POST" action="dashboard.php?page=settings">
-                        <input type="hidden" name="action_type" value="test_api_gateway">
-                        <input type="hidden" name="gateway_name" value="ChirpStack LoRaWAN MQTT">
-                        <input type="hidden" name="gateway_endpoint" value="mqtt://localhost:1883/cidp/telemetry">
-                        <button type="submit" class="w-full py-2 bg-white hover:bg-cyan-50 text-cyan-700 border border-cyan-200 font-bold text-xs rounded-lg transition flex items-center justify-center space-x-1.5 shadow-2xs">
-                            <i class="fa-solid fa-tower-broadcast"></i>
-                            <span>Uji Broker LoRaWAN MQTT</span>
-                        </button>
-                    </form>
                 </div>
             </div>
         </div>
@@ -925,10 +889,6 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <span>Optimasi Tabel</span>
                         </button>
                     </form>
-                    <button onclick="downloadDatabaseSql()" class="px-3.5 py-1.5 bg-emerald-600 hover:bg-emerald-700 text-white text-xs font-bold rounded-lg transition flex items-center space-x-1 shadow-xs">
-                        <i class="fa-solid fa-download"></i>
-                        <span>Unduh Backup SQL</span>
-                    </button>
                 </div>
             </div>
 
@@ -971,9 +931,9 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             <i class="ti ti-file-spreadsheet text-sm"></i>
                             <span>Ekspor CSV</span>
                         </button>
-                        <button type="button" onclick="window.print()" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer">
+                        <button type="button" onclick="printSettingsAuditReport()" class="px-3 py-1.5 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 rounded-lg text-xs font-bold inline-flex items-center gap-1 cursor-pointer">
                             <i class="ti ti-printer text-sm"></i>
-                            <span>Cetak</span>
+                            <span>Cetak A4</span>
                         </button>
                         <select id="settingsLogsLimitSelect" data-limit-target="#settingsLogsTable" class="px-2 py-1 bg-slate-50 border border-gray-200 rounded-lg text-xs font-bold text-gray-700 cursor-pointer">
                             <option value="10" selected>Tampil: 10</option>
@@ -1047,6 +1007,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 document.body.appendChild(a);
                 a.click();
                 document.body.removeChild(a);
+            };
+            window.printSettingsAuditReport = function() {
+                const trs = Array.from(document.querySelectorAll('#settingsLogsTable tbody tr.audit-log-row')).filter(r => r.dataset.filteredOut !== '1');
+                if (!trs.length) {
+                    if (window.cidpToast) cidpToast('Data Kosong', 'Tidak ada baris audit yang cocok untuk dicetak.', 'warning');
+                    return;
+                }
+                const headers = ['ID & Waktu', 'Aktivitas / Event', 'Objek / Kontainer', 'Pengguna & Peran', 'Rincian Perubahan'];
+                const rows = trs.slice(0, 50).map(tr => Array.from(tr.cells).slice(1, 6).map(td => String(td.innerText || '').replace(/\s+/g, ' ').trim()));
+                if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printTableReport === 'function') {
+                    CIDPPrint.printTableReport('LAPORAN RIWAYAT AKTIVITAS & AUDIT OPERASIONAL SISTEM', headers, rows, {
+                        category: 'AUDIT-SYS',
+                        stats: [
+                            { label: 'Entri Dicetak', value: rows.length + ' Baris' },
+                            { label: 'Filter Aktif', value: document.getElementById('auditEventFilter')?.value || 'ALL' },
+                            { label: 'Integritas Log', value: 'IMMUTABLE MYSQL' }
+                        ]
+                    });
+                } else if (window.cidpToast) {
+                    cidpToast('Modul Cetak Belum Siap', 'Muat ulang halaman agar modul cetak A4 tersedia.', 'warning');
+                }
             };
             </script>
         </div>
@@ -1310,73 +1291,6 @@ async function sendPasswordResetLink(email, name) {
             if (window.cidpToast) window.cidpToast('Tautan Reset Siap', resetUrl, 'info');
         });
     }
-}
-
-// Ekspor Konfigurasi JSON
-function exportSettingsJson() {
-    const configData = {
-        system: "Conclusion Intermodal Dry Port YMS",
-        version: "2.4 Enterprise Edition",
-        timestamp: new Date().toISOString(),
-        author: "Zulfikar Jafarudin Fatah",
-        affiliation: "ITL Trisakti",
-        terminal: {
-            name: "Conclusion Intermodal Dry Port (CIDP)",
-            code: "IDCKR",
-            area_ha: 35.0,
-            dwell_time_target_days: 3.0,
-            truck_tat_target_minutes: 25,
-            reefer_plugs: 300,
-            rail_siding_meters: 800,
-            cfs_warehouse_sqm: 4000,
-            annual_capacity_teus: 250000
-        },
-        gateways: [
-            { name: "CEISA 4.0 DJBC", status: "ONLINE", protocol: "RESTful HTTPS" },
-            { name: "Inaportnet Priok", status: "ONLINE", protocol: "UN/EDIFACT" },
-            { name: "Odoo ERP v17", status: "CONNECTED", protocol: "XML-RPC" },
-            { name: "ChirpStack LoRaWAN", status: "ACTIVE", protocol: "MQTT 868MHz" },
-            { name: "DCSA Standards", status: "CERTIFIED", protocol: "JSON API" }
-        ],
-        database: {
-            engine: "MySQL InnoDB",
-            database: "cidp_yms",
-            total_records: <?= array_sum($table_counts) ?>
-        }
-    };
-
-    const blob = new Blob([JSON.stringify(configData, null, 4)], { type: "application/json" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "CIDP_YMS_System_Config_" + new Date().toISOString().slice(0, 10) + ".json";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
-}
-
-// Unduh Cadangan SQL
-function downloadDatabaseSql() {
-    const content = `-- =============================================================================\n` +
-        `-- BACKUP SNAPSHOT BASIS DATA CIDP YMS (MySQL)\n` +
-        `-- Tanggal Cadangan: ` + new Date().toLocaleString() + `\n` +
-        `-- Operator Sistem: <?= addslashes($cur_nama) ?> (Lead System Architect)\n` +
-        `-- Fasilitas: Conclusion Intermodal Dry Port 35 Ha\n` +
-        `-- =============================================================================\n\n` +
-        `-- Rekaman Aktif: <?= array_sum($table_counts) ?> baris terdata pada 9 tabel.\n` +
-        `-- Database Name: cidp_yms\n` +
-        `-- Tabel Tercover: containers, trucks, equipment, trains, yard_events, cfs_jobs, cfs_pallets, billing_invoices, login\n\n` +
-        `SET FOREIGN_KEY_CHECKS = 0;\n\n` +
-        `-- Status Backup: Sukses terenkripsi & siap dipulihkan melalui phpMyAdmin.\n`;
-
-    const blob = new Blob([content], { type: "text/plain" });
-    const url = URL.createObjectURL(blob);
-    const a = document.createElement("a");
-    a.href = url;
-    a.download = "backup_cidp_yms_" + new Date().toISOString().slice(0, 10) + ".sql";
-    document.body.appendChild(a);
-    a.click();
-    document.body.removeChild(a);
 }
 
 // URL Deep Linking Listener (e.g. ?page=settings&tab=users or &tab=integration)

@@ -254,9 +254,11 @@ function ai_agent_sense_snapshot(PDO $pdo): array {
         WHERE status NOT IN ('gate_out') AND customs_status IN ('RED_LANE_CHECK','DOC_HOLD','AWAITING_CLEARANCE','PLP_TRANSIT')
         ORDER BY (customs_status IN ('RED_LANE_CHECK','DOC_HOLD')) DESC, id DESC LIMIT 15")->fetchAll(PDO::FETCH_ASSOC);
 
-    // CFS warehouse
+    // CFS warehouse (5 Pintu Rampa D1–D5 & Lantai Staging LCL tanpa layout rak)
     $cfsJobs = $pdo->query("SELECT status, COUNT(*) AS cnt FROM cfs_jobs GROUP BY status")->fetchAll(PDO::FETCH_KEY_PAIR) ?: [];
     $cfsPallets = $pdo->query("SELECT status, COUNT(*) AS cnt FROM cfs_pallets GROUP BY status")->fetchAll(PDO::FETCH_KEY_PAIR) ?: [];
+    $cfsRampsActive = (int)$pdo->query("SELECT COUNT(DISTINCT dock_ramp) FROM cfs_jobs WHERE status <> 'COMPLETED' AND dock_ramp IS NOT NULL AND dock_ramp <> ''")->fetchColumn();
+    $cfsReadyCargo  = (int)$pdo->query("SELECT COUNT(*) FROM cfs_pallets WHERE status <> 'DISPATCHED'")->fetchColumn();
     $racksFree = (int)$pdo->query("SELECT COUNT(*) FROM master_lokasi WHERE LOWER(status) = 'kosong'")->fetchColumn();
     $racksTotal = (int)$pdo->query("SELECT COUNT(*) FROM master_lokasi")->fetchColumn();
 
@@ -301,6 +303,9 @@ function ai_agent_sense_snapshot(PDO $pdo): array {
             'trucks_at_gate' => (int)($tStats['at_gate'] ?? 0),
             'trucks_in_yard' => (int)($tStats['in_yard'] ?? 0),
             'customs_hold_count' => count($customsHolds),
+            'cfs_ramps_active' => $cfsRampsActive,
+            'cfs_ramps_total' => 5,
+            'cfs_ready_cargo' => $cfsReadyCargo,
             'cfs_racks_free' => $racksFree,
             'cfs_racks_total' => $racksTotal,
             'billing_unpaid_count' => (int)($billUnpaidRow['cnt'] ?? 0),
@@ -523,7 +528,8 @@ function ai_agent_capture_mini_metrics(PDO $pdo): array {
         'unpaid_invoices' => (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status IN ('PENDING','OVERDUE')")->fetchColumn(),
         'unpaid_idr' => (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM billing_invoices WHERE payment_status IN ('PENDING','OVERDUE')")->fetchColumn(),
         'dlq_open' => (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn(),
-        'racks_free' => (int)$pdo->query("SELECT COUNT(*) FROM master_lokasi WHERE LOWER(status) = 'kosong'")->fetchColumn(),
+        'cfs_ready_cargo' => (int)$pdo->query("SELECT COUNT(*) FROM cfs_pallets WHERE status <> 'DISPATCHED'")->fetchColumn(),
+        'cfs_ramps_active' => (int)$pdo->query("SELECT COUNT(DISTINCT dock_ramp) FROM cfs_jobs WHERE status <> 'COMPLETED' AND dock_ramp <> ''")->fetchColumn(),
     ];
 }
 
@@ -539,7 +545,8 @@ function ai_agent_compute_diff(array $before, array $after): array {
         'unpaid_invoices' => 'Invoice Unpaid/Overdue',
         'unpaid_idr' => 'Piutang Billing (Rp)',
         'dlq_open' => 'Antrean Anomali DLQ',
-        'racks_free' => 'Rak CFS Kosong',
+        'cfs_ready_cargo' => 'Kargo LCL Siap Ambil',
+        'cfs_ramps_active' => 'Rampa CFS D1–D5 Aktif',
     ];
     $changes = [];
     foreach ($labels as $k => $lbl) {
@@ -708,7 +715,7 @@ function ai_agent_tool_declarations(): array {
         ],
         [
             'name' => 'manage_cfs_warehouse',
-            'description' => 'Manage WMS CFS warehouse: allocate free rack & create SSCC-18 pallet putaway, relocate pallet, dispatch CLEARED pallets, or complete active stripping jobs.',
+            'description' => 'Manage Gudang LCL CFS (5 Rampa D1-D5 & Lantai Staging tanpa layout rak): registrasi kargo staging SSCC-18, dispatch CLEARED cargo, atau selesaikan job bongkar/ambil rampa.',
             'parameters' => [
                 'type' => 'object',
                 'properties' => [
@@ -1406,13 +1413,15 @@ function ai_agent_build_analytics_report(PDO $pdo, array $sense, string $topic, 
     }
 
     if ($topicLow === 'cfs') {
+        $rampsAct = (int)($s['cfs_ramps_active'] ?? 0);
+        $readyCgo = (int)($s['cfs_ready_cargo'] ?? 0);
         $lines = [
-            "🏭 ANALISIS GUDANG WMS CFS & RAK LCL",
-            "• Okupansi Rak Master Lokasi: {$an['cfs_used_racks']}/{$s['cfs_racks_total']} terisi ({$an['cfs_occupancy_pct']}%) | Rak Kosong: {$s['cfs_racks_free']} slot.",
-            "• Status Palet SSCC-18: " . json_encode($sense['details']['cfs_pallets'], JSON_UNESCAPED_UNICODE),
-            "• Status Pekerjaan Stripping/Stuffing: " . json_encode($sense['details']['cfs_jobs'], JSON_UNESCAPED_UNICODE),
+            "🏭 ANALISIS GUDANG LCL (5 RAMPA D1–D5 & LANTAI STAGING TANPA RAK)",
+            "• Pintu Rampa D1–D5 Terpakai: {$rampsAct}/5 rampa aktif (Siaga: " . max(0, 5 - $rampsAct) . " pintu rampa).",
+            "• Kargo LCL di Lantai Staging: {$readyCgo} partai siap diambil (" . json_encode($sense['details']['cfs_pallets'], JSON_UNESCAPED_UNICODE) . ").",
+            "• Status Pekerjaan Bongkar/Ambil Rampa: " . json_encode($sense['details']['cfs_jobs'], JSON_UNESCAPED_UNICODE),
         ];
-        $actions[] = ['label' => 'Alokasi & Putaway Rak CFS', 'prompt' => 'Alokasikan rak kosong CFS dan putaway palet SSCC-18 baru', 'tone' => 'indigo'];
+        $actions[] = ['label' => 'Catat Kargo LCL ke Staging', 'prompt' => 'Catat kargo LCL SSCC-18 baru ke lantai staging gudang CFS', 'tone' => 'indigo'];
         return ['narrative' => implode("\n", $lines), 'suggested_actions' => $actions];
     }
 
@@ -1444,7 +1453,7 @@ function ai_agent_build_analytics_report(PDO $pdo, array $sense, string $topic, 
         "• Backlog & Antrean: {$s['unslotted_count']} box menunggu slotting (in_transit/on_rail) | Gate {$s['trucks_at_gate']} di gardu & {$s['trucks_queuing']} terjadwal.",
         "• Cold-Chain Reefer: {$s['reefer_alarm_count']} ALARM dari {$s['reefer_total']} socket aktif.",
         "• Kepatuhan & Integrasi: {$s['customs_hold_count']} kontainer Hold/Red-Lane | {$s['dlq_open_count']} antrean DLQ terbuka.",
-        "• Finansial & Gudang CFS: Piutang {$s['billing_unpaid_count']} inv (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . ") | Rak CFS kosong {$s['cfs_racks_free']}/{$s['cfs_racks_total']} ({$an['cfs_occupancy_pct']}% terisi).",
+        "• Finansial & Gudang LCL: Piutang {$s['billing_unpaid_count']} inv (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . ") | Rampa D1–D5 aktif " . (int)($s['cfs_ramps_active'] ?? 0) . "/5, kargo siap ambil " . (int)($s['cfs_ready_cargo'] ?? 0) . " partai.",
     ];
     if ($topBn) {
         $lines[] = "• Bottleneck Nomor #1 Saat Ini: [{$topBn['severity']}] {$topBn['area']} — {$topBn['metric']}. Rekomendasi: {$topBn['recommendation']}";
@@ -1581,7 +1590,7 @@ function ai_tool_auto_slot_or_relocate(PDO $pdo, array $args): array {
             "AI Auto-Slotting ({$eqId}): {$fromCoords} -> {$slot['code']} | {$slot['reason']}",
         ]);
 
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
     return [
         'ok' => true,
         'container_number' => $ctr,
@@ -1658,7 +1667,7 @@ function ai_tool_create_preadvice(PDO $pdo, array $args): array {
             ->execute([$plate, $rfid, $driver, $company, $jobType, $ctr, $targetBlk, $doNo, $weight, $lane]);
     }
 
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
     return [
         'ok' => true,
         'pre_gate_code' => $pgCode,
@@ -1689,7 +1698,7 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at)
             VALUES ('AI_GATE_REBALANCE', ?, 'GATE-PLAZA', ?, NOW())")
             ->execute([$ctr ?: null, 'AI Load-Balancing Gate 6-In: ' . (empty($reassigned) ? 'Seluruh jalur sudah optimal' : implode(', ', $reassigned))]);
-        get_live_twin_state($pdo, true);
+        cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
             'reassigned_count' => count($reassigned),
@@ -1701,46 +1710,59 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
     }
 
     if ($mode === 'gate_out') {
+        if (!function_exists('cidp_evaluate_gate_out_clearance') && is_file(__DIR__ . '/dryport_flow_engine.php')) {
+            require_once __DIR__ . '/dryport_flow_engine.php';
+        }
         if ($ctr === '' && $plate !== '') {
             $st = $pdo->prepare("SELECT container_number FROM trucks WHERE license_plate = ? ORDER BY id DESC LIMIT 1");
             $st->execute([$plate]);
             $ctr = (string)($st->fetchColumn() ?: '');
         }
-        if ($ctr === '') {
+        if ($ctr === '' && $plate === '') {
             $ctr = (string)($pdo->query("SELECT container_number FROM containers WHERE status = 'in_yard' AND customs_status = 'SPPB_CLEARED' ORDER BY id DESC LIMIT 1")->fetchColumn() ?: '');
         }
-        if ($ctr === '') {
-            return ['ok' => false, 'message' => 'Tidak ada kontainer siap Gate-Out yang ditemukan.'];
+        if ($ctr === '' && $plate === '') {
+            return ['ok' => false, 'message' => 'Tidak ada truk atau kontainer siap Gate-Out yang ditemukan.'];
         }
-        $cRow = $pdo->prepare("SELECT id, customs_status, cargo_type, block FROM containers WHERE container_number = ? LIMIT 1");
-        $cRow->execute([$ctr]);
-        $c = $cRow->fetch(PDO::FETCH_ASSOC);
-        if (!$c) {
-            return ['ok' => false, 'message' => "Kontainer {$ctr} tidak ditemukan."];
+        $evalAiOut = cidp_evaluate_gate_out_clearance($pdo, [
+            'truck_plate'      => $plate,
+            'container_number' => $ctr,
+            'check_approval'   => true,
+        ]);
+        if (!$evalAiOut['allowed']) {
+            return ['ok' => false, 'blocked_reason' => $evalAiOut['blocked_reason'], 'message' => 'Interlock Gate-Out aktif: ' . implode(' • ', $evalAiOut['reasons'])];
         }
-        if ($c['customs_status'] !== 'SPPB_CLEARED') {
-            return ['ok' => false, 'message' => "Interlock Gate-Out aktif: {$ctr} berstatus pabean '{$c['customs_status']}' (wajib SPPB_CLEARED)."];
+        $c = null;
+        if ($ctr !== '') {
+            $cRow = $pdo->prepare("SELECT id, customs_status, cargo_type, block FROM containers WHERE container_number = ? LIMIT 1");
+            $cRow->execute([$ctr]);
+            $c = $cRow->fetch(PDO::FETCH_ASSOC) ?: null;
+            if (!$c) {
+                return ['ok' => false, 'message' => "Kontainer {$ctr} tidak ditemukan."];
+            }
+            if ($c['customs_status'] !== 'SPPB_CLEARED') {
+                return ['ok' => false, 'message' => "Interlock Gate-Out aktif: {$ctr} berstatus pabean '{$c['customs_status']}' (wajib SPPB_CLEARED)."];
+            }
         }
-        $unpaid = $pdo->prepare("SELECT COUNT(*) FROM billing_invoices WHERE container_number = ? AND payment_status IN ('PENDING','OVERDUE')");
-        $unpaid->execute([$ctr]);
-        if ((int)$unpaid->fetchColumn() > 0) {
-            return ['ok' => false, 'message' => "Interlock Billing aktif: {$ctr} masih memiliki invoice PENDING/OVERDUE yang harus dibayar sebelum Gate-Out."];
+        $outLane = cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $c['cargo_type'] ?? 'empty', 'target_block' => $c['block'] ?? 'EMPTY']);
+        if ($c) {
+            $pdo->prepare("UPDATE containers SET status = 'gate_out', gate_out_time = NOW(), block = NULL, bay = NULL, `row` = NULL, tier = NULL WHERE id = ?")->execute([$c['id']]);
         }
-        $outLane = cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $c['cargo_type'], 'target_block' => $c['block']]);
-        $pdo->prepare("UPDATE containers SET status = 'gate_out', gate_out_time = NOW(), block = NULL, bay = NULL, `row` = NULL, tier = NULL WHERE id = ?")->execute([$c['id']]);
         if ($plate !== '') {
-            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW() WHERE license_plate = ?")->execute([$outLane, $plate]);
+            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW() WHERE license_plate = ? AND status <> 'gate_out'")->execute([$outLane, $plate]);
         } else {
             $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW() WHERE container_number = ? AND status != 'gate_out'")->execute([$outLane, $ctr]);
         }
+        $refLog = $ctr !== '' ? $ctr : ($evalAiOut['primary_container'] ?: '-');
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('AI_GATE_OUT', ?, ?, ?, NOW())")
-            ->execute([$ctr, $outLane, "Gate-Out otonom lolos SPPB & Lunas Billing via {$outLane}"]);
-        get_live_twin_state($pdo, true);
+            ->execute([$refLog, $outLane, "Gate-Out otonom lolos tagihan lunas & persetujuan Gate-Out via {$outLane}"]);
+        cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
-            'container_number' => $ctr,
+            'container_number' => $refLog,
+            'truck_plate' => $plate ?: ($evalAiOut['license_plate'] ?: '-'),
             'gate_out_lane' => $outLane,
-            'message' => "Kontainer {$ctr} sukses Gate-Out via jalur {$outLane} (SPPB & Billing verified).",
+            'message' => ($ctr !== '' ? "Kontainer {$ctr}" : "Armada {$plate}") . " sukses Gate-Out via jalur {$outLane} (Tagihan Lunas & Disetujui).",
         ];
     }
 
@@ -1776,7 +1798,7 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
     }
     $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('AI_GATE_IN', ?, ?, ?, NOW())")
         ->execute([$trk['container_number'] ?: null, $lane, "ANPR & VGM Gate-In otomatis untuk {$trk['license_plate']} ({$weight} kg) di {$lane}"]);
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
 
     return [
         'ok' => true,
@@ -1831,7 +1853,7 @@ function ai_tool_manage_rail(PDO $pdo, array $args): array {
                 ->execute([$c['container_number'], $slot['block'], $slot['bay'], $slot['row'], $slot['tier'], "Bongkar kereta ke {$slot['code']} | Invoice {$inv}"]);
             $moved[] = "{$c['container_number']} -> {$slot['code']}";
         }
-        get_live_twin_state($pdo, true);
+        cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
             'unloaded_count' => count($moved),
@@ -1867,7 +1889,7 @@ function ai_tool_manage_rail(PDO $pdo, array $args): array {
     if (empty($loaded)) {
         return ['ok' => false, 'message' => "Kontainer {$ctr} belum berstatus SPPB_CLEARED sehingga dilarang dimuat ke gerbong kereta."];
     }
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
     return [
         'ok' => true,
         'train_code' => $train['train_code'] ?? 'KA 2519',
@@ -1932,7 +1954,7 @@ function ai_tool_rescue_reefer(PDO $pdo, array $args): array {
     }
 
     $pdo->prepare("UPDATE equipment SET status = 'operating', last_block = 'REEFER', last_updated = NOW() WHERE equipment_id = 'RS-03'")->execute();
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
 
     return [
         'ok' => true,
@@ -1979,7 +2001,7 @@ function ai_tool_manage_customs(PDO $pdo, array $args): array {
         VALUES ('AI_CUSTOMS_CEISA', ?, 'CEISA-XRAY', ?, 'AI Customs Agent', ?, NOW())")
         ->execute([$ctr, $movedSlot ? 'E' : ($cur['block'] ?: 'E'), $note]);
 
-    get_live_twin_state($pdo, true);
+    cidp_invalidate_live_twin_cache();
     return [
         'ok' => true,
         'container_number' => $ctr,
@@ -2004,7 +2026,7 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
             $rows = $pdo->query("SELECT * FROM cfs_pallets WHERE status IN ('IN_RACK','STAGING_OUT') AND customs_status = 'CLEARED' ORDER BY id ASC LIMIT 3")->fetchAll(PDO::FETCH_ASSOC);
         }
         if (empty($rows)) {
-            return ['ok' => true, 'dispatched_count' => 0, 'message' => 'Tidak ada palet LCL berstatus CLEARED yang siap dikeluarkan dari rak CFS.'];
+            return ['ok' => true, 'dispatched_count' => 0, 'message' => 'Tidak ada kargo LCL berstatus CLEARED yang siap diambil di lantai staging CFS.'];
         }
         $codes = [];
         foreach ($rows as $p) {
@@ -2014,7 +2036,7 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
             $codes[] = $p['pallet_sscc'];
         }
         cfs_sync_master_lokasi($pdo);
-        get_live_twin_state($pdo, true);
+        cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
             'dispatched_count' => count($codes),
@@ -2053,14 +2075,14 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
     accrue_billing($pdo, $ctr, "CFS Putaway AI ({$newSscc})", 'cfs_amount', 35000);
     cfs_sync_master_lokasi($pdo);
     $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at) VALUES ('CFS_PALLET_IN', ?, 'FL-04', ?, 35000, NOW())")
-        ->execute([$ctr, "AI Putaway SSCC {$newSscc} ke rak {$rackCode}"]);
-    get_live_twin_state($pdo, true);
+        ->execute([$ctr, "AI Putaway SSCC {$newSscc} ke lantai staging Gudang LCL"]);
+    cidp_invalidate_live_twin_cache();
 
     return [
         'ok' => true,
         'pallet_sscc' => $newSscc,
         'rack_location' => $rackCode,
-        'message' => "Palet SSCC-18 baru ({$newSscc}) dialokasikan otomatis ke rak {$rackCode} oleh FL-04.",
+        'message' => "Kargo SSCC-18 baru ({$newSscc}) dicatat ke lantai staging Gudang LCL oleh FL-04.",
     ];
 }
 
@@ -2603,7 +2625,8 @@ function ai_agent_system_prompt(array $sense): string {
         . "- Gate Plaza: {$s['trucks_at_gate']} di Gate, {$s['trucks_queuing']} antrean/terjadwal\n"
         . "- Bea Cukai Hold/Red-Lane: " . (empty($holds) ? 'Semua SPPB_CLEARED' : implode(', ', $holds)) . "\n"
         . "- Billing Piutang: {$s['billing_unpaid_count']} invoice (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . "), Paid Total Rp " . number_format($s['billing_paid_idr'], 0, ',', '.') . "\n"
-        . "- CFS Rak Kosong: {$s['cfs_racks_free']}/{$s['cfs_racks_total']}, DLQ Terbuka: {$s['dlq_open_count']}\n\n"
+        . "- Gudang LCL (CFS): Skema 5 Pintu Rampa D1-D5 (Bongkar/Ambil) + Lantai Staging Terbuka tanpa layout rak.\n"
+        . "- CFS Rampa D1–D5 Aktif: " . (int)($s['cfs_ramps_active'] ?? 0) . "/5 | Kargo LCL Siap Ambil: " . (int)($s['cfs_ready_cargo'] ?? 0) . " | DLQ Terbuka: {$s['dlq_open_count']}\n\n"
         . "Pedoman Reasoning:\n"
         . "1. Pertanyaan umum / topik luar proyek / pencarian Google: Panggil `search_google_web` bila butuh info internet/tokoh/berita terkini, atau jawab langsung dari pengetahuan luasmu secara cerdas, akurat, dan ramah tanpa membatasi diri pada CIDP.\n"
         . "2. Pertanyaan data internal terminal CIDP / grafik analitik: Panggil `query_database_readonly` atau `query_terminal_snapshot` untuk fakta DB terbaru, dan panggil `render_visual_widget` jika diminta menampilkan grafik/visual.\n"

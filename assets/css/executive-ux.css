@@ -695,17 +695,64 @@ main a[class*="bg-gradient-to-r"][class*="from-[#0170b9]"]:hover {
     box-shadow: 0 0 0 3px rgba(3, 105, 161, 0.12);
 }
 
+.cidp-grid-host {
+    width: 100%;
+    max-width: 100%;
+    min-width: 0;
+}
+
+.cidp-grid-host .gridjs-container {
+    display: block !important;
+    width: 100% !important;
+    max-width: 100% !important;
+    overflow: visible !important;
+    padding: 0 !important;
+}
+
+.cidp-grid-host .gridjs-head {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    padding: 0.15rem 0 0.55rem 0;
+    margin: 0;
+}
+
 .cidp-grid-host .gridjs-wrapper {
-    border: none;
-    border-radius: 0;
+    width: 100% !important;
+    max-width: 100% !important;
+    border: 1px solid #e2e8f0;
+    border-radius: 0.625rem;
     box-shadow: none;
-    overflow-x: auto;
+    overflow-x: auto !important;
+    -webkit-overflow-scrolling: touch;
+    scrollbar-width: thin;
+    scrollbar-color: #cbd5e1 #f8fafc;
+}
+
+.cidp-grid-host .gridjs-wrapper::-webkit-scrollbar,
+#appFrame > main .overflow-x-auto::-webkit-scrollbar {
+    height: 6px;
+}
+
+.cidp-grid-host .gridjs-wrapper::-webkit-scrollbar-thumb,
+#appFrame > main .overflow-x-auto::-webkit-scrollbar-thumb {
+    background-color: #cbd5e1;
+    border-radius: 9999px;
+}
+
+.cidp-grid-host .gridjs-wrapper::-webkit-scrollbar-track,
+#appFrame > main .overflow-x-auto::-webkit-scrollbar-track {
+    background-color: #f8fafc;
 }
 
 .cidp-grid-host table.gridjs-table {
-    width: 100%;
+    width: 100% !important;
+    min-width: max-content !important;
+    max-width: none !important;
     border-collapse: collapse;
-    table-layout: auto;
+    table-layout: auto !important;
 }
 
 .cidp-grid-host th.gridjs-th {
@@ -715,10 +762,34 @@ main a[class*="bg-gradient-to-r"][class*="from-[#0170b9]"]:hover {
     font-weight: 700;
     text-transform: uppercase;
     letter-spacing: 0.04em;
-    padding: 0.625rem 0.75rem;
+    padding: 0.625rem 0.75rem !important;
     border: none;
     border-bottom: 1px solid #e2e8f0;
-    white-space: nowrap;
+    white-space: nowrap !important;
+    position: relative;
+}
+
+.cidp-grid-host th.gridjs-th .gridjs-th-content {
+    float: none !important;
+    display: inline-block !important;
+    width: auto !important;
+    max-width: none !important;
+    overflow: visible !important;
+    text-overflow: clip !important;
+    vertical-align: middle;
+}
+
+.cidp-grid-host th.gridjs-th-sort {
+    padding-right: 1.8rem !important;
+}
+
+.cidp-grid-host button.gridjs-sort {
+    float: none !important;
+    position: absolute !important;
+    right: 0.45rem;
+    top: 50%;
+    transform: translateY(-50%);
+    margin: 0 !important;
 }
 
 .cidp-grid-host th.gridjs-th-sort:hover,
@@ -745,6 +816,63 @@ main a[class*="bg-gradient-to-r"][class*="from-[#0170b9]"]:hover {
     font-size: 0.8125rem;
     color: #1e293b;
     vertical-align: middle;
+}
+
+.cidp-grid-host td.gridjs-td[data-col-role="index"],
+.cidp-grid-host th.gridjs-th[data-col-role="index"] {
+    width: 2.75rem;
+    text-align: center;
+    white-space: nowrap !important;
+}
+
+.cidp-grid-host td.gridjs-td[data-col-role="timestamp"],
+.cidp-grid-host th.gridjs-th[data-col-role="timestamp"] {
+    white-space: nowrap !important;
+}
+
+.cidp-grid-host td.gridjs-td[data-col-role="actions"],
+.cidp-grid-host th.gridjs-th[data-col-role="actions"] {
+    white-space: nowrap !important;
+}
+
+.cidp-cell-actions {
+    display: inline-flex;
+    flex-wrap: nowrap !important;
+    align-items: center;
+    justify-content: flex-end;
+    gap: 0.375rem;
+    white-space: nowrap !important;
+}
+
+.cidp-cell-actions[data-align="center"] {
+    justify-content: center;
+}
+
+.cidp-cell-actions > *,
+.cidp-cell-actions > .inline-flex > *,
+.cidp-cell-actions > .flex > * {
+    flex-shrink: 0;
+    white-space: nowrap !important;
+}
+
+.cidp-cell-actions > .inline-flex,
+.cidp-cell-actions > .flex {
+    display: inline-flex !important;
+    flex-wrap: nowrap !important;
+    align-items: center;
+    gap: 0.375rem;
+}
+
+#appFrame > main table td.whitespace-nowrap > .inline-flex,
+#appFrame > main table td.whitespace-nowrap > .flex {
+    flex-wrap: nowrap !important;
+    white-space: nowrap !important;
+}
+
+#appFrame > main table td.whitespace-nowrap > .inline-flex > *,
+#appFrame > main table td.whitespace-nowrap > .flex > * {
+    flex-shrink: 0;
+    white-space: nowrap !important;
 }
 
 .cidp-grid-host tbody.gridjs-tbody tr.gridjs-tr:hover td.gridjs-td {

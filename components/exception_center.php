@@ -12,6 +12,25 @@ $cidpExceptions = [];
 $excCounts = ['KRITIS' => 0, 'TINGGI' => 0, 'SEDANG' => 0];
 
 if (isset($pdo) && $pdo instanceof PDO) {
+    // 0. Alarm Smart E-Seal Putus Kawat JT701 (KRITIS)
+    try {
+        $rows = $pdo->query("SELECT container_number, owner_company, seal_number, block, updated_at, gate_in_time FROM containers WHERE status <> 'gate_out' AND UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%' ORDER BY id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($rows as $r) {
+            $cidpExceptions[] = [
+                'prio'     => 'KRITIS',
+                'weight'   => 1,
+                'category' => 'E-Seal Putus Kawat',
+                'badgeCls' => 'bg-rose-100 text-rose-800 border-rose-200',
+                'title'    => $r['container_number'] . ' (' . ($r['seal_number'] ?: 'TAMPER') . ')',
+                'detail'   => 'Segel elektronik JT701 mendeteksi putus kawat / deviasi koridor • ' . ($r['owner_company'] ?: 'Karantina'),
+                'time'     => $r['updated_at'] ?: ($r['gate_in_time'] ?: date('Y-m-d H:i:s')),
+                'owner'    => 'Petugas Bea Cukai / K9',
+                'action'   => '<a href="dashboard.php?page=customs#sectionEsealHardware" class="px-2.5 py-1 rounded-lg bg-rose-600 hover:bg-rose-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1"><i class="ti ti-shield-off text-xs"></i> Tangani E-Seal</a>',
+            ];
+            $excCounts['KRITIS']++;
+        }
+    } catch (Throwable $e) {}
+
     // 1. Alarm Reefer (KRITIS)
     try {
         $rows = $pdo->query("SELECT id, container_number, socket_id, supply_temp_c, set_temp_c, status, created_at FROM reefer_telemetry WHERE status <> 'NORMAL' OR supply_temp_c > -15 ORDER BY id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
@@ -65,7 +84,7 @@ if (isset($pdo) && $pdo instanceof PDO) {
                 'detail'   => mb_strimwidth($human, 0, 95, '...'),
                 'time'     => $r['created_at'] ?? date('Y-m-d H:i:s'),
                 'owner'    => 'Tim Integrasi / ERP',
-                'action'   => '<div class="inline-flex items-center gap-1"><button type="button" onclick="cidpRetryDlqFromCenter(' . $did . ', this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer"><i class="ti ti-refresh text-xs"></i> Coba Ulang</button><a href="dashboard.php?page=integration" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold">Detail</a></div>',
+                'action'   => '<div class="cidp-cell-actions inline-flex items-center justify-end gap-1 whitespace-nowrap" data-align="right"><button type="button" onclick="cidpRetryDlqFromCenter(' . $did . ', this)" class="px-2.5 py-1 rounded-lg bg-slate-900 hover:bg-slate-800 text-white text-[10.5px] font-bold inline-flex items-center gap-1 cursor-pointer whitespace-nowrap"><i class="ti ti-refresh text-xs"></i> Coba Ulang</button><a href="dashboard.php?page=integration" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold whitespace-nowrap">Detail</a></div>',
             ];
             $excCounts['TINGGI']++;
         }
@@ -167,9 +186,9 @@ $totalExceptions = count($cidpExceptions);
                     <th class="py-2 px-2.5 text-center w-10">No</th>
                     <th class="py-2 px-2.5">Prioritas</th>
                     <th class="py-2 px-3">Kategori &amp; Masalah</th>
-                    <th class="py-2 px-3">Waktu</th>
+                    <th class="py-2 px-3 whitespace-nowrap">Waktu (WIB)</th>
                     <th class="py-2 px-3">Pemilik Tugas</th>
-                    <th class="py-2 px-3 text-right">Penyelesaian</th>
+                    <th class="py-2 px-3 text-right whitespace-nowrap">Penyelesaian</th>
                 </tr>
             </thead>
             <tbody class="divide-y divide-slate-100">
@@ -196,7 +215,7 @@ $totalExceptions = count($cidpExceptions);
                             </div>
                             <div class="text-[11px] text-slate-600 mt-0.5"><?= htmlspecialchars($ex['detail']) ?></div>
                         </td>
-                        <td class="py-2 px-3 font-mono text-[10.5px] text-slate-500 whitespace-nowrap"><?= date('d/m H:i', strtotime((string)$ex['time'])) ?></td>
+                        <td class="py-2 px-3 font-mono text-[10.5px] text-slate-500 whitespace-nowrap"><?= date('d/m H:i', strtotime((string)$ex['time'])) ?> WIB</td>
                         <td class="py-2 px-3 font-semibold text-slate-700 whitespace-nowrap"><?= htmlspecialchars($ex['owner']) ?></td>
                         <td class="py-2 px-3 text-right whitespace-nowrap"><?= $ex['action'] ?></td>
                     </tr>

@@ -14,6 +14,9 @@ require_once __DIR__ . '/dryport_flow_engine.php';
 require_once __DIR__ . '/oauth_helper.php';
 require_once __DIR__ . '/odoo_sync_helper.php';
 global $pdo;
+$isDirectHttpIngest = (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'ingest_event.php');
+if ($isDirectHttpIngest && function_exists('cidp_current_role')) { cidp_current_role(); }
+if ($isDirectHttpIngest && session_status() === PHP_SESSION_ACTIVE) { @session_write_close(); }
 ensure_integration_schema($pdo);
 cidp_ensure_gate_schema($pdo);
 
@@ -207,7 +210,7 @@ try {
         if ($cst === false) {
             throw new IngestRejection("Kontainer {$cn} tidak terdaftar (tidak ada pre-advice).");
         }
-        if ($cst === 'expected') {
+        if ($cst === 'expected' && $event_type !== 'ESEAL_TELEMETRY') {
             throw new IngestRejection("Kontainer {$cn} belum melewati Gate Inbound (status masih di luar dry port).");
         }
         $p['container_number'] = $cn;
@@ -319,8 +322,8 @@ try {
             $plate = $pre['truck_plate'];
             $container_no = $pre['container_number'];
 
-            // Pre-advice -> ARRIVED
-            $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW() WHERE id = ?")->execute([$pre['id']]);
+            // Pre-advice -> ARRIVED & kunci barcode Gate-In pada siklus berjalan
+            $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW() WHERE id = ?")->execute([$pre['id']]);
 
             $gate_lane = cidp_pick_gate_lane($pdo, 'IN', [
                 'lane'       => $p['gate_lane'] ?? $p['lane_id'] ?? $p['lane'] ?? null,
@@ -742,7 +745,7 @@ try {
             $cat = in_array(($p['category'] ?? ''), ['machinery','electronics','fmcg','textile','automotive','general'], true) ? $p['category'] : 'general';
             $cust = ($job['customs_status'] === 'SPPB_CLEARED') ? 'CLEARED' : (in_array($job['customs_status'], ['RED_LANE_CHECK','RED_LANE'], true) ? 'RED_LANE' : 'HOLD');
             $allocRack = cfs_allocate_or_validate_rack($pdo, $p['rack_location'] ?? 'AISLE-B-02-L1', true);
-            if (!$allocRack['ok']) throw new IngestRejection($allocRack['message'] ?? 'Seluruh slot rak Gudang CFS penuh.');
+            if (!$allocRack['ok']) throw new IngestRejection($allocRack['message'] ?? 'Area staging Gudang LCL penuh.');
             $rackLoc = $allocRack['code'];
             $pdo->prepare("INSERT INTO cfs_pallets (job_id, pallet_sscc, container_origin, commodity_name, consignee, category, carton_count, gross_weight_kg, cbm, rack_location, customs_status, status, entry_date) VALUES (?,?,?,?,?,?,?,?,?,?,?, 'IN_RACK', NOW())")
                 ->execute([$job['id'], $sscc, $container_no, $p['commodity_name'] ?? null, $p['consignee'] ?? null, $cat, (int)($p['carton_count'] ?? 0), $kg, (float)($p['cbm'] ?? 0), $rackLoc, $cust]);
@@ -762,8 +765,8 @@ try {
             $pdo->prepare("UPDATE equipment SET status = 'carrying', current_container = ?, last_block = 'CFS', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = 'FL-04'")
                 ->execute([$shortPal, $rkXY[0], $rkXY[1]]);
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('CFS_PALLET_IN', ?, 'FL-04', ?, 0)")
-                ->execute([$container_no, "Palet SSCC {$sscc} (" . number_format($kg, 0) . " kg) ditimbang FL-01 & disusun FL-04 ke rak {$rackLoc}"]);
-            $tri_flow_log['physical'] = "Palet {$sscc} ditimbang (" . number_format($kg, 0) . " kg) dan ditempatkan di rak {$rackLoc}";
+                ->execute([$container_no, "Kargo SSCC {$sscc} (" . number_format($kg, 0) . " kg) ditimbang FL-01 & masuk lantai staging Gudang LCL"]);
+            $tri_flow_log['physical'] = "Kargo {$sscc} ditimbang (" . number_format($kg, 0) . " kg) dan ditaruh di lantai staging Gudang LCL";
             $tri_flow_log['information'] = "Scanner GS1-128 membaca SSCC-18 valid; stok cfs_pallets & job {$job['job_number']} bertambah otomatis";
             $tri_flow_log['financial'] = "Palet tercatat untuk penagihan CFS saat job selesai (status pabean: {$cust})";
             break;
@@ -788,13 +791,13 @@ try {
             $inv_no = accrue_billing($pdo, $container_no, 'Jasa CFS Stripping & Penumpukan Palet', 'cfs_amount', $cfs_fee);
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, notes, billable_amount) VALUES ('CFS_STRIP_DONE', ?, ?, ?)")
                 ->execute([$container_no, "Stripping selesai ({$pallets} palet, job {$job['job_number']})", $cfs_fee]);
-            $tri_flow_log['physical'] = "Kontainer {$container_no} kosong; {$pallets} palet tersusun di rak CFS";
+            $tri_flow_log['physical'] = "Kontainer {$container_no} kosong; {$pallets} muatan LCL siap diambil di lantai staging Gudang CFS";
             $tri_flow_log['information'] = "Job {$job['job_number']} COMPLETED; kontainer kosong siap relokasi/return";
             $tri_flow_log['financial'] = "Jasa CFS Rp " . number_format($cfs_fee, 0, ',', '.') . " terakrual pada {$inv_no}";
             break;
 
         // =====================================================================
-        // 12. CFS_PALLET_DISPATCH (Palet keluar rak ke truk pengambil)
+        // 12. CFS_PALLET_DISPATCH (Kargo LCL keluar lantai staging ke truk pengambil)
         // =====================================================================
         case 'CFS_PALLET_DISPATCH':
             $sscc = preg_replace('/\D/', '', $p['pallet_sscc'] ?? '');
@@ -811,8 +814,8 @@ try {
             $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = ?, last_block = 'CFS', gps_x = 148.0, gps_y = 392.0, last_updated = NOW() WHERE equipment_id = 'FL-04'")
                 ->execute(['OUT-' . substr($sscc, -4)]);
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('CFS_PALLET_OUT', ?, 'FL-04', ?, 0)")
-                ->execute([$container_no, "Palet {$sscc} dikeluarkan FL-04 dari rak CFS ke rampa distribusi"]);
-            $tri_flow_log['physical'] = "Palet {$sscc} diangkat forklift keluar rak menuju truk";
+                ->execute([$container_no, "Kargo {$sscc} dimuat FL-04 dari lantai staging Gudang LCL ke Rampa Distribusi"]);
+            $tri_flow_log['physical'] = "Kargo {$sscc} diangkat forklift menuju truk pengambil di rampa";
             $tri_flow_log['information'] = "Stok CFS berkurang; surat jalan terbit otomatis";
             $tri_flow_log['financial'] = "Tidak ada biaya tambahan (dasar tagihan sudah diakrual saat stripping)";
             break;
@@ -1162,6 +1165,12 @@ try {
                     'next_action' => "Arahkan ke Bay Behandle untuk pemeriksaan fisik Bea Cukai."
                 ];
             } else {
+                $resetTamper = !empty($p['reset_tamper']);
+                if ($resetTamper && $container_no !== '') {
+                    $pdo->prepare("UPDATE containers SET seal_number = ?, customs_status = IF(customs_status = 'RED_LANE_CHECK', 'AWAITING_CLEARANCE', customs_status) WHERE container_number = ?")
+                        ->execute([$sealId, $container_no]);
+                    cidp_recompute_container_holds($pdo, $container_no);
+                }
                 $actionNote = ($wireStatus === 'UNLOCKED')
                     ? "Remote Unlock sah dalam geofence CIDP (SPPB verified)."
                     : "Ping GPS koridor aman; kawat segel {$sealId} utuh (INTACT).";
@@ -1239,8 +1248,25 @@ try {
 
     $pdo->commit();
 
-    // 4. Update Atomic Cache & Read New State
-    $new_state = get_live_twin_state($pdo, true);
+    // 4. Invalidate Digital Twin cache immediately (<0.1ms) + read lightweight summary scalars
+    if (function_exists('cidp_invalidate_live_twin_cache')) {
+        cidp_invalidate_live_twin_cache();
+    }
+    $deferSummary = !empty($data['defer_twin_refresh']);
+    $cntInYard = 0;
+    $sumRevIdr = 0.0;
+    $cntSppb   = 0;
+    $inLanes   = [];
+    $outLanes  = [];
+    if (!$deferSummary) {
+        try {
+            $cntInYard = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard'")->fetchColumn();
+            $sumRevIdr = (float)$pdo->query("SELECT COALESCE(SUM(total_amount),0) FROM billing_invoices WHERE payment_status = 'PAID'")->fetchColumn();
+            $cntSppb   = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE customs_status = 'SPPB_CLEARED'")->fetchColumn();
+            $inLanes   = $pdo->query("SELECT DISTINCT gate_lane FROM trucks WHERE status IN ('at_gate','queuing') AND gate_lane IS NOT NULL")->fetchAll(PDO::FETCH_COLUMN);
+            $outLanes  = $pdo->query("SELECT DISTINCT gate_out_lane FROM trucks WHERE status = 'gate_out' AND gate_out_lane IS NOT NULL ORDER BY id DESC LIMIT 6")->fetchAll(PDO::FETCH_COLUMN);
+        } catch (Throwable $e) {}
+    }
 
     $response = [
         'success' => true,
@@ -1259,11 +1285,11 @@ try {
         'thresholds_applied' => $thresholds,
         'raw_payload_echo' => $p,
         'state_summary' => [
-            'containers_in_yard' => $new_state['physical']['containers_in_yard'],
-            'total_revenue_accrued_idr' => $new_state['financial']['total_revenue_accrued_idr'],
-            'sppb_cleared' => $new_state['information']['customs']['sppb_cleared'],
-            'active_inbound_lanes' => $new_state['physical']['gate']['active_inbound_lanes'] ?? [],
-            'active_outbound_lanes' => $new_state['physical']['gate']['active_outbound_lanes'] ?? []
+            'containers_in_yard' => $cntInYard,
+            'total_revenue_accrued_idr' => $sumRevIdr,
+            'sppb_cleared' => $cntSppb,
+            'active_inbound_lanes' => $inLanes,
+            'active_outbound_lanes' => $outLanes
         ]
     ];
 
@@ -1286,7 +1312,7 @@ try {
     // Catat status HOLD_ANOMALY di preadvice & log intersepsi di yard_events agar terlihat real-time di Digital Twin & Dashboard
     try {
         if (!empty($anomMeta['pre_gate_code'])) {
-            $pdo->prepare("UPDATE preadvice SET status = IF(status = 'SCHEDULED', 'HOLD_ANOMALY', status), resolution_status = 'HOLD_AT_GATE' WHERE pre_gate_code = ?")
+            $pdo->prepare("UPDATE preadvice SET status = IF(status = 'SCHEDULED', 'HOLD_ANOMALY', status), resolution_status = 'HOLD_AT_GATE', action_recorded_at = NOW() WHERE pre_gate_code = ?")
                 ->execute([$anomMeta['pre_gate_code']]);
         }
         if (($anomMeta['anomaly_code'] ?? '') === 'CUSTOMS_DOC_MISMATCH' && !empty($anomMeta['container_number'])) {
@@ -1298,7 +1324,9 @@ try {
             $pdo->prepare("INSERT INTO yard_events (event_type, container_number, from_block, to_block, notes, billable_amount) VALUES ('ANOMALY_HOLD', ?, 'GATE', 'HOLD', ?, 0)")
                 ->execute([$evCno, mb_substr($dlq_reason, 0, 240)]);
         }
-        get_live_twin_state($pdo, true);
+        if (function_exists('cidp_invalidate_live_twin_cache')) {
+            cidp_invalidate_live_twin_cache();
+        }
     } catch (Throwable $ignore) {}
 
     $dlq_id = dlq_push($pdo, $event_id, $event_type, $source_device, $dlq_reason, $data, 'QUARANTINED', $anomMeta);

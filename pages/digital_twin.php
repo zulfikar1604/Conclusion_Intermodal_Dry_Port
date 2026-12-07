@@ -25,6 +25,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
 <script>if (typeof THREE !== 'undefined' && typeof THREE.OrbitControls === 'undefined') document.write('<script src="https://cdn.jsdelivr.net/npm/three@0.128.0/examples/js/controls/OrbitControls.js"><\/script>');</script>
 <script src="assets/vendor/tween.umd.js"></script>
 <script>if (typeof TWEEN === 'undefined') document.write('<script src="https://cdnjs.cloudflare.com/ajax/libs/tween.js/18.6.4/tween.umd.js"><\/script>');</script>
+<script src="assets/js/twin-motion-engine.js?v=<?= @filemtime(__DIR__ . '/../assets/js/twin-motion-engine.js') ?: time() ?>"></script>
 
 <style>
 @keyframes twinFloatToast {
@@ -96,33 +97,28 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
         <div class="relative z-10">
             <div class="flex items-center gap-2 flex-wrap">
                 <span class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-blue-50 text-[#0170b9] border border-blue-200">
-                    <i class="fa-solid fa-cube animate-pulse"></i> WebGL 3D + Three.js Engine
+                    <i class="fa-solid fa-cube"></i> WebGL 3D
                 </span>
                 <span id="twinConnectionBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-emerald-100 text-emerald-700 border border-emerald-200">
                     <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-ping"></span>
                     <span id="twinConnectionText">SSE Stream Live</span>
                 </span>
-                <span id="twinMotionStateBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-600 border border-slate-200">
+                <span id="twinMotionStateBadge" class="inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-600 border border-slate-200 transition-colors">
                     <i class="fa-solid fa-satellite-dish text-slate-400"></i>
-                    <span id="twinMotionStateText">Standby: Menunggu Data Masuk</span>
+                    <span id="twinMotionStateText">Standby</span>
                 </span>
                 <span class="text-[11px] font-mono text-slate-400">
-                    Latensi: <strong id="latencyDisplay" class="text-slate-600 font-bold">&lt; 35ms</strong>
+                    <strong id="latencyDisplay" class="text-slate-600 font-bold">&lt; 35ms</strong>
                 </span>
             </div>
             <h1 class="text-xl sm:text-2xl font-black text-slate-900 tracking-tight mt-1">
-                Dashboard Digital Twin 3D <span class="text-[#0170b9]">WebGL</span> &amp; <span class="text-orange-600">Monitoring Real-Time</span>
+                Digital Twin 3D <span class="text-[#0170b9]">WebGL</span> &amp; <span class="text-orange-600">Monitoring Real-Time</span>
             </h1>
         </div>
 
-        <!-- Right Quick Controls: Pure Control Tower Telemetry Actions (Read-Only) -->
+        <!-- Right Quick Controls -->
         <div class="relative z-10 flex flex-wrap items-center gap-2 w-full xl:w-auto">
-            <a href="dashboard.php?page=simulator" class="px-3 py-2 rounded-lg bg-slate-50 hover:bg-slate-100 text-slate-700 border border-slate-200 font-semibold text-xs transition-colors flex items-center gap-1.5" title="Buka Simulasi Tour Arus Otonom 35 Ha (Read-Only Sandbox)">
-                <i class="ti ti-badge-3d text-sm text-[#0170b9]"></i>
-                <span>Tour Simulator 3D (Sandbox)</span>
-            </a>
-
-            <button type="button" onclick="syncTwinLiveState(this)" id="btnSyncTwinLive" class="px-3 py-2 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer" title="Ambil snapshot telemetri real-time terbaru dari database tanpa mengubah data">
+            <button type="button" onclick="syncTwinLiveState(this)" id="btnSyncTwinLive" class="px-3.5 py-2 rounded-xl bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs transition-colors flex items-center gap-1.5 cursor-pointer shadow-xs">
                 <i class="ti ti-refresh text-sm"></i>
                 <span>Sinkronkan Live</span>
             </button>
@@ -188,6 +184,9 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
             </div>
         </div>
         <div class="flex items-center gap-2">
+            <button type="button" onclick="printTwinBaSlip()" class="px-3 py-1.5 rounded-lg bg-slate-900 hover:bg-slate-800 text-white font-bold cursor-pointer inline-flex items-center gap-1.5">
+                <i class="fa-solid fa-print"></i> Cetak Slip BA (A4)
+            </button>
             <a href="dashboard.php?page=integration" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold">Lihat Antrean &amp; DLQ</a>
             <button type="button" onclick="document.getElementById('twinBaSlipBanner').classList.add('hidden')" class="px-2.5 py-1.5 rounded-lg bg-slate-900 text-white font-bold cursor-pointer">OK</button>
         </div>
@@ -197,16 +196,11 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     <!-- 1B. PANEL DISPATCH DATA GERAK ALAT REAL-TIME (15 UNIT MHE)          -->
     <!-- =================================================================== -->
     <div class="bg-white rounded-2xl p-3 sm:px-4 shadow-xs border border-slate-200/90 flex flex-col lg:flex-row lg:items-center justify-between gap-3 text-xs">
-        <div class="flex items-center gap-2.5">
+        <div class="flex items-center gap-2.5 shrink-0">
             <span class="w-8 h-8 rounded-xl bg-blue-50 border border-blue-200 text-[#0170b9] flex items-center justify-center shrink-0">
                 <i class="fa-solid fa-tower-broadcast"></i>
             </span>
-            <div>
-                <div class="font-extrabold text-slate-800 flex items-center gap-2 flex-wrap">
-                    <span>Injeksi Data Gerak 15 Armada &amp; MHE</span>
-                    <span class="px-2 py-0.2 rounded text-[9.5px] font-mono bg-emerald-50 text-emerald-700 border border-emerald-200">POST /api/ingest_event.php</span>
-                </div>
-            </div>
+            <span class="font-extrabold text-slate-800">Kontrol 15 Armada &amp; MHE</span>
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5">
@@ -334,6 +328,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span>Load Out</span>
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span>Stored</span>
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span>Hold</span>
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs border border-emerald-500 bg-emerald-50 inline-block"></span>Kosong</span>
                     </div>
                 </div>
 
@@ -345,23 +340,14 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     </div>
                     <div id="inspBody" class="space-y-1 text-[10.5px] text-slate-300"></div>
                 </div>
-
-                <!-- Bottom-Right Hint Strip -->
-                <div class="absolute bottom-2.5 right-2.5 pointer-events-none bg-white/90 backdrop-blur-sm border border-slate-300 rounded-lg px-2.5 py-1 text-[10px] font-mono text-slate-700 z-10 hidden sm:flex items-center gap-2 shadow-xs">
-                    <span><i class="fa-solid fa-computer-mouse text-[#0170b9] mr-1"></i>Drag: Putar</span>
-                    <span>&bull;</span>
-                    <span>Scroll: Zoom</span>
-                    <span>&bull;</span>
-                    <span class="font-bold text-[#0170b9]">Klik Zona 3D (Yard/Gudang/Gate/Rel): Buka Desain Slot</span>
-                </div>
             </div>
 
-            <!-- Interactive Quick Zone Blueprint Trigger Bar (Klik langsung buka desain Kosong/Terisi) -->
+            <!-- Interactive Quick Zone Blueprint Trigger Bar -->
             <div class="mt-2.5 pt-2 border-t border-slate-100 space-y-2">
                 <div class="flex items-center justify-between gap-2 flex-wrap">
                     <span class="text-[10.5px] font-extrabold uppercase tracking-wider text-slate-700 flex items-center gap-1.5">
                         <i class="fa-solid fa-compass-drafting text-[#0170b9]"></i>
-                        <span>Inspeksi Desain Slot Live (Kosong vs Terisi):</span>
+                        <span>Desain Slot:</span>
                     </span>
                     <div class="flex items-center gap-1 flex-wrap text-[10px] font-bold">
                         <button type="button" onclick="openTwinZoneBlueprint('YARD_BLOCK', 'A')" class="px-2 py-0.5 rounded-md bg-blue-50 hover:bg-blue-100 text-blue-800 border border-blue-200 transition cursor-pointer">Yard A</button>
@@ -374,18 +360,6 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <button type="button" onclick="openTwinZoneBlueprint('CFS', 'CFS')" class="px-2 py-0.5 rounded-md bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 transition cursor-pointer"><i class="fa-solid fa-warehouse mr-0.5"></i>Gudang LCL</button>
                         <button type="button" onclick="openTwinZoneBlueprint('GATE', 'GATE')" class="px-2 py-0.5 rounded-md bg-amber-50 hover:bg-amber-100 text-amber-900 border border-amber-200 transition cursor-pointer"><i class="fa-solid fa-torii-gate mr-0.5"></i>Gate 10 Lajur</button>
                         <button type="button" onclick="openTwinZoneBlueprint('RAIL', 'RAIL')" class="px-2 py-0.5 rounded-md bg-orange-50 hover:bg-orange-100 text-orange-800 border border-orange-200 transition cursor-pointer"><i class="fa-solid fa-train mr-0.5"></i>Rel KA</button>
-                    </div>
-                </div>
-                <div class="flex flex-wrap items-center justify-between text-[10.5px] text-slate-500 gap-2 pt-1 border-t border-slate-100/80">
-                    <div class="flex items-center gap-2.5 flex-wrap">
-                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span> Unload In</span>
-                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span> Load Out</span>
-                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span> Stored</span>
-                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span> Hold</span>
-                        <span class="flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs border border-emerald-500 bg-emerald-50 inline-block"></span> Slot Kosong (3D Ghost)</span>
-                    </div>
-                    <div class="text-[10px] font-mono text-slate-400">
-                        <span class="text-[#0170b9] font-bold">Multi-Device Sync</span> + Live Blueprint
                     </div>
                 </div>
 
@@ -449,11 +423,11 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <div id="zbKpiStrip" class="grid grid-cols-4 gap-1.5 text-center font-mono"></div>
                 </div>
 
-                <!-- Kanvas Utama Desain Arsitektur (Yard Grid / Gudang Rak & Rampa / Gate 10 Lajur / Rel Gerbong) -->
+                <!-- Kanvas Utama Desain Arsitektur (Yard Grid / Gudang LCL 5 Rampa & Staging / Gate 10 Lajur / Rel Gerbong) -->
                 <div id="zbBlueprintViewport" class="twin-blueprint-grid-bg rounded-xl border border-slate-200/90 p-2.5 sm:p-3 flex-1 overflow-y-auto max-h-[455px] tos-scroll space-y-3 text-xs">
                 </div>
 
-                <!-- Bar Detail Slot / Rak / Lajur Terpilih di Bawah Blueprint -->
+                <!-- Bar Detail Slot / Rampa / Lajur Terpilih di Bawah Blueprint -->
                 <div id="zbSelectedDetailBar" class="rounded-xl bg-slate-900 text-white p-2.5 font-mono text-[10.5px] flex flex-col sm:flex-row sm:items-center justify-between gap-2">
                     <div class="text-slate-300"><i class="fa-solid fa-hand-pointer text-cyan-400 mr-1.5"></i>Klik kotak <strong class="text-emerald-400">KOSONG</strong> atau <strong class="text-amber-300">TERISI</strong> di atas untuk rincian posisi &amp; muatan.</div>
                 </div>
@@ -514,11 +488,10 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <div class="flex flex-wrap items-center gap-2.5">
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-orange-500 inline-block"></span> Unload Inbound</span>
                         <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-emerald-500 inline-block"></span> Load Outbound</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-slate-500 inline-block"></span> Stored / Transit</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-rose-600 inline-block"></span> Hold / Alarm</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-white border border-slate-300 inline-block"></span> Empty Slot</span>
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-slate-500 inline-block"></span> Stored</span>
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-rose-600 inline-block"></span> Hold</span>
+                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-[2px] bg-white border border-slate-300 inline-block"></span> Kosong</span>
                     </div>
-                    <span class="text-[9.5px] text-slate-400 italic">Klik judul blok / kotak = Desain Slot &amp; 3D</span>
                 </div>
             </div>
 
@@ -540,7 +513,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <i class="fa-solid fa-microchip text-blue-600"></i>
                     <span>Telemetri Gate &amp; CAN-Bus MHE</span>
                 </h3>
-                <span class="text-[10px] font-mono text-blue-600 bg-blue-50 px-2 py-0.5 rounded font-bold">PILAR 2A</span>
+                <span class="w-2 h-2 rounded-full bg-blue-500"></span>
             </div>
 
             <div class="space-y-2.5 text-xs flex-1">
@@ -552,15 +525,15 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     </div>
                     <div class="flex items-center justify-between font-mono">
                         <span class="text-slate-500 text-[11px]">Truk / Pelat:</span>
-                        <span id="liveTruckPlate" class="font-bold text-slate-900 text-sm">B 9812 UIX</span>
+                        <span id="liveTruckPlate" class="font-bold text-slate-900 text-sm">-</span>
                     </div>
                     <div class="flex items-center justify-between font-mono">
                         <span class="text-slate-500 text-[11px]">Boks Kontainer:</span>
-                        <span id="liveContainerNo" class="font-bold text-blue-600 text-sm">MSKU9182374</span>
+                        <span id="liveContainerNo" class="font-bold text-blue-600 text-sm">-</span>
                     </div>
                     <div class="flex items-center justify-between font-mono text-[11px]">
                         <span class="text-slate-500">Berat Timbangan:</span>
-                        <span id="liveWeightKg" class="font-bold text-amber-600">34.850 kg (VGM Valid)</span>
+                        <span id="liveWeightKg" class="font-bold text-slate-500">Belum ada truk aktif</span>
                     </div>
                     <!-- Live 10-Lane Pill Grid: 6 Gate-In + 4 Gate-Out -->
                     <div class="pt-1.5 mt-1 border-t border-slate-200/80 space-y-1">
@@ -597,7 +570,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                     <i class="fa-solid fa-warehouse text-emerald-600"></i>
                     <span>Gudang LCL, CEISA &amp; Reefer</span>
                 </h3>
-                <span class="text-[10px] font-mono text-emerald-700 bg-emerald-50 px-2 py-0.5 rounded font-bold">PILAR 2B</span>
+                <span class="w-2 h-2 rounded-full bg-emerald-500"></span>
             </div>
 
             <div class="space-y-2.5 text-xs flex-1">
@@ -652,11 +625,10 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                 <div class="p-3 rounded-xl bg-slate-50 border border-slate-200 flex items-center justify-between">
                     <div>
                         <div class="font-bold text-slate-700 text-[11px]">REEFER MONITORING IOT</div>
-                        <div class="text-[10px] text-slate-500 mt-0.5">Suhu kargo rata-rata presisi</div>
+                        <div class="text-[10px] text-emerald-600 font-bold mt-0.5">300 Plug Mandiri</div>
                     </div>
                     <div class="text-right">
                         <div id="reeferTempDisplay" class="text-base font-extrabold font-mono text-cyan-600">-18.4 &deg;C</div>
-                        <div class="text-[9.5px] text-emerald-600 font-bold">120 Plug Mandiri</div>
                     </div>
                 </div>
             </div>
@@ -670,18 +642,14 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <i class="fa-solid fa-file-invoice-dollar text-orange-600"></i>
                         <span>Aliran Finansial &amp; Billing</span>
                     </h3>
-                    <span class="text-[10px] font-mono text-orange-700 bg-orange-50 px-2 py-0.5 rounded border border-orange-200 font-bold">PILAR 3</span>
+                    <span class="w-2 h-2 rounded-full bg-orange-500"></span>
                 </div>
 
                 <!-- Grand Total Accrued Revenue Today -->
                 <div class="mb-3 p-3 rounded-xl bg-emerald-50/60 border border-emerald-200">
-                    <div class="text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider">Total Akrual Pendapatan Berjalan:</div>
-                    <div id="financialTotalRevenue" class="text-2xl font-black text-emerald-700 font-mono tracking-tight my-0.5">
+                    <div class="text-[10.5px] font-bold text-emerald-800 uppercase tracking-wider">Total Akrual Pendapatan</div>
+                    <div id="financialTotalRevenue" class="text-2xl font-black text-emerald-700 font-mono tracking-tight mt-0.5">
                         Rp <?= number_format($twin_initial['financial']['total_revenue_accrued_idr'], 0, ',', '.') ?>
-                    </div>
-                    <div class="text-[10px] text-emerald-700 flex items-center gap-1.5">
-                        <i class="fa-solid fa-bolt text-orange-500"></i>
-                        <span>Terhitung otomatis per pergerakan sensor fisik</span>
                     </div>
                 </div>
 
@@ -712,10 +680,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         </div>
                     </div>
                     <div class="col-span-2 p-2 rounded-xl bg-emerald-50/60 border border-emerald-200 flex items-center justify-between">
-                        <div>
-                            <div class="text-[10px] text-emerald-800 font-bold uppercase">Jasa Gudang CFS (LCL &amp; SSCC-18):</div>
-                            <div class="text-[9.5px] text-slate-500">Rp 450rb/box + Rp 85rb/palet</div>
-                        </div>
+                        <div class="text-[10px] text-emerald-800 font-bold uppercase">Jasa Gudang CFS:</div>
                         <div id="finCfsFee" class="text-xs font-extrabold font-mono text-emerald-700">
                             Rp <?= number_format((int)($twin_initial['financial']['cfs_fee_idr'] ?? 0), 0, ',', '.') ?>
                         </div>
@@ -751,7 +716,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                 <span>Hardware Event Bus &amp; Activity Log (Real-Time Ingestion Feed)</span>
             </div>
             <div class="text-[11px] font-mono text-slate-400">
-                Pembaruan Terakhir: <span id="lastEventTime" class="text-slate-700 font-bold"><?= date('H:i:s') ?> WIB</span>
+                Pembaruan Terakhir: <span id="lastEventTime" class="text-slate-700 font-bold"><?= date('d/m H:i:s') ?> WIB</span>
             </div>
         </div>
 
@@ -769,7 +734,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                         <?php if ((float)$ev['billable_amount'] > 0): ?>
                             <span class="text-emerald-600 font-bold">+Rp <?= number_format($ev['billable_amount'], 0, ',', '.') ?></span>
                         <?php endif; ?>
-                        <span><?= date('H:i:s', strtotime($ev['created_at'])) ?></span>
+                        <span><?= !empty($ev['created_at']) ? date('d/m H:i:s', strtotime($ev['created_at'])) . ' WIB' : date('d/m H:i:s') . ' WIB' ?></span>
                     </div>
                 </div>
             <?php endforeach; ?>
@@ -1079,10 +1044,52 @@ function initTwinWebGL() {
     twinControls = new THREE.OrbitControls(twinCamera, twinRenderer.domElement);
     twinControls.enableDamping = true;
     twinControls.dampingFactor = 0.06;
+    twinControls.enableRotate = true;
+    twinControls.enableZoom = true;
+    twinControls.enablePan = true;
     twinControls.maxPolarAngle = Math.PI / 2 - 0.03;
     twinControls.minDistance = 20;
     twinControls.maxDistance = 520;
     twinControls.target.set(0, 0, -24);
+
+    twinControls.addEventListener('start', function() {
+        if (typeof cancelTwinCameraTweens === 'function') cancelTwinCameraTweens();
+        const ov = document.getElementById('twin3DLabelsOverlay');
+        if (ov) {
+            ov.dataset.dragging = '1';
+            Array.from(ov.children).forEach(ch => { ch.style.pointerEvents = 'none'; });
+        }
+    });
+    twinControls.addEventListener('end', function() {
+        const ov = document.getElementById('twin3DLabelsOverlay');
+        if (ov) {
+            delete ov.dataset.dragging;
+            Array.from(ov.children).forEach(ch => { ch.style.pointerEvents = 'auto'; });
+        }
+    });
+
+    const labelsOv = document.getElementById('twin3DLabelsOverlay');
+    if (labelsOv && !labelsOv._wheelBridgeBound) {
+        labelsOv._wheelBridgeBound = true;
+        labelsOv.addEventListener('wheel', function(ev) {
+            if (!twinRenderer || !twinRenderer.domElement) return;
+            ev.preventDefault();
+            twinRenderer.domElement.dispatchEvent(new WheelEvent('wheel', {
+                deltaX: ev.deltaX,
+                deltaY: ev.deltaY,
+                deltaZ: ev.deltaZ,
+                deltaMode: ev.deltaMode,
+                clientX: ev.clientX,
+                clientY: ev.clientY,
+                ctrlKey: ev.ctrlKey,
+                shiftKey: ev.shiftKey,
+                altKey: ev.altKey,
+                metaKey: ev.metaKey,
+                bubbles: false,
+                cancelable: true
+            }));
+        }, { passive: false });
+    }
 
     // Realistic Daylight Lighting (Warm Sun Key + Sky Hemisphere + Subtle Rim Fill)
     twinHemiLight = new THREE.HemisphereLight(0xf8fafc, 0x64748b, 0.94);
@@ -1112,6 +1119,18 @@ function initTwinWebGL() {
     buildTwin3DTerminalEnvironment();
     buildTwin3DDynamicEquipment();
     createTwin3DFloatingLabels();
+
+    if (typeof TwinMotionEngine !== 'undefined') {
+        window.twinMotionController = new TwinMotionEngine.TwinMotionController({
+            gateLanes: TWIN_GATE_LANES,
+            createTruckMeshFn: createCompactRealisticTruck3D,
+            createContainerMeshFn: createTwin3DContainerBox,
+            getFlowColorFn: getFlowColorHex,
+            onPulseRing: spawn3DPulseRing,
+            onUpdateLabel: updateLabelStatus
+        });
+        window.twinMotionController.registerSprites(sprites, twin3DUnits, twinGateTrucksGroup);
+    }
 
     // Setup Raycaster for clicking 3D objects & zones (distinguishes orbit drag vs click)
     twinRaycaster = new THREE.Raycaster();
@@ -1284,16 +1303,20 @@ function buildTwin3DTerminalEnvironment() {
             twinScene.add(stripe);
         }
     }
-    // Loop Roads & Cross Roads Yard
-    addRoadStrip(90, 120, 1110, 120, 10.5);
-    addRoadStrip(90, 660, 1110, 660, 9);
-    addRoadStrip(90, 120, 90, 660, 9);
+    // Loop Roads & Cross Roads Yard (selaras Road Graph)
+    addRoadStrip(176, 120, 1110, 120, 10.5);
+    addRoadStrip(176, 660, 1110, 660, 9);
+    addRoadStrip(176, 120, 176, 660, 6.8, false);
+    addRoadStrip(380, 120, 380, 597.5, 7.2, false);
     addRoadStrip(1110, 120, 1110, 660, 9);
     addRoadStrip(600, 120, 600, 660, 8.5);
-    addRoadStrip(90, 380, 1110, 380, 7.5);
+    addRoadStrip(176, 380, 1110, 380, 7.5);
+    addRoadStrip(325, 597.5, 635, 597.5, 7.5, false);
 
-    // Jalan Tol Pendekatan Eksternal (Utara, di luar Plaza Gate: Z = -168m)
+    // Jalan Tol Pendekatan Eksternal (Utara, di luar Plaza Gate: Z = -168m) & Penghubung Plaza Gate
     addRoadStrip(280, -214, 1140, -214, 13.0);
+    addRoadStrip(735, -214, 735, -108, 22.0, false);
+    addRoadStrip(938, -214, 938, -108, 16.0, false);
     // Aspal Apron Kolektor Langsung di Selatan Exit Barrier Gate menuju Koridor CY
     addRoadStrip(650, 26, 995, 26, 18.0, false);
     // Koridor Kolektor Inbound (menyatukan IN-01..IN-06 melewati buffer apron menuju Loop Road Yard)
@@ -1866,10 +1889,11 @@ function createTwin3DPalletMesh(cargoColorHex = 0xd97706) {
 // 3. PEMBANGUNAN 15 UNIT ALAT BERAT DINAMIS 3D + TRUK KONTAINER
 // =========================================================================
 function buildTwin3DDynamicEquipment() {
-    // A. 3D CONTAINER TRUCK (B 9812 UIX)
+    // A. 3D CONTAINER TRUCK (Tersembunyi saat belum ada truk aktif di Gate/Terminal)
     twin3DUnits.truck = createTwin3DTruck();
     const tPos = svgTo3D(sprites.truck.currentX, sprites.truck.currentY);
     twin3DUnits.truck.group.position.set(tPos.x, 0, tPos.z);
+    twin3DUnits.truck.group.visible = false;
     twinScene.add(twin3DUnits.truck.group);
 
     // B. 4 REACH STACKERS (RS-01..04)
@@ -2320,18 +2344,29 @@ function createTwin3DFloatingLabels() {
         { key: 'tt02',  title: 'CDP-TT-02', sub: 'Shuttle CFS/E',   color: 'bg-purple-800/90 border-purple-400/60' },
         { key: 'railQueueLoad',   title: 'TT-03', sub: 'Antre Muat KA',    color: 'bg-emerald-800/90 border-emerald-400/60' },
         { key: 'railQueueUnload', title: 'TT-04', sub: 'Antre Bongkar KA', color: 'bg-orange-700/90 border-orange-400/60' },
-        { key: 'truck', title: 'B 9812 UIX',sub: 'Truk Kontainer',  color: 'bg-sky-700 border-sky-400' }
+        { key: 'truck', title: 'TRUK', sub: 'STANDBY', color: 'bg-sky-700 border-sky-400' }
     ];
 
     labelConfigs.forEach(cfg => {
         const el = document.createElement('div');
-        el.className = `twin-3d-label px-1.5 py-0.5 rounded-md border text-white font-mono text-[8.5px] shadow-md flex items-center gap-1 backdrop-blur-sm ${cfg.color}`;
+        el.className = `twin-3d-label px-1.5 py-0.5 rounded-full border text-white font-mono text-[7.5px] shadow-sm flex items-center gap-1 backdrop-blur-xs transition-all duration-150 ${cfg.color}`;
         el.innerHTML = `
-            <span class="w-1.5 h-1.5 rounded-full bg-white" id="lblDot-${cfg.key}"></span>
+            <span class="w-1.5 h-1.5 rounded-full bg-white shrink-0" id="lblDot-${cfg.key}"></span>
             <strong id="lblTitle-${cfg.key}">${cfg.title}</strong>
-            <span class="opacity-85 text-[8px]" id="lblSub-${cfg.key}">${cfg.sub}</span>
+            <span class="hidden opacity-90 text-[7.5px] font-semibold" id="lblSub-${cfg.key}">${cfg.sub}</span>
         `;
-        el.onclick = () => inspectTwinUnit(cfg.key);
+        let lblDownPos = null;
+        el.addEventListener('pointerdown', (ev) => {
+            lblDownPos = { x: ev.clientX, y: ev.clientY };
+        });
+        el.onclick = (ev) => {
+            if (lblDownPos && Math.hypot(ev.clientX - lblDownPos.x, ev.clientY - lblDownPos.y) > 5) {
+                lblDownPos = null;
+                return;
+            }
+            lblDownPos = null;
+            inspectTwinUnit(cfg.key);
+        };
         overlay.appendChild(el);
         twin3DLabels[cfg.key] = el;
     });
@@ -2344,9 +2379,14 @@ function toggleTwin3DLabels() {
     if (overlay) overlay.style.display = showTwin3DLabels ? 'block' : 'none';
     if (btn) {
         btn.className = showTwin3DLabels
-            ? 'px-2.5 py-1 rounded-lg bg-slate-800 text-white text-[11px] font-bold transition cursor-pointer flex items-center gap-1'
-            : 'px-2.5 py-1 rounded-lg bg-slate-100 text-slate-600 text-[11px] font-bold transition cursor-pointer flex items-center gap-1';
+            ? 'px-2 py-1 rounded-lg bg-slate-800 text-white text-[10.5px] font-bold transition cursor-pointer'
+            : 'px-2 py-1 rounded-lg bg-slate-100 text-slate-600 text-[10.5px] font-bold transition cursor-pointer';
     }
+}
+
+function isTwinLabelSubIdle(subText) {
+    const s = String(subText || '').trim().toUpperCase();
+    return !s || s === 'STANDBY' || s === 'STANDBY REL' || s === 'SIAGA GUDANG LCL' || s.startsWith('SELESAI');
 }
 
 function updateTwin3DFloatingLabels() {
@@ -2355,6 +2395,9 @@ function updateTwin3DFloatingLabels() {
     if (!container) return;
     const width = container.clientWidth;
     const height = container.clientHeight;
+    const camTarget = (twinControls && twinControls.target) ? twinControls.target : new THREE.Vector3(0, 0, -24);
+    const camDist = twinCamera.position.distanceTo(camTarget);
+    const isFarDrone = camDist > 190;
 
     const heights = {
         rs01: 6.5, rs02: 7.5, rs03: 6.5, rs04: 6.5,
@@ -2370,6 +2413,7 @@ function updateTwin3DFloatingLabels() {
 
         if (!unit.group.visible) {
             el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
             return;
         }
 
@@ -2379,13 +2423,32 @@ function updateTwin3DFloatingLabels() {
 
         if (pos.z > 1) {
             el.style.opacity = '0';
+            el.style.pointerEvents = 'none';
             return;
         }
 
         const x = (pos.x * 0.5 + 0.5) * width;
         const y = (-(pos.y * 0.5) + 0.5) * height;
 
-        el.style.opacity = '1';
+        const subEl = document.getElementById(`lblSub-${key}`);
+        const subTxt = subEl ? subEl.textContent : '';
+        const sp = sprites[key];
+        const mv = window.twinMotionController && window.twinMotionController.movers.get(key);
+        const hasEquipJob = window.twinMotionController && window.twinMotionController.equipJobs.has(key);
+        const rtgBusy = (typeof twinYardRtgState !== 'undefined' && twinYardRtgState[key] && twinYardRtgState[key].active);
+        const isActiveUnit = Boolean((mv && mv.isMoving) || (sp && (sp.isMoving || sp.carried)) || hasEquipJob || rtgBusy || key === 'truck' || !isTwinLabelSubIdle(subTxt));
+
+        if (subEl) {
+            if (isActiveUnit && !isTwinLabelSubIdle(subTxt)) {
+                subEl.classList.remove('hidden');
+            } else {
+                subEl.classList.add('hidden');
+            }
+        }
+
+        el.style.pointerEvents = 'auto';
+        el.style.zIndex = isActiveUnit ? '30' : '10';
+        el.style.opacity = isActiveUnit ? '1' : (isFarDrone ? '0.68' : '0.88');
         el.style.left = `${x}px`;
         el.style.top = `${y}px`;
     });
@@ -2532,10 +2595,22 @@ function render3DBlockSlots(slots) {
         'EMPTY': { x: 1005, y: 250 }
     };
 
-    // Track occupied ground-level (colIdx, rowIdx) cells per block so empty cells show 3D ghost slot pads
+    // Track occupied ground-level (colIdx, rowIdx) cells & 3D stack cells per block so boxes never clip/overlap
     const occupiedGroundFootprints = new Set();
+    const used3DCells = new Set();
 
-    slots.forEach((slot) => {
+    // Sort deterministic (block -> bay -> row -> tier) so Bay 1..3 claim exact coordinates first
+    const orderedSlots = [...(slots || [])].sort((a, b) => {
+        const ba = String(a.block || 'A').localeCompare(String(b.block || 'A'));
+        if (ba !== 0) return ba;
+        const bayD = (parseInt(a.bay || '1', 10) || 1) - (parseInt(b.bay || '1', 10) || 1);
+        if (bayD !== 0) return bayD;
+        const rowD = (parseInt(a.row || '1', 10) || 1) - (parseInt(b.row || '1', 10) || 1);
+        if (rowD !== 0) return rowD;
+        return (parseInt(a.tier || '1', 10) || 1) - (parseInt(b.tier || '1', 10) || 1);
+    });
+
+    orderedSlots.forEach((slot) => {
         const blkKey = slot.block ? slot.block.toUpperCase() : 'A';
         if (blkKey === 'CFS') return; // Ditangani oleh renderCfsWarehouseState di dock Rampa D1-D5
 
@@ -2551,9 +2626,15 @@ function render3DBlockSlots(slots) {
         const padBlk = (blkKey === 'DG') ? 'E' : blkKey;
         occupiedGroundFootprints.add(`${padBlk}_${colIdx}_${rowIdx}`);
 
+        let renderTier = tier;
+        while (used3DCells.has(`${padBlk}_${colIdx}_${rowIdx}_${renderTier}`) && renderTier < 8) {
+            renderTier++;
+        }
+        used3DCells.add(`${padBlk}_${colIdx}_${rowIdx}_${renderTier}`);
+
         const offsetX = (colIdx - 1) * 14.5;
         const offsetZ = (rowIdx - 1.5) * 9.5;
-        const posY = 1.48 + (tier - 1) * 2.68;
+        const posY = 1.48 + (renderTier - 1) * 2.68;
 
         const isReefer = (slot.type === 'reefer' || blkKey === 'REEFER');
         const isHold = (slot.role_flow === 'hold');
@@ -2630,8 +2711,9 @@ function render3DBlockSlots(slots) {
 }
 
 function render3DTransitAndRail(physical) {
-    // 1. Render konvoi truk transfer in-transit di jalur inbound (dengan kontainer Oranye = Unload Inbound)
-    if (twinTransitTrucksGroup) {
+    // 1. Konvoi truk transit kini ditangani persisten oleh twinMotionController (tanpa teleport reset);
+    // tetap fallback hanya bila engine eksternal belum termuat.
+    if (twinTransitTrucksGroup && (!window.twinMotionController)) {
         while (twinTransitTrucksGroup.children.length > 0) {
             twinTransitTrucksGroup.remove(twinTransitTrucksGroup.children[0]);
         }
@@ -2657,6 +2739,10 @@ function render3DTransitAndRail(physical) {
             g.add(box);
             twinTransitTrucksGroup.add(g);
         });
+    } else if (twinTransitTrucksGroup && twinTransitTrucksGroup.children.length > 0) {
+        while (twinTransitTrucksGroup.children.length > 0) {
+            twinTransitTrucksGroup.remove(twinTransitTrucksGroup.children[0]);
+        }
     }
 
     // 2. Render Rangkaian Kereta Nyata 2-Arah (Track 1: KA 2518 Inbound, Track 2: KA 2519 Outbound) tepat menapak di atas rel baja (y=0.55)
@@ -2676,24 +2762,37 @@ function render3DTransitAndRail(physical) {
 
     const buildTrainConsist3D = (targetGroup, animSlot, trainMeta, containersList, isOutbound) => {
         if (!targetGroup) return false;
-        const st = String(trainMeta?.status || (isOutbound ? 'loading' : 'arrived')).toLowerCase();
+        const st = String(trainMeta?.status || 'scheduled').toLowerCase();
         const tCode = String(trainMeta?.train_code || (isOutbound ? 'KA 2519' : 'KA 2518'));
-        const wagonCount = Math.max(6, Math.min(8, containersList.length));
-        const sig = `${st}|${wagonCount}|${containersList.map(c => c.container_number || '').join(',')}`;
+        const reqCap = parseInt(trainMeta?.total_wagons || '8', 10) || 8;
+        const wagonCount = Math.max(4, Math.min(12, Math.max(reqCap, containersList.length)));
+        const sig = `${tCode}|${st}|${wagonCount}|${containersList.map(c => c.container_number || '').join(',')}`;
 
-        // Atur posisi kereta tetap di dalam lintasan rel (-158 .. +68) saat masuk/parkir/berangkat
-        const nextTargetX = (st === 'departed') ? 68 : -88;
+        // Posisi kereta: scheduled (-158 belum tiba), arrived/loading/unloading (-88 parkir di siding), departed (+172 jalan keluar ke Priok)
+        const nextTargetX = (st === 'departed') ? 172 : (st === 'scheduled' ? -158 : -88);
         if (animSlot.lastStatus && animSlot.lastStatus !== st) {
             if (st === 'departed') {
-                animSlot.targetX = 68;
-            } else {
+                animSlot.targetX = 172;
+            } else if (st === 'scheduled') {
                 animSlot.x = -158;
+                animSlot.targetX = -158;
+            } else {
+                if (animSlot.lastStatus === 'scheduled' || animSlot.lastStatus === 'departed' || animSlot.x < -120 || animSlot.x > 100) {
+                    animSlot.x = -158;
+                }
                 animSlot.targetX = -88;
             }
         } else {
             animSlot.targetX = nextTargetX;
+            if (!animSlot.lastStatus && st === 'departed') {
+                animSlot.x = 172;
+            } else if (!animSlot.lastStatus && st === 'scheduled') {
+                animSlot.x = -158;
+            }
         }
-        targetGroup.visible = true;
+        const offLeft = (st === 'scheduled' && animSlot.x <= -156.5);
+        const offRight = (st === 'departed' && animSlot.x >= 170.5);
+        targetGroup.visible = !(offLeft || offRight);
 
         // Jangan hancurkan mesh gerbong jika komposisi DB belum berubah agar animasi bongkar/muat mulus
         if (animSlot.lastSig === sig && targetGroup.children.length > 0) {
@@ -2802,11 +2901,32 @@ function render3DTransitAndRail(physical) {
     };
 
     const allTrains = physical.trains || [];
-    const trIn  = allTrains.find(t => String(t.train_code || '').includes('2518') || String(t.origin || '').toLowerCase().includes('priok')) || { train_code: 'KA 2518', status: 'arrived' };
-    const trOut = allTrains.find(t => String(t.train_code || '').includes('2519') || (t !== trIn)) || { train_code: 'KA 2519', status: 'loading' };
+    const inboundList  = allTrains.filter(t => String(t.direction || '').toUpperCase() === 'INBOUND' || /2518|2520/.test(String(t.train_code || '')));
+    const outboundList = allTrains.filter(t => !inboundList.includes(t));
+    const trIn = inboundList.find(t => ['arrived', 'unloading'].includes(String(t.status || '').toLowerCase()) && Number(t.loaded_wagons || 0) > 0)
+        || inboundList.find(t => ['arrived', 'unloading'].includes(String(t.status || '').toLowerCase()))
+        || inboundList[0]
+        || { train_code: 'KA 2518', direction: 'INBOUND', total_wagons: 8, status: 'scheduled' };
+    const trOut = outboundList.find(t => String(t.status || '').toLowerCase() === 'loading' && (String(t.arrival_kind || '') === 'EMPTY' || Number(t.loaded_wagons || 0) > 0))
+        || outboundList.find(t => ['loading', 'arrived'].includes(String(t.status || '').toLowerCase()))
+        || outboundList.find(t => String(t.status || '').toLowerCase() === 'departed')
+        || outboundList[0]
+        || { train_code: 'KA 2519', direction: 'OUTBOUND', total_wagons: 8, status: 'scheduled' };
+    const trInCode  = String(trIn.train_code || 'KA 2518').toUpperCase();
+    const trOutCode = String(trOut.train_code || 'KA 2519').toUpperCase();
     const allOnRail = physical.on_rail_containers || [];
-    const inOnRail  = allOnRail.filter(c => String(c.flow_direction || '').toUpperCase() === 'IMPORT_FULL');
-    const outOnRail = allOnRail.filter(c => String(c.flow_direction || '').toUpperCase() !== 'IMPORT_FULL');
+    const inOnRail  = allOnRail.filter(c => {
+        const tc = String(c.assigned_train_code || c.train_code || '').toUpperCase();
+        if (tc && tc === trInCode) return true;
+        if (tc && (tc.includes('2518') || tc.includes('2520'))) return tc === trInCode;
+        if (tc && (tc.includes('2519') || tc.includes('2521') || tc.includes('2522'))) return false;
+        return String(c.arrival_mode || '').toUpperCase() === 'RAIL' || String(c.flow_direction || '').toUpperCase() === 'IMPORT_FULL';
+    });
+    const outOnRail = allOnRail.filter(c => {
+        const tc = String(c.assigned_train_code || c.train_code || '').toUpperCase();
+        if (tc && tc === trOutCode) return true;
+        return !inOnRail.includes(c) && (tc === '' || tc === trOutCode);
+    });
 
     const c1Changed = buildTrainConsist3D(twinTrain1Group, twinTrainAnimState.t1, trIn, inOnRail, false);
     const c2Changed = buildTrainConsist3D(twinTrain2Group, twinTrainAnimState.t2, trOut, outOnRail, true);
@@ -2859,6 +2979,11 @@ function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
                 truck_plate: c.truck_plate || rInfo.truck_plate || '-',
                 mode_label: c.mode_label || rInfo.mode_label || (isPickup ? 'AMBIL LCL' : 'BONGKAR LCL')
             });
+            // Jika truk CFS baru saja di-scan masuk dan sedang melaju dari palang Gate-In menuju rampa, tunggu hingga tiba sebelum menampilkan sandar di Rampa D1-D5!
+            if (window.twinMotionController && typeof window.twinMotionController.isCfsTruckEnRoute === 'function' &&
+                window.twinMotionController.isCfsTruckEnRoute(enriched.truck_plate, enriched.container_number)) {
+                return;
+            }
 
             // Truk mundur menempel ke Rampa D1-D5 (kabin menghadap Timur ke arah Yard, skala rapi di apron)
             const cabColor = isPickup ? 0x0284c7 : 0xd97706;
@@ -2910,6 +3035,16 @@ function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
     }
 }
 
+window.onTwinCfsTruckArrived = function() {
+    if (typeof currentTwinState !== 'undefined' && currentTwinState && currentTwinState.physical) {
+        renderCfsWarehouseState(
+            currentTwinState.physical.cfs_pallets || [],
+            currentTwinState.physical.cfs_summary || {},
+            currentTwinState.physical.cfs_containers || []
+        );
+    }
+};
+
 // =========================================================================
 // 6. KONEKSI STREAM REAL-TIME MULTI-DEVICE (SSE + HYBRID DELTA SIGNATURE)
 // =========================================================================
@@ -2924,7 +3059,7 @@ function initTwinStream() {
             sseConnection.addEventListener('initial_state', function(e) {
                 updateConnectionStatus(true, 'SSE + Multi-Device Live');
                 const data = JSON.parse(e.data);
-                applyTwinStateUpdate(data, true);
+                applyTwinStateUpdate(data, prevLiveSnapshotMap === null);
             });
 
             sseConnection.addEventListener('state_update', function(e) {
@@ -2970,26 +3105,67 @@ function initTwinStream() {
 }
 
 let isDeltaPollInFlight = false;
+function triggerTwinImmediateSync(forceFetch = true) {
+    if (isDeltaPollInFlight) return;
+    isDeltaPollInFlight = true;
+    const t0 = performance.now();
+    const q = forceFetch
+        ? 'api/stream_twin.php?poll=1&force=1'
+        : ('api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(lastKnownDbSignature || ''));
+    fetch(q, { credentials: 'same-origin' })
+        .then(res => res.json())
+        .then(data => {
+            const rtt = Math.max(4, Math.round(performance.now() - t0));
+            const latEl = document.getElementById('latencyDisplay');
+            if (latEl) latEl.textContent = `${rtt}ms`;
+            if (data && !data.unchanged && data.physical) {
+                updateConnectionStatus(true, 'Multi-Device Sync Live');
+                applyTwinStateUpdate(data, false);
+            }
+        })
+        .catch(() => {})
+        .finally(() => { isDeltaPollInFlight = false; });
+}
+
 function startHybridDeltaWatcher() {
     if (hybridDeltaTimer) return;
     hybridDeltaTimer = setInterval(function() {
         if (isDeltaPollInFlight || document.hidden) return;
-        isDeltaPollInFlight = true;
-        const t0 = performance.now();
-        fetch('api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(lastKnownDbSignature || ''))
-            .then(res => res.json())
-            .then(data => {
-                const rtt = Math.max(4, Math.round(performance.now() - t0));
-                const latEl = document.getElementById('latencyDisplay');
-                if (latEl) latEl.textContent = `${rtt}ms`;
-                if (data && !data.unchanged && data.physical) {
-                    updateConnectionStatus(true, 'Multi-Device Sync Live');
-                    applyTwinStateUpdate(data, false);
-                }
-            })
-            .catch(() => {})
-            .finally(() => { isDeltaPollInFlight = false; });
-    }, 1500);
+        triggerTwinImmediateSync(false);
+    }, 1200);
+}
+
+function bindTwinCrossTabSyncListeners() {
+    if (window._twinCrossSyncBound) return;
+    window._twinCrossSyncBound = true;
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            window._twinSyncChannel = new BroadcastChannel('cidp_twin_sync');
+            window._twinSyncChannel.onmessage = function() {
+                if (!document.hidden) triggerTwinImmediateSync(true);
+            };
+        }
+    } catch (e) {}
+    window.addEventListener('storage', function(ev) {
+        if (ev.key === 'cidp_twin_sync_pulse' && !document.hidden) {
+            triggerTwinImmediateSync(true);
+        }
+    });
+    window.addEventListener('focus', function() {
+        triggerTwinImmediateSync(true);
+    });
+    document.addEventListener('visibilitychange', function() {
+        if (!document.hidden) {
+            triggerTwinImmediateSync(true);
+        }
+    });
+    window.addEventListener('pagehide', function() {
+        if (sseConnection) {
+            try { sseConnection.close(); } catch (e) {}
+            sseConnection = null;
+        }
+        clearTimeout(reconnectTimer);
+    });
 }
 
 function startPollingFallback() {
@@ -3107,7 +3283,21 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
                 } else {
                     const p3d = svgTo3D(bm.x, bm.y);
                     spawn3DPulseRing(p3d.x, p3d.z, 0x10b981);
-                    if (bm.eq && sprites[bm.eq]) {
+                    if (bm.eq && window.twinMotionController) {
+                        const ap = TwinMotionEngine.resolveApronTargetForBlock(blk, bayNum);
+                        const slotSvgX = bm.x + (((bayNum - 1) % 3) - 1) * 44;
+                        window.twinMotionController.triggerEquipmentWorkCycle(bm.eq, {
+                            nodeId: ap.nodeId,
+                            lookAtSvg: { x: slotSvgX, y: bm.y },
+                            tier: tierNum,
+                            hasBox: true,
+                            pulseWorld: p3d,
+                            pulseColor: 0x10b981,
+                            labelId: KEY_TO_EQUIP_ID[bm.eq] || bm.eq.toUpperCase(),
+                            statusLabel: `STACK ${blk}-${bayNum}`,
+                            doneLabel: `SELESAI ${blk}-${bayNum}`
+                        });
+                    } else if (bm.eq && sprites[bm.eq]) {
                         sprites[bm.eq].targetX = bm.x + (((bayNum - 1) % 3) - 1) * 28;
                         sprites[bm.eq].targetY = bm.y - 36;
                         sprites[bm.eq].isActiveJob = true;
@@ -3154,7 +3344,21 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
             recentChangedKeys.set(`ZONE:CFS`, now);
             const cfs3d = svgTo3D(103, 308);
             spawn3DPulseRing(cfs3d.x, cfs3d.z, 0x10b981);
-            if (sprites.fl04) {
+            if (window.twinMotionController) {
+                const isDispatch = (pl.status === 'DISPATCHED');
+                const destNode = isDispatch ? 'CFS_DOOR_3' : 'CFS_RACK_MID';
+                const flKey = isDispatch ? 'fl01' : 'fl04';
+                window.twinMotionController.triggerEquipmentWorkCycle(flKey, {
+                    nodeId: destNode,
+                    faceHeading: isDispatch ? 0 : Math.PI,
+                    mode: isDispatch ? 'CFS_PICK' : 'CFS_PALLET',
+                    pulseWorld: cfs3d,
+                    pulseColor: 0x10b981,
+                    labelId: KEY_TO_EQUIP_ID[flKey] || 'FL-04',
+                    statusLabel: isDispatch ? 'AMBIL PALET LCL' : 'PUTAWAY LCL',
+                    doneLabel: 'SIAGA GUDANG LCL'
+                });
+            } else if (sprites.fl04) {
                 sprites.fl04.targetX = 94;
                 sprites.fl04.targetY = 290 + (Math.random() * 60);
                 sprites.fl04.isActiveJob = true;
@@ -3254,50 +3458,65 @@ function applyTwinStateUpdate(state, isInitial = false) {
 
     renderTwinGateLanePills(lanesMap);
 
-    // B. Posisi Truk Utama + Konvoi Multi-Truk Lajur Gerbang (IN-01..06 / OUT-01..04)
+    // B. Posisi Truk Utama + Konvoi Multi-Truk Lajur Gerbang (Persisten & Mengikuti Road Graph)
     const trucksArr = Array.isArray(state.physical.trucks) ? state.physical.trucks : [];
     const truck = trucksArr[0] || null;
     const outboundOpen = (gateObj.outbound_barrier === 'OPEN') || activeOutLanes.length > 0;
 
-    if (truck) {
-        if (twin3DUnits.truck) twin3DUnits.truck.group.visible = true;
-        const assignedIn = TWIN_GATE_LANE_MAP[truck.gate_lane] || TWIN_GATE_LANES[0];
-
-        if (truck.status === 'at_gate') {
-            sprites.truck.targetX = assignedIn.svg_x;
-            sprites.truck.targetY = assignedIn.svg_y - 4;
-            if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
-            updateLabelStatus('truck', truck.license_plate, `${assignedIn.code} (OCR/VGM)`);
-        } else if (truck.status === 'in_yard') {
-            // Meluncur melewati koridor penghubung jarak Gate <-> Container Yard
-            sprites.truck.targetX = 490;
-            sprites.truck.targetY = 132;
-            if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
-            updateLabelStatus('truck', truck.license_plate, `MENUJU CY (${assignedIn.code})`);
-        } else if (truck.status === 'loading') {
-            sprites.truck.targetX = 490;
-            sprites.truck.targetY = 152;
-            if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = false;
-            updateLabelStatus('truck', truck.license_plate, 'KONTAINER DIANGKAT');
-        } else {
-            sprites.truck.targetX = assignedIn.svg_x;
-            sprites.truck.targetY = assignedIn.svg_y - 54;
-            updateLabelStatus('truck', truck.license_plate, `BUFFER ${assignedIn.code}`);
-        }
-    } else if (outboundOpen) {
-        const outLane = TWIN_GATE_LANE_MAP[activeOutLanes[0] || 'OUT-01'] || TWIN_GATE_LANE_MAP['OUT-01'];
-        sprites.truck.targetX = outLane.svg_x;
-        sprites.truck.targetY = outLane.svg_y - 34;
-        if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
-        updateLabelStatus('truck', 'ARMADA OUT', `${outLane.code} (SPPB OPEN)`);
+    if (window.twinMotionController) {
+        window.twinMotionController.syncTruckFleet(state.physical, TWIN_GATE_LANE_MAP, twin3DUnits, sprites, isInitial);
     } else {
-        sprites.truck.targetX = 658;
-        sprites.truck.targetY = -98;
-        if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
-        updateLabelStatus('truck', 'B 9812 UIX', 'PRE-GATE (IN-01)');
-    }
+        if (truck) {
+            if (twin3DUnits.truck) twin3DUnits.truck.group.visible = true;
+            const assignedIn = TWIN_GATE_LANE_MAP[truck.gate_lane] || TWIN_GATE_LANES[0];
 
-    render3DGateQueueTrucks(trucksArr.slice(1, 7), lanesMap);
+            if (truck.status === 'at_gate') {
+                const isWaitOut = Boolean(truck.is_waiting_gate_out || /gate-?out|siap out|selesai/i.test(String(truck.destination || '')) || String(truck.gate_out_lane || '').trim() !== '');
+                if (isWaitOut) {
+                    const outLane = TWIN_GATE_LANE_MAP[truck.assigned_out_lane || truck.gate_out_lane] || TWIN_GATE_LANE_MAP['OUT-03'] || TWIN_GATE_LANE_MAP['OUT-01'];
+                    sprites.truck.targetX = outLane.svg_x;
+                    sprites.truck.targetY = -16;
+                    if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = Boolean(truck.container_number);
+                    const clrWaitLbl = truck.gate_out_ready
+                ? `${outLane.code} • SIAP OUT ✓`
+                : (truck.billing_paid === false ? `${outLane.code} • BELUM BAYAR` : `${outLane.code} • BELUM SETUJU`);
+            updateLabelStatus('truck', truck.license_plate, clrWaitLbl);
+                } else {
+                    sprites.truck.targetX = assignedIn.svg_x;
+                    sprites.truck.targetY = assignedIn.svg_y - 4;
+                    if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
+                    updateLabelStatus('truck', truck.license_plate, `${assignedIn.code} (OCR/VGM)`);
+                }
+            } else if (truck.status === 'in_yard') {
+                sprites.truck.targetX = 490;
+                sprites.truck.targetY = 132;
+                if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
+                updateLabelStatus('truck', truck.license_plate, `MENUJU CY (${assignedIn.code})`);
+            } else if (truck.status === 'loading') {
+                sprites.truck.targetX = 490;
+                sprites.truck.targetY = 152;
+                if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = false;
+                updateLabelStatus('truck', truck.license_plate, 'KONTAINER DIANGKAT');
+            } else {
+                sprites.truck.targetX = assignedIn.svg_x;
+                sprites.truck.targetY = assignedIn.svg_y - 54;
+                updateLabelStatus('truck', truck.license_plate, `BUFFER ${assignedIn.code}`);
+            }
+        } else if (outboundOpen) {
+            const outLane = TWIN_GATE_LANE_MAP[activeOutLanes[0] || 'OUT-01'] || TWIN_GATE_LANE_MAP['OUT-01'];
+            sprites.truck.targetX = outLane.svg_x;
+            sprites.truck.targetY = outLane.svg_y - 34;
+            if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
+            updateLabelStatus('truck', 'ARMADA OUT', `${outLane.code} (SPPB OPEN)`);
+        } else {
+            sprites.truck.targetX = 658;
+            sprites.truck.targetY = -98;
+            if (twin3DUnits.truck) twin3DUnits.truck.cargoContainer.visible = true;
+            updateLabelStatus('truck', 'B 9812 UIX', 'PRE-GATE (IN-01)');
+        }
+
+        render3DGateQueueTrucks(trucksArr.slice(1, 7), lanesMap);
+    }
 
     // B. Update Posisi & Spreader/Mast Seluruh 15 Unit Alat Berat (RS-01..04, RTG-01..05, FL-01..04, CDP-TT-01..02)
     if (state.physical.equipment) {
@@ -3360,22 +3579,44 @@ function applyTwinStateUpdate(state, isInitial = false) {
             const unit3D = twin3DUnits[key];
             if (unit3D && unit3D.carriedBox) {
                 unit3D.carriedBox.visible = hasContainer;
+            }
 
-                if (!isInitial && hasContainer !== Boolean(prevCarried) && typeof TWEEN !== 'undefined') {
-                    if (unit3D.boomPivot) {
-                        new TWEEN.Tween(unit3D.boomPivot.rotation).to({ z: 0.14 }, 450).yoyo(true).repeat(1).start();
-                    } else if (unit3D.forkCarriage) {
-                        new TWEEN.Tween(unit3D.forkCarriage.position).to({ y: 2.1 }, 420).yoyo(true).repeat(1).start();
-                    } else if (unit3D.trolley) {
-                        new TWEEN.Tween(unit3D.trolley.position).to({ z: 3.8 }, 480).yoyo(true).repeat(1).start();
+            if (window.twinMotionController) {
+                const mv = window.twinMotionController.movers.get(key);
+                if (mv) {
+                    if (isInitial) {
+                        const pInit = svgTo3D(sprites[key].targetX, sprites[key].targetY);
+                        mv.setPositionWorld(pInit.x, pInit.z, sprites[key].heading || 0);
+                    } else if (gpsMoved || hasContainer !== Boolean(prevCarried)) {
+                        window.twinMotionController.triggerEquipmentWorkCycle(key, {
+                            targetSvg: { x: newX, y: newY },
+                            lookAtSvg: { x: newX, y: newY },
+                            hasBox: hasContainer,
+                            pulseWorld: svgTo3D(newX, newY),
+                            pulseColor: 0x0ea5e9,
+                            labelId: eqId,
+                            statusLabel: hasContainer ? `ANGKUT ${eqData.carried_container}` : `MENUJU (${Math.round(newX)},${Math.round(newY)})`,
+                            doneLabel: hasContainer ? `ANGKUT ${eqData.carried_container}` : 'STANDBY'
+                        });
                     }
+                }
+            } else if (unit3D && unit3D.carriedBox && !isInitial && hasContainer !== Boolean(prevCarried) && typeof TWEEN !== 'undefined') {
+                if (unit3D.boomPivot) {
+                    new TWEEN.Tween(unit3D.boomPivot.rotation).to({ z: 0.14 }, 450).yoyo(true).repeat(1).start();
+                } else if (unit3D.forkCarriage) {
+                    new TWEEN.Tween(unit3D.forkCarriage.position).to({ y: 2.1 }, 420).yoyo(true).repeat(1).start();
+                } else if (unit3D.trolley) {
+                    new TWEEN.Tween(unit3D.trolley.position).to({ z: 3.8 }, 480).yoyo(true).repeat(1).start();
                 }
             }
 
-            const statusLabel = hasContainer
-                ? `ANGKUT ${eqData.carried_container}`
-                : (eqData.status === 'operating' ? `AKTIF (${Math.round(newX)},${Math.round(newY)})` : 'STANDBY');
-            updateLabelStatus(key, eqId, statusLabel);
+            const activeWork = window.twinMotionController && window.twinMotionController.equipJobs.has(key);
+            if (!activeWork) {
+                const statusLabel = hasContainer
+                    ? `ANGKUT ${eqData.carried_container}`
+                    : (eqData.status === 'operating' ? `AKTIF (${Math.round(newX)},${Math.round(newY)})` : 'STANDBY');
+                updateLabelStatus(key, eqId, statusLabel);
+            }
 
             if (eqId === 'RS-02') {
                 const containerBox2D = document.getElementById('rs02Container');
@@ -3383,7 +3624,7 @@ function applyTwinStateUpdate(state, isInitial = false) {
             }
         });
 
-        // Sinkronisasi status active work queue ke flag kinematika 3D
+        // Sinkronisasi status active work queue (tanpa memaksa getar loop palsu saat idle)
         const queues = state.physical.equipment_queues || {};
         Object.keys(queues).forEach(qKey => {
             const q = queues[qKey];
@@ -3455,16 +3696,29 @@ function applyTwinStateUpdate(state, isInitial = false) {
     }
 
     // --- ALIRAN 2: INFORMASI (Information Telemetry Feed) ---
+    const livePlate = document.getElementById('liveTruckPlate');
+    const liveBox = document.getElementById('liveContainerNo');
+    const liveWeight = document.getElementById('liveWeightKg');
+    const ocrBadge = document.getElementById('ocrStatusBadge');
     if (truck) {
-        const livePlate = document.getElementById('liveTruckPlate');
-        const liveBox = document.getElementById('liveContainerNo');
-        const liveWeight = document.getElementById('liveWeightKg');
-        const ocrBadge = document.getElementById('ocrStatusBadge');
         if (livePlate) livePlate.textContent = truck.license_plate;
-        if (liveBox) liveBox.textContent = truck.container_number || 'MSKU9182374';
-        if (liveWeight) liveWeight.textContent = truck.weight_gross > 0 ? Number(truck.weight_gross).toLocaleString('id-ID') + ' kg (VGM Valid)' : 'Menunggu Timbang';
+        if (liveBox) liveBox.textContent = truck.container_number || '-';
+        if (liveWeight) {
+            liveWeight.className = 'font-bold text-amber-600';
+            liveWeight.textContent = truck.weight_gross > 0 ? Number(truck.weight_gross).toLocaleString('id-ID') + ' kg (VGM Valid)' : 'Menunggu Timbang';
+        }
         if (ocrBadge && truck.gate_lane) {
             ocrBadge.innerHTML = `<i class="fa-solid fa-circle-check"></i> ${truck.gate_lane} AKTIF`;
+        }
+    } else {
+        if (livePlate) livePlate.textContent = '-';
+        if (liveBox) liveBox.textContent = '-';
+        if (liveWeight) {
+            liveWeight.className = 'font-bold text-slate-500';
+            liveWeight.textContent = 'Belum ada truk aktif';
+        }
+        if (ocrBadge) {
+            ocrBadge.innerHTML = '<i class="fa-solid fa-circle-check"></i> 10 LAJUR SIAGA';
         }
     }
 
@@ -3533,7 +3787,14 @@ function updateLabelStatus(key, title, sub) {
     const tEl = document.getElementById(`lblTitle-${key}`);
     const sEl = document.getElementById(`lblSub-${key}`);
     if (tEl) tEl.textContent = title;
-    if (sEl) sEl.textContent = sub;
+    if (sEl) {
+        sEl.textContent = sub;
+        if (isTwinLabelSubIdle(sub)) {
+            sEl.classList.add('hidden');
+        } else {
+            sEl.classList.remove('hidden');
+        }
+    }
 }
 
 function triggerEventVisualFeedback(ev) {
@@ -3544,12 +3805,12 @@ function triggerEventVisualFeedback(ev) {
     const desc = `${ev.event_type}: ${ev.notes || ev.container_number || ''}`;
     if (actionText) actionText.textContent = desc;
 
-    if (motionBadge && motionText) {
+    if (!window.twinMotionController && motionBadge && motionText) {
         motionBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-amber-100 text-amber-800 border border-amber-300';
-        motionText.textContent = `Data Masuk: Menggerakkan Alat (${ev.event_type})`;
+        motionText.textContent = `Data Masuk: ${ev.event_type}`;
         setTimeout(() => {
             motionBadge.className = 'inline-flex items-center gap-1.5 px-2.5 py-1 rounded-full text-[10px] font-extrabold uppercase tracking-wider bg-slate-100 text-slate-600 border border-slate-200';
-            motionText.textContent = 'Standby: Menunggu Data Masuk';
+            motionText.textContent = 'Standby';
         }, 3200);
     }
 
@@ -3589,6 +3850,9 @@ const SPRITE_DOM_MAP = {
 let twinRailPulseMark = -1;
 
 function sampleTwinRoadPath(pts, progress) {
+    if (typeof TwinMotionEngine !== 'undefined' && typeof TwinMotionEngine.sampleSmoothPolyline === 'function') {
+        return TwinMotionEngine.sampleSmoothPolyline(pts, progress, 5.8);
+    }
     const p = Math.max(0, Math.min(1, progress));
     if (pts.length < 2) return { x: pts[0]?.x || 0, y: pts[0]?.y || 0, heading: 0 };
     let total = 0;
@@ -3716,7 +3980,9 @@ function enqueueTwinYardRtgJob(opts = {}) {
     st.queue.push(job);
 }
 
-function updateTwinYardRtgChoreography() {
+function updateTwinYardRtgChoreography(dt = 0.016) {
+    const stepDt = Math.min(0.05, Math.max(0.001, dt || 0.016));
+    let yardRtgActiveCount = 0;
     const keys = Object.keys(TWIN_YARD_RTG_META);
     for (let i = 0; i < keys.length; i++) {
         const key = keys[i];
@@ -3736,13 +4002,15 @@ function updateTwinYardRtgChoreography() {
         let targetHy = -2.4;
         let hasBox = false;
         let statusTxt = st.lastDoneLabel || 'STANDBY REL';
-        let gantryLerp = 0.11;
+        let gantryRate = 5.5;
         let activeMoving = false;
 
         const job = st.active;
         if (job) {
-            const elapsedSec = (performance.now() - job.startMs) / 1000.0;
-            const u = Math.min(1.0, Math.max(0.0, elapsedSec / (job.durationSec || 6.4)));
+            yardRtgActiveCount++;
+            const dur = job.durationSec || 6.4;
+            let elapsedSec = (performance.now() - job.startMs) / 1000.0;
+            let u = Math.min(1.0, Math.max(0.0, elapsedSec / dur));
             const tSlot = job.toTarget;
             const fSlot = job.fromTarget || tSlot;
             activeMoving = true;
@@ -3754,8 +4022,22 @@ function updateTwinYardRtgChoreography() {
                 const p3End = p2End + 0.22;          // fase 3: geser trolley ke Row slot target
                 const p4End = 0.93;                  // fase 4: turun tumpuk tepat ke Bay/Row/Tier
 
+                // Handshake nyata: jika truk masih dalam perjalanan ke blok ini, tahan sejenak di apron
+                if (!waitR && u >= p1End && !job.pickDone && window.twinMotionController) {
+                    const pTruck = currentTwinState && currentTwinState.physical && currentTwinState.physical.trucks && currentTwinState.physical.trucks[0];
+                    const mvTruck = window.twinMotionController.movers.get('truck');
+                    const sameTargetBlock = pTruck && String(pTruck.target_block || '').toUpperCase() === meta.block;
+                    if (sameTargetBlock && mvTruck && mvTruck.isMoving) {
+                        if (!job._truckHoldStart) job._truckHoldStart = performance.now();
+                        if ((performance.now() - job._truckHoldStart) < 4200) {
+                            job.startMs = performance.now() - (p1End - 0.005) * dur * 1000;
+                            u = p1End - 0.005;
+                        }
+                    }
+                }
+
                 targetSvgX = tSlot.svgX;
-                gantryLerp = 0.14;
+                gantryRate = 7.8;
                 if (u < p1End) {
                     targetTz = tSlot.truckLocalZ;
                     targetHy = -2.4;
@@ -3768,6 +4050,9 @@ function updateTwinYardRtgChoreography() {
                     hasBox = k >= 0.58;
                     if (hasBox && !job.pickDone) {
                         job.pickDone = true;
+                        if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer && !waitR) {
+                            twin3DUnits.truck.cargoContainer.visible = false;
+                        }
                         if (job.onPicked) job.onPicked(job);
                     }
                     statusTxt = `ANGKAT -> BAY 0${tSlot.colIdx + 1}`;
@@ -3799,7 +4084,7 @@ function updateTwinYardRtgChoreography() {
                 }
             } else if (job.mode === 'PICK_OUT') {
                 targetSvgX = tSlot.svgX;
-                gantryLerp = 0.14;
+                gantryRate = 7.8;
                 if (u < 0.22) {
                     targetTz = tSlot.stackLocalZ;
                     targetHy = -2.4;
@@ -3840,7 +4125,7 @@ function updateTwinYardRtgChoreography() {
                     statusTxt = `LIFT-ON SELESAI ✓`;
                 }
             } else if (job.mode === 'RELOCATE') {
-                gantryLerp = 0.14;
+                gantryRate = 7.8;
                 if (u < 0.18) {
                     targetSvgX = fSlot.svgX;
                     targetTz = fSlot.stackLocalZ;
@@ -3904,14 +4189,19 @@ function updateTwinYardRtgChoreography() {
             }
         }
 
-        // Gantry hanya bergerak sepanjang sumbu rel X blok (svgY dikunci permanen agar roda tidak pernah keluar rel!)
+        // Gantry hanya bergerak sepanjang sumbu rel X blok (frame-rate independent dt smoothing)
+        const gantryLerp = 1 - Math.exp(-gantryRate * stepDt);
+        const railSnapLerp = 1 - Math.exp(-10.0 * stepDt);
+        const trolleyLerp = 1 - Math.exp(-10.0 * stepDt);
+        const hoistLerp = 1 - Math.exp(-12.0 * stepDt);
+
         sp.targetX = targetSvgX;
         sp.targetY = meta.svgY;
         const dx = targetSvgX - sp.currentX;
         const dy = meta.svgY - sp.currentY;
-        if (Math.abs(dx) > 0.25) sp.currentX += dx * gantryLerp;
+        if (Math.abs(dx) > 0.20) sp.currentX += dx * gantryLerp;
         else sp.currentX = targetSvgX;
-        if (Math.abs(dy) > 0.25) sp.currentY += dy * 0.20;
+        if (Math.abs(dy) > 0.20) sp.currentY += dy * railSnapLerp;
         else sp.currentY = meta.svgY;
 
         sp.isMoving = activeMoving || Math.abs(dx) > 0.5;
@@ -3920,11 +4210,11 @@ function updateTwinYardRtgChoreography() {
 
         // Smooth trolley & hoist update + skala kabel Wire Rope
         if (u3d.trolley) {
-            u3d.trolley.position.z += (targetTz - u3d.trolley.position.z) * 0.20;
+            u3d.trolley.position.z += (targetTz - u3d.trolley.position.z) * trolleyLerp;
             st.trolleyZ = u3d.trolley.position.z;
         }
         if (u3d.spreaderRig) {
-            u3d.spreaderRig.position.y += (targetHy - u3d.spreaderRig.position.y) * 0.22;
+            u3d.spreaderRig.position.y += (targetHy - u3d.spreaderRig.position.y) * hoistLerp;
             st.hoistY = u3d.spreaderRig.position.y;
             if (u3d.hoistCables) {
                 const cLen = Math.max(0.8, Math.abs(u3d.spreaderRig.position.y));
@@ -3943,6 +4233,7 @@ function updateTwinYardRtgChoreography() {
             if (svgEl) svgEl.setAttribute('transform', `translate(${sp.currentX.toFixed(1)}, ${sp.currentY.toFixed(1)})`);
         }
     }
+    return yardRtgActiveCount;
 }
 
 function clearTwinRailYardDrops() {
@@ -4058,7 +4349,10 @@ function rebuildTwinRailBatchQueue(forceReplay = false) {
     }
 
     if (t2Active && Array.isArray(t2.wagons)) {
-        const expPool = activeSlots.filter(s => String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL');
+        const expPool = activeSlots.filter(s =>
+            String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL' &&
+            ['SPPB_CLEARED', 'NPE_ISSUED'].includes(String(s.customs || '').toUpperCase())
+        );
         const emptyWagons = t2.wagons.filter(w => !w.hasDbBox);
         const maxLoads = (expPool.length === 0) ? 0 : Math.min(emptyWagons.length, expPool.length, 3);
         for (let i = 0; i < maxLoads; i++) {
@@ -4186,17 +4480,34 @@ function positionTwinShuttleAt(key, svgX, svgY, heading, hasBox, moving) {
     if (!u3d || !u3d.group) return;
     u3d.group.visible = true;
     const p3d = svgTo3D(svgX, svgY);
+    const prevX = u3d.group.position.x;
+    const prevZ = u3d.group.position.z;
+    const stepDist = Math.hypot(p3d.x - prevX, p3d.z - prevZ);
+
     u3d.group.position.set(p3d.x, 0, p3d.z);
-    u3d.group.rotation.y = heading;
+    let smoothH = heading;
+    if (typeof TwinMotionEngine !== 'undefined' && typeof TwinMotionEngine.dampAngle === 'function' && u3d.group.rotation) {
+        const dtApprox = (typeof window._twinLastDt === 'number') ? window._twinLastDt : 0.016;
+        smoothH = stepDist > 0.005
+            ? TwinMotionEngine.dampAngle(u3d.group.rotation.y || heading, heading, 14.0, dtApprox)
+            : TwinMotionEngine.dampAngle(u3d.group.rotation.y || heading, heading, 8.0, dtApprox);
+    }
+    u3d.group.rotation.y = smoothH;
     if (u3d.carriedBox) u3d.carriedBox.visible = Boolean(hasBox);
-    if (moving && u3d.wheels) u3d.wheels.forEach(w => { w.rotation.z -= 0.18; });
+    if (moving && u3d.wheels) {
+        const spin = stepDist > 0.002 && stepDist < 12 ? (stepDist / 0.50) : 0.14;
+        u3d.wheels.forEach(w => { w.rotation.z -= spin; });
+    }
     if (sprites[key]) {
         sprites[key].currentX = svgX;
         sprites[key].currentY = svgY;
         sprites[key].targetX = svgX;
         sprites[key].targetY = svgY;
-        sprites[key].heading = heading;
+        sprites[key].heading = smoothH;
         sprites[key].isMoving = moving;
+    }
+    if (window.twinMotionController && window.twinMotionController.movers.has(key)) {
+        window.twinMotionController.movers.get(key).setPositionWorld(p3d.x, p3d.z, smoothH);
     }
     const domId = SPRITE_DOM_MAP[key];
     if (domId) {
@@ -4531,112 +4842,151 @@ function runTwinMasterRenderLoop(timeMs = 0) {
 
     if (typeof TWEEN !== 'undefined') TWEEN.update();
 
-    const tSec = (timeMs || performance.now()) * 0.0016;
-    const railChoreoActive = updateTwinRailShuttleChoreography(tSec);
-    updateTwinYardRtgChoreography();
+    const nowMs = timeMs || performance.now();
+    const dt = (typeof window._twinLastLoopMs === 'number' && window._twinLastLoopMs > 0)
+        ? Math.min(0.05, Math.max(0.001, (nowMs - window._twinLastLoopMs) / 1000))
+        : 0.016;
+    window._twinLastLoopMs = nowMs;
+    window._twinLastDt = dt;
 
-    Object.keys(sprites).forEach((key, idx) => {
-        if (railChoreoActive && (key === 'rtg01' || key === 'tt01' || key === 'tt02')) return;
-        if (TWIN_YARD_RTG_META[key]) return;
-        const sp = sprites[key];
-        const dx = sp.targetX - sp.currentX;
-        const dy = sp.targetY - sp.currentY;
-        const dist = Math.hypot(dx, dy);
-        const isRtg = key.startsWith('rtg');
+    const tSec = nowMs * 0.0016;
+    let railChoreoActive = false;
+    let yardRtgActiveCount = 0;
+    try {
+        railChoreoActive = updateTwinRailShuttleChoreography(tSec);
+    } catch (err) {
+        console.error('[Twin Rail Choreo]', err);
+    }
+    try {
+        yardRtgActiveCount = updateTwinYardRtgChoreography(dt);
+    } catch (err) {
+        console.error('[Twin Yard RTG Choreo]', err);
+    }
 
-        if (dist > 0.35) {
-            sp.isMoving = true;
-            sp.currentX += dx * 0.08;
-            sp.currentY += dy * 0.08;
-
-            if (!isRtg && dist > 1.0) {
-                const targetHeading = -Math.atan2(dy, dx);
-                let diffH = targetHeading - sp.heading;
-                while (diffH > Math.PI) diffH -= Math.PI * 2;
-                while (diffH < -Math.PI) diffH += Math.PI * 2;
-                sp.heading += diffH * 0.15;
-            }
-        } else {
-            sp.currentX = sp.targetX;
-            sp.currentY = sp.targetY;
-            sp.isMoving = false;
-        }
-
-        const unit3D = twin3DUnits[key];
-        if (unit3D && unit3D.group) {
-            const p3d = svgTo3D(sp.currentX, sp.currentY);
-            unit3D.group.position.set(p3d.x, 0, p3d.z);
-            if (!isRtg) {
-                unit3D.group.rotation.y = sp.heading;
-            }
-
-            if (sp.isMoving && unit3D.wheels) {
-                unit3D.wheels.forEach(w => { w.rotation.z -= 0.18; });
-            }
-
-            // Realistic Loading/Unloading Hoist Kinematics for Active Equipment
-            const phase = tSec + idx * 1.15;
-            const working = Boolean(sp.isActiveJob || sp.isMoving);
-
-            if (unit3D.boomPivot && unit3D.spreaderPivot) {
-                const targetBoom = working ? (0.31 + Math.sin(phase) * 0.11) : 0.32;
-                unit3D.boomPivot.rotation.z += (targetBoom - unit3D.boomPivot.rotation.z) * 0.08;
-                unit3D.spreaderPivot.rotation.z = -unit3D.boomPivot.rotation.z;
-                if (unit3D.beacon && unit3D.beacon.material) {
-                    unit3D.beacon.material.color.setHex(working ? ((Math.sin(phase * 4) > 0) ? 0xf97316 : 0xfacc15) : 0xfbbf24);
-                }
-            }
-
-            if (unit3D.trolley && unit3D.spreaderRig) {
-                const targetTz = working ? (Math.sin(phase * 0.75) * 3.6) : 0;
-                const targetHoistY = working ? (-4.5 + Math.cos(phase * 1.1) * 1.7) : -3.2;
-                unit3D.trolley.position.z += (targetTz - unit3D.trolley.position.z) * 0.06;
-                unit3D.spreaderRig.position.y += (targetHoistY - unit3D.spreaderRig.position.y) * 0.06;
-                if (unit3D.hoistCables) {
-                    const cableLen = Math.max(0.8, Math.abs(unit3D.spreaderRig.position.y));
-                    unit3D.hoistCables.forEach(rope => {
-                        rope.scale.y = cableLen;
-                        rope.position.y = -cableLen * 0.5;
-                    });
-                }
-            }
-
-            if (unit3D.forkCarriage) {
-                const targetForkY = working ? (1.25 + Math.sin(phase * 1.2) * 0.75) : 0.6;
-                unit3D.forkCarriage.position.y += (targetForkY - unit3D.forkCarriage.position.y) * 0.08;
-            }
-        }
-
-        const domId = SPRITE_DOM_MAP[key];
-        if (domId) {
-            const svgEl = document.getElementById(domId);
-            if (svgEl) svgEl.setAttribute('transform', `translate(${sp.currentX.toFixed(1)}, ${sp.currentY.toFixed(1)})`);
-        }
-    });
-
-    // Animasi halus kedatangan & keberangkatan kereta api di atas rel Track 1 & Track 2 (kecepatan konstan + putar roda)
     const railBaseX = (typeof window.twinRailOriginX === 'number') ? window.twinRailOriginX : 0;
-    [
+    const trainPairs = [
         { grp: twinTrain1Group, st: twinTrainAnimState.t1 },
         { grp: twinTrain2Group, st: twinTrainAnimState.t2 }
-    ].forEach(pair => {
-        if (!pair.grp || !pair.st) return;
-        const diff = pair.st.targetX - pair.st.x;
-        if (Math.abs(diff) > 0.25) {
-            const dir = diff > 0 ? 1 : -1;
-            const step = Math.min(Math.abs(diff), Math.max(0.14, Math.min(0.32, Math.abs(diff) * 0.03)));
-            pair.st.x += dir * step;
-            if (pair.st.wheels && pair.st.wheels.length) {
-                pair.st.wheels.forEach(w => { w.rotation.z -= dir * step * 1.4; });
-            }
-        } else {
-            pair.st.x = pair.st.targetX;
-            if (pair.st.lastStatus === 'departed') {
-                pair.grp.visible = false;
-            }
+    ];
+
+    const railActiveCount = (railChoreoActive && typeof twinRailBatch !== 'undefined' && !twinRailBatch.completed && Array.isArray(twinRailBatch.jobs) && twinRailBatch.jobs.length > 0) ? 3 : 0;
+
+    if (window.twinMotionController) {
+        try {
+            window.twinMotionController.tick(nowMs, {
+                sprites,
+                twin3DUnits,
+                spriteDomMap: SPRITE_DOM_MAP,
+                railChoreoActive,
+                railActiveCount,
+                yardRtgMeta: TWIN_YARD_RTG_META,
+                yardRtgActiveCount,
+                railOriginX: railBaseX,
+                trainPairs
+            });
+        } catch (err) {
+            console.error('[Twin Motion Tick]', err);
         }
-        pair.grp.position.x = railBaseX + pair.st.x;
-    });
+    } else {
+        Object.keys(sprites).forEach((key, idx) => {
+            if (railChoreoActive && (key === 'rtg01' || key === 'tt01' || key === 'tt02')) return;
+            if (TWIN_YARD_RTG_META[key]) return;
+            const sp = sprites[key];
+            const dx = sp.targetX - sp.currentX;
+            const dy = sp.targetY - sp.currentY;
+            const dist = Math.hypot(dx, dy);
+            const isRtg = key.startsWith('rtg');
+
+            if (dist > 0.35) {
+                sp.isMoving = true;
+                sp.currentX += dx * 0.08;
+                sp.currentY += dy * 0.08;
+
+                if (!isRtg && dist > 1.0) {
+                    const targetHeading = -Math.atan2(dy, dx);
+                    let diffH = targetHeading - sp.heading;
+                    while (diffH > Math.PI) diffH -= Math.PI * 2;
+                    while (diffH < -Math.PI) diffH += Math.PI * 2;
+                    sp.heading += diffH * 0.15;
+                }
+            } else {
+                sp.currentX = sp.targetX;
+                sp.currentY = sp.targetY;
+                sp.isMoving = false;
+            }
+
+            const unit3D = twin3DUnits[key];
+            if (unit3D && unit3D.group) {
+                const p3d = svgTo3D(sp.currentX, sp.currentY);
+                unit3D.group.position.set(p3d.x, 0, p3d.z);
+                if (!isRtg) {
+                    unit3D.group.rotation.y = sp.heading;
+                }
+
+                if (sp.isMoving && unit3D.wheels) {
+                    unit3D.wheels.forEach(w => { w.rotation.z -= 0.18; });
+                }
+
+                const phase = tSec + idx * 1.15;
+                const working = Boolean(sp.isActiveJob || sp.isMoving);
+
+                if (unit3D.boomPivot && unit3D.spreaderPivot) {
+                    const targetBoom = working ? (0.31 + Math.sin(phase) * 0.11) : 0.32;
+                    unit3D.boomPivot.rotation.z += (targetBoom - unit3D.boomPivot.rotation.z) * 0.08;
+                    unit3D.spreaderPivot.rotation.z = -unit3D.boomPivot.rotation.z;
+                    if (unit3D.beacon && unit3D.beacon.material) {
+                        unit3D.beacon.material.color.setHex(working ? ((Math.sin(phase * 4) > 0) ? 0xf97316 : 0xfacc15) : 0xfbbf24);
+                    }
+                }
+
+                if (unit3D.trolley && unit3D.spreaderRig) {
+                    const targetTz = working ? (Math.sin(phase * 0.75) * 3.6) : 0;
+                    const targetHoistY = working ? (-4.5 + Math.cos(phase * 1.1) * 1.7) : -3.2;
+                    unit3D.trolley.position.z += (targetTz - unit3D.trolley.position.z) * 0.06;
+                    unit3D.spreaderRig.position.y += (targetHoistY - unit3D.spreaderRig.position.y) * 0.06;
+                    if (unit3D.hoistCables) {
+                        const cableLen = Math.max(0.8, Math.abs(unit3D.spreaderRig.position.y));
+                        unit3D.hoistCables.forEach(rope => {
+                            rope.scale.y = cableLen;
+                            rope.position.y = -cableLen * 0.5;
+                        });
+                    }
+                }
+
+                if (unit3D.forkCarriage) {
+                    const targetForkY = working ? (1.25 + Math.sin(phase * 1.2) * 0.75) : 0.6;
+                    unit3D.forkCarriage.position.y += (targetForkY - unit3D.forkCarriage.position.y) * 0.08;
+                }
+            }
+
+            const domId = SPRITE_DOM_MAP[key];
+            if (domId) {
+                const svgEl = document.getElementById(domId);
+                if (svgEl) svgEl.setAttribute('transform', `translate(${sp.currentX.toFixed(1)}, ${sp.currentY.toFixed(1)})`);
+            }
+        });
+
+        trainPairs.forEach(pair => {
+            if (!pair.grp || !pair.st) return;
+            const diff = pair.st.targetX - pair.st.x;
+            if (Math.abs(diff) > 0.25) {
+                const dir = diff > 0 ? 1 : -1;
+                const step = Math.min(Math.abs(diff), Math.max(0.14, Math.min(0.32, Math.abs(diff) * 0.03)));
+                pair.st.x += dir * step;
+                if (pair.st.wheels && pair.st.wheels.length) {
+                    pair.st.wheels.forEach(w => { w.rotation.z -= dir * step * 1.4; });
+                }
+            } else {
+                pair.st.x = pair.st.targetX;
+                if ((pair.st.lastStatus === 'departed' && pair.st.x >= 170.5) || (pair.st.lastStatus === 'scheduled' && pair.st.x <= -156.5)) {
+                    pair.grp.visible = false;
+                } else {
+                    pair.grp.visible = true;
+                }
+            }
+            pair.grp.position.x = railBaseX + pair.st.x;
+        });
+    }
 
     if (activeRenderMode === '3d' && twinRenderer && twinScene && twinCamera) {
         if (twinControls) twinControls.update();
@@ -4659,8 +5009,22 @@ function switchTwinRenderMode() {
     if (typeof onTwinWindowResize === 'function') onTwinWindowResize();
 }
 
+let activeCamPosTween = null;
+let activeCamTarTween = null;
+function cancelTwinCameraTweens() {
+    if (activeCamPosTween) {
+        try { activeCamPosTween.stop(); } catch (e) {}
+        activeCamPosTween = null;
+    }
+    if (activeCamTarTween) {
+        try { activeCamTarTween.stop(); } catch (e) {}
+        activeCamTarTween = null;
+    }
+}
+
 function moveTwin3DCamera(pos, tar, activePreset = 'overview', durationMs = 900) {
     if (!twinCamera || !twinControls) return;
+    cancelTwinCameraTweens();
     ['overview', 'cfs', 'gate', 'yard', 'reefer', 'rail', 'top'].forEach(k => {
         const btn = document.getElementById(`camBtn-${k}`);
         if (!btn) return;
@@ -4674,8 +5038,16 @@ function moveTwin3DCamera(pos, tar, activePreset = 'overview', durationMs = 900)
     });
 
     if (typeof TWEEN !== 'undefined') {
-        new TWEEN.Tween(twinCamera.position).to(pos, durationMs).easing(TWEEN.Easing.Cubic.Out).start();
-        new TWEEN.Tween(twinControls.target).to(tar, durationMs).easing(TWEEN.Easing.Cubic.Out).start();
+        activeCamPosTween = new TWEEN.Tween(twinCamera.position)
+            .to(pos, durationMs)
+            .easing(TWEEN.Easing.Cubic.Out)
+            .onComplete(() => { activeCamPosTween = null; })
+            .start();
+        activeCamTarTween = new TWEEN.Tween(twinControls.target)
+            .to(tar, durationMs)
+            .easing(TWEEN.Easing.Cubic.Out)
+            .onComplete(() => { activeCamTarTween = null; })
+            .start();
     } else {
         twinCamera.position.set(pos.x, pos.y, pos.z);
         twinControls.target.set(tar.x, tar.y, tar.z);
@@ -4694,11 +5066,6 @@ function setTwin3DCamera(preset) {
     };
     const p = presets[preset] || presets.overview;
     moveTwin3DCamera(p.pos, p.tar, preset, 950);
-    if (preset === 'rail' && twinTrainAnimState && twinTrainAnimState.t1 && twinTrainAnimState.t1.lastStatus !== 'departed') {
-        // Putar ulang kedatangan KA 2518 dari gerbang rel barat saat pengguna menyorot kamera Rel KA
-        twinTrainAnimState.t1.x = -158;
-        twinTrainAnimState.t1.targetX = -88;
-    }
 }
 
 function renderTwinGateLanePills(lanesMap) {
@@ -4708,14 +5075,17 @@ function renderTwinGateLanePills(lanesMap) {
     TWIN_GATE_LANES.forEach(meta => {
         const st = lanesMap[meta.code] || {};
         const isOpen = (st.barrier === 'OPEN');
+        const isWaitOut = (!isOpen && String(st.status || '').toUpperCase() === 'WAITING');
         const isIn = (meta.direction === 'IN');
         const baseCls = isOpen
             ? 'bg-emerald-100 text-emerald-800 border-emerald-400 font-extrabold ring-1 ring-emerald-300'
-            : (isIn
-                ? 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100'
-                : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100');
-        const dotCls = isOpen ? 'bg-emerald-500 animate-ping' : (isIn ? 'bg-sky-400' : 'bg-orange-400');
-        const tip = `${meta.name}${st.truck_plate ? ' • ' + st.truck_plate : ''} (${st.status || 'STANDBY'})`.replace(/"/g, '&quot;');
+            : (isWaitOut
+                ? 'bg-amber-100 text-amber-900 border-amber-400 font-extrabold'
+                : (isIn
+                    ? 'bg-sky-50 text-sky-800 border-sky-200 hover:bg-sky-100'
+                    : 'bg-orange-50 text-orange-800 border-orange-200 hover:bg-orange-100'));
+        const dotCls = isOpen ? 'bg-emerald-500 animate-ping' : (isWaitOut ? 'bg-amber-500 animate-pulse' : (isIn ? 'bg-sky-400' : 'bg-orange-400'));
+        const tip = `${meta.name}${st.truck_plate ? ' • ' + st.truck_plate : ''} (${isOpen ? 'OPEN' : (isWaitOut ? 'TUNGGU GATE-OUT' : (st.status || 'STANDBY'))})`.replace(/"/g, '&quot;');
         html += `<button type="button" onclick="focusTwinGateLane('${meta.code}')" title="${tip}"
             class="px-1.5 py-1 rounded border text-left flex items-center justify-between gap-1 transition cursor-pointer ${baseCls}">
             <span class="flex items-center gap-1 truncate"><span class="w-1.5 h-1.5 rounded-full ${dotCls} shrink-0"></span>${meta.code}</span>
@@ -4748,6 +5118,7 @@ function focusTwinGateLane(laneCode, skipBlueprint = false) {
 
 function render3DGateQueueTrucks(extraTrucks, lanesMap) {
     if (!twinGateTrucksGroup) return;
+    if (window.twinMotionController) return;
     while (twinGateTrucksGroup.children.length > 0) {
         twinGateTrucksGroup.remove(twinGateTrucksGroup.children[0]);
     }
@@ -4830,10 +5201,10 @@ function inspectTwinUnit(unitKey) {
     if (eqId === 'TRUCK') {
         const t = (currentTwinState.physical && currentTwinState.physical.trucks && currentTwinState.physical.trucks[0])
             ? currentTwinState.physical.trucks[0]
-            : { license_plate: 'B 9812 UIX', container_number: 'MSKU9182374', status: 'standby', weight_gross: 34850 };
-        title.textContent = `TRUK ${t.license_plate}`;
+            : { license_plate: '-', container_number: '-', status: 'standby', weight_gross: 0 };
+        title.textContent = t.license_plate !== '-' ? `TRUK ${t.license_plate}` : 'TRUK STANDBY';
         body.innerHTML = `
-            <div>Kontainer: <strong class="text-white">${t.container_number || 'MSKU9182374'}</strong></div>
+            <div>Kontainer: <strong class="text-white">${t.container_number || '-'}</strong></div>
             <div>Status: <strong class="text-emerald-400 uppercase">${t.status}</strong></div>
             <div>Berat VGM: <strong class="text-amber-300">${Number(t.weight_gross || 0).toLocaleString('id-ID')} kg</strong></div>
         `;
@@ -5040,6 +5411,16 @@ function dispatchEquipmentMoveZone(zoneName, targetX, targetY) {
 }
 
 let currentTwinAnomalyCtx = null;
+let lastTwinBaSlip = null;
+
+function printTwinBaSlip() {
+    if (!lastTwinBaSlip) return;
+    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printBeritaAcaraSop === 'function') {
+        CIDPPrint.printBeritaAcaraSop(lastTwinBaSlip);
+    } else if (lastTwinBaSlip.ba_number) {
+        window.open('document.php?type=ba_sop&ba=' + encodeURIComponent(lastTwinBaSlip.ba_number), '_blank');
+    }
+}
 
 function syncTwinLiveState(btn) {
     if (btn) {
@@ -5081,6 +5462,7 @@ function resolveTwinAnomaly(decision) {
         document.getElementById('twinAnomalyBanner')?.classList.add('hidden');
         const slipBanner = document.getElementById('twinBaSlipBanner');
         if (slipBanner && d.slip) {
+            lastTwinBaSlip = d.slip;
             const isRes = decision !== 'reject';
             document.getElementById('twinBaNo').textContent = d.slip.ba_number || '-';
             document.getElementById('twinBaTitle').textContent = `${d.slip.decision_label} • ${d.slip.truck_plate || ''} (${d.slip.container_number || ''})`;
@@ -5140,11 +5522,29 @@ function renderBlockSlots(slots) {
     });
 }
 
+function fmtTwinEventWib(rawTs) {
+    if (!rawTs) return '';
+    const m = String(rawTs).match(/^(\d{4})-(\d{2})-(\d{2})[T\s](\d{2}:\d{2}:\d{2})/);
+    if (m) return `${m[3]}/${m[2]} ${m[4]} WIB`;
+    return String(rawTs) + ' WIB';
+}
+
+function nowTwinWibLabel() {
+    try {
+        const d = new Date();
+        const dd = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', day: '2-digit', month: '2-digit' }).format(d);
+        const tt = new Intl.DateTimeFormat('en-GB', { timeZone: 'Asia/Jakarta', hour: '2-digit', minute: '2-digit', second: '2-digit', hour12: false }).format(d);
+        return `${dd} ${tt} WIB`;
+    } catch (_) {
+        return new Date().toTimeString().slice(0, 8) + ' WIB';
+    }
+}
+
 function renderEventTicker(events) {
     const stream = document.getElementById('hardwareEventStream');
     if (!stream) return;
-    
-    stream.innerHTML = events.slice(0, 5).map(ev => `
+    const list = Array.isArray(events) ? events : [];
+    stream.innerHTML = list.slice(0, 6).map(ev => `
         <div class="flex items-center justify-between p-2 rounded-lg bg-slate-50 border border-slate-200/70 hover:bg-orange-50/50 transition-colors">
             <div class="flex items-center gap-2.5 truncate">
                 <span class="px-2 py-0.5 rounded text-[9.5px] font-bold uppercase bg-slate-200 text-slate-700">
@@ -5155,14 +5555,14 @@ function renderEventTicker(events) {
             </div>
             <div class="flex items-center gap-3 shrink-0 text-[11px] text-slate-400">
                 ${parseFloat(ev.billable_amount) > 0 ? `<span class="text-emerald-600 font-bold">+Rp ${Number(ev.billable_amount).toLocaleString('id-ID')}</span>` : ''}
-                <span>${ev.created_at ? ev.created_at.split(' ')[1] : ''}</span>
+                <span>${fmtTwinEventWib(ev.created_at) || nowTwinWibLabel()}</span>
             </div>
         </div>
     `).join('');
 
     const lastTime = document.getElementById('lastEventTime');
-    if (lastTime && events[0]) {
-        lastTime.textContent = events[0].created_at ? events[0].created_at.split(' ')[1] + ' WIB' : '';
+    if (lastTime) {
+        lastTime.textContent = (list[0] && list[0].created_at) ? fmtTwinEventWib(list[0].created_at) : nowTwinWibLabel();
     }
 }
 
@@ -6310,7 +6710,12 @@ function renderGatePlazaBlueprint(physical) {
     // Also map any truck currently 'at_gate' to its lane so lane occupancy is 100% accurate
     const laneTruckFallback = {};
     trucks.forEach(t => {
-        if (t.status === 'at_gate' && t.gate_lane) {
+        if (t.status !== 'at_gate') return;
+        const isWaitOut = Boolean(t.is_waiting_gate_out || /gate-?out|siap out|selesai/i.test(String(t.destination || '')) || String(t.gate_out_lane || '').trim() !== '');
+        if (isWaitOut) {
+            const oCode = t.assigned_out_lane || t.gate_out_lane || 'OUT-03';
+            laneTruckFallback[oCode] = t;
+        } else if (t.gate_lane) {
             laneTruckFallback[t.gate_lane] = t;
         }
     });
@@ -6324,7 +6729,9 @@ function renderGatePlazaBlueprint(physical) {
             st.container_number = fbTruck.container_number;
             st.weight_kg = fbTruck.weight_gross;
         }
-        const isOccupied = (st.barrier === 'OPEN') || Boolean(st.truck_plate);
+        const isOpen = (st.barrier === 'OPEN');
+        const isWaitOut = (!isOpen && (String(st.status || '').toUpperCase() === 'WAITING' || (meta.direction === 'OUT' && Boolean(st.truck_plate))));
+        const isOccupied = isOpen || Boolean(st.truck_plate);
         if (isOccupied) activeLanesCnt++;
 
         const isSel = (activeZoneBlueprintState.selectedGateLane === meta.code);
@@ -6337,20 +6744,31 @@ function renderGatePlazaBlueprint(physical) {
         });
 
         if (isOccupied) {
+            const fbUnpaid = Boolean(fbTruck && fbTruck.billing_paid === false);
+            const fbReady = Boolean(fbTruck && fbTruck.gate_out_ready);
+            const stBadgeHtml = isOpen
+                ? '<span class="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black">TERISI / OPEN</span>'
+                : (isWaitOut
+                    ? (fbReady
+                        ? '<span class="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black">SIAP OUT ✓</span>'
+                        : (fbUnpaid
+                            ? '<span class="px-1.5 py-0.2 rounded bg-rose-600 text-white text-[8px] font-black">BELUM BAYAR</span>'
+                            : '<span class="px-1.5 py-0.2 rounded bg-amber-600 text-white text-[8px] font-black">BELUM SETUJU</span>'))
+                    : '<span class="px-1.5 py-0.2 rounded bg-slate-600 text-white text-[8px] font-black">TERISI</span>');
             return `
                 <button type="button" onclick="selectBlueprintCellById('${cid}')"
                     class="p-2 rounded-xl border-2 border-amber-500 bg-amber-50 hover:bg-amber-100 text-left transition cursor-pointer flex flex-col justify-between min-h-[82px] ${isSel ? 'ring-2 ring-[#0170b9]' : ''} ${flash ? 'twin-slot-live-flash' : ''}">
                     <div class="flex items-center justify-between gap-1">
                         <span class="font-mono font-black text-[10.5px] text-slate-900">${meta.code}</span>
-                        <span class="px-1.5 py-0.2 rounded bg-emerald-600 text-white text-[8px] font-black">TERISI / OPEN</span>
+                        ${stBadgeHtml}
                     </div>
                     <div class="mt-1">
                         <div class="font-mono font-black text-[10.5px] text-blue-900 truncate"><i class="fa-solid fa-truck-front mr-1"></i>${escapeHtmlTwin(st.truck_plate || 'TRUK AKTIF')}</div>
-                        <div class="font-mono text-[9px] text-slate-700 truncate">${escapeHtmlTwin(st.container_number || 'Scan OCR...')}</div>
+                        <div class="font-mono text-[9px] text-slate-700 truncate">${escapeHtmlTwin(st.container_number || (isWaitOut ? 'CHASSIS KOSONG' : 'Scan OCR...'))}</div>
                     </div>
                     <div class="flex items-center justify-between text-[8px] font-mono text-amber-900 mt-1 pt-1 border-t border-amber-200">
                         <span>${meta.has_weighbridge ? 'VGM 80T' : 'RFID/OCR'}</span>
-                        <span>${st.weight_kg ? (Number(st.weight_kg) / 1000).toFixed(1) + 'T' : 'Palang Buka'}</span>
+                        <span>${isOpen ? 'Palang Buka' : (isWaitOut ? 'Palang Tutup' : (st.weight_kg ? (Number(st.weight_kg) / 1000).toFixed(1) + 'T' : 'Standby'))}</span>
                     </div>
                 </button>
             `;
@@ -6434,19 +6852,31 @@ function renderRailSidingBlueprint(physical) {
     if (titleEl) titleEl.textContent = 'Desain Jalur Rel Intermodal & Gerbong Datar PPCW';
     if (subEl) subEl.textContent = 'Pemetaan Rangkaian Kereta Api Barang Pasoso & Kapasitas Gerbong Kosong vs Terisi';
 
-    const trains = (physical.trains && physical.trains.length > 0)
+    const allTrainsRaw = (physical.trains && physical.trains.length > 0)
         ? physical.trains
-        : [{ train_code: 'KA 2518', origin: 'CIDP Dry Port', destination: 'Pelabuhan Tg. Priok', total_wagons: 8, loaded_wagons: 0, status: 'LOADING' }];
+        : [{ train_code: 'KA 2518', origin: 'Stasiun Pasoso', destination: 'CIDP Dry Port', total_wagons: 8, loaded_wagons: 0, status: 'scheduled', direction: 'INBOUND' }];
+    const inCandsBp  = allTrainsRaw.filter(t => String(t.direction || '').toUpperCase() === 'INBOUND' || /2518|2520/.test(String(t.train_code || '')));
+    const outCandsBp = allTrainsRaw.filter(t => !inCandsBp.includes(t));
+    const bpIn  = inCandsBp.find(t => ['arrived', 'unloading'].includes(String(t.status || '').toLowerCase()) && Number(t.loaded_wagons || 0) > 0) || inCandsBp[0];
+    const bpOut = outCandsBp.find(t => ['loading', 'arrived'].includes(String(t.status || '').toLowerCase())) || outCandsBp[0];
+    const trains = [bpIn, bpOut].filter(Boolean);
     const onRail = physical.on_rail_containers || [];
     const rtg01 = (physical.equipment && physical.equipment['RTG-01']) ? physical.equipment['RTG-01'] : { status: 'idle' };
 
     let totalWagonsAll = 0;
     let loadedWagonsAll = 0;
 
-    let railIdxCursor = 0;
-    const consistsHtml = trains.slice(0, 2).map((tr, tIdx) => {
+    const consistsHtml = trains.map((tr, tIdx) => {
         const totW = Math.max(4, Math.min(12, parseInt(tr.total_wagons || '8', 10) || 8));
-        const dbLoaded = Math.max(0, parseInt(tr.loaded_wagons || '0', 10) || 0);
+        const trCodeUp = String(tr.train_code || '').toUpperCase();
+        const trDirUp = String(tr.direction || '').toUpperCase();
+        const ctrsForTr = onRail.filter(c => {
+            const cTr = String(c.assigned_train_code || c.train_code || '').toUpperCase();
+            if (cTr) return cTr === trCodeUp;
+            return trDirUp === 'INBOUND'
+                ? (String(c.arrival_mode || '').toUpperCase() === 'RAIL' || String(c.flow_direction || '').toUpperCase() === 'IMPORT_FULL')
+                : String(c.flow_direction || '').toUpperCase() !== 'IMPORT_FULL';
+        });
         totalWagonsAll += totW;
 
         let wagonsHtml = `
@@ -6455,29 +6885,15 @@ function renderRailSidingBlueprint(physical) {
                     <span>LOKOMOTIF</span>
                     <i class="fa-solid fa-train"></i>
                 </div>
-                <div class="font-mono font-black text-[10.5px]">CC 206-${13 + tIdx}</div>
-                <div class="text-[8.5px] font-mono text-emerald-400">${escapeHtmlTwin(tr.status || 'READY')}</div>
+                <div class="font-mono font-black text-[10.5px]">${escapeHtmlTwin(tr.locomotive_no || ('CC 206-' + (13 + tIdx)))}</div>
+                <div class="text-[8.5px] font-mono text-emerald-400">${escapeHtmlTwin(String(tr.status || 'SCHEDULED').toUpperCase())}</div>
             </div>
         `;
 
         let thisLoaded = 0;
         for (let w = 1; w <= totW; w++) {
             const wCode = `GRB-${String(w).padStart(2, '0')}`;
-            let assignedCtr = null;
-            if (railIdxCursor < onRail.length) {
-                assignedCtr = onRail[railIdxCursor++];
-            } else if (w <= dbLoaded && tIdx === 0) {
-                assignedCtr = {
-                    container_number: `KA${tr.train_code.replace(/\D/g, '') || '2518'}W0${w}`,
-                    size_type: '40FT HC',
-                    type: 'dry',
-                    owner: tr.destination || 'KAI Logistik',
-                    weight: 24200,
-                    status: 'on_rail',
-                    customs: 'SPPB_CLEARED',
-                    billing: 'PAID'
-                };
-            }
+            const assignedCtr = ctrsForTr[w - 1] || null;
 
             if (assignedCtr) {
                 thisLoaded++;
@@ -6587,6 +7003,7 @@ document.addEventListener('DOMContentLoaded', function() {
         console.error('[Twin Initial Update]', err);
     }
     initTwinStream();
+    bindTwinCrossTabSyncListeners();
     runTwinMasterRenderLoop();
     initTwinDeepLinking();
 });

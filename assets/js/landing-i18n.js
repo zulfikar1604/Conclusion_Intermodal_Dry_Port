@@ -26,7 +26,7 @@ const cidpTranslations = {
         mega_1_sub3: "CFS & Konsolidasi (WMS)",
         mega_1_sub3_desc: "Cross-docking & barcode palet GS1",
         mega_1_sub4: "Reefer Cold Chain Hub",
-        mega_1_sub4_desc: "120 soket telemetri IoT real-time presisi",
+        mega_1_sub4_desc: "300 soket telemetri IoT real-time presisi",
 
         mega_2_title: "Keberlanjutan & Green Port",
         mega_2_sub1: "Reduksi Emisi -76% CO₂",
@@ -70,7 +70,7 @@ const cidpTranslations = {
 
         hero_4_badge: "Rantai Pendingin Presisi",
         hero_4_title: "Terminal Reefer & <br><span class=\"text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 via-blue-300 to-sky-200\">Pemantauan Suhu IoT Real-Time</span>",
-        hero_4_desc: "120 soket plug points mandiri dengan sistem deteksi deviasi suhu real-time untuk kargo farmasi, daging, susu, dan buah bernilai tinggi.",
+        hero_4_desc: "300 soket plug points mandiri dengan sistem deteksi deviasi suhu real-time untuk kargo farmasi, daging, susu, dan buah bernilai tinggi.",
         hero_4_btn1: "Monitoring Reefer",
         hero_4_btn2: "Spesifikasi Terminal",
 
@@ -181,10 +181,10 @@ const cidpTranslations = {
         fac_item2_tag1: "Standar IICL",
         fac_item2_tag2: "Kalmar DRG450 Care",
         fac_item2_tag3: "Uji Segel ISO",
-        fac_item3_title: "Gatehouse Otomatis 4 Lajur & Timbangan",
-        fac_item3_sub: "Otomasi Gerbang & Verifikasi Muatan",
-        fac_item3_desc: "Empat lajur otomatis dengan kamera OCR nomor kontainer & pelat truk, scanner RFID UHF, dan timbangan 80 ton.",
-        fac_item3_tag1: "4 Lajur Cerdas",
+        fac_item3_title: "Plaza Gate Otomatis 10 Lajur & Timbangan",
+        fac_item3_sub: "6 Lajur Gate-In & 4 Lajur Gate-Out",
+        fac_item3_desc: "Sepuluh lajur terintegrasi (6 Masuk + 4 Keluar) dengan kamera OCR nomor kontainer & pelat truk, scanner RFID UHF, dan 4 timbangan VGM 80 ton.",
+        fac_item3_tag1: "10 Lajur (6 In / 4 Out)",
         fac_item3_tag2: "OCR & RFID UHF",
         fac_item3_tag3: "Jembatan Timbang 80 Ton",
         fac_item4_title: "Gedung Kantor Utama & Bea Cukai",
@@ -207,7 +207,7 @@ const cidpTranslations = {
         net_m4_title: "CFS Consolidation",
         net_m4_desc: "Stripping/stuffing kargo LCL dan pelacakan barcode palet berstandar GS1.",
         net_m5_title: "Reefer Telematics",
-        net_m5_desc: "120 soket plug points mandiri dengan telemetri suhu real-time presisi.",
+        net_m5_desc: "300 soket plug points 380V mandiri dengan telemetri suhu real-time presisi.",
         net_m6_title: "Equipment Telemetry",
         net_m6_desc: "Telemetri BBM, jam kerja, dan GPS presisi Kalmar DRG450 Reach Stacker.",
         net_m7_title: "Bea Cukai CEISA 4.0",
@@ -316,7 +316,7 @@ const cidpTranslations = {
         mega_1_sub3: "CFS & Consolidation (WMS)",
         mega_1_sub3_desc: "Cross-docking & GS1 pallet barcodes",
         mega_1_sub4: "Reefer Cold Chain Hub",
-        mega_1_sub4_desc: "120 precision real-time IoT sockets",
+        mega_1_sub4_desc: "300 precision real-time IoT sockets",
 
         mega_2_title: "Sustainability & Green Port",
         mega_2_sub1: "-76% CO₂ Emission Reductions",
@@ -360,7 +360,7 @@ const cidpTranslations = {
 
         hero_4_badge: "Precision Cold Chain",
         hero_4_title: "Reefer Terminal & <br><span class=\"text-transparent bg-clip-text bg-gradient-to-r from-cyan-400 via-blue-300 to-sky-200\">Real-Time IoT Temperature Telematics</span>",
-        hero_4_desc: "120 independent smart plug points featuring automated temperature deviation detection for pharmaceutical, dairy, and high-value perishable cargo.",
+        hero_4_desc: "300 independent smart plug points featuring automated temperature deviation detection for pharmaceutical, dairy, and high-value perishable cargo.",
         hero_4_btn1: "Reefer Telematics",
         hero_4_btn2: "Terminal Specifications",
 
@@ -471,10 +471,10 @@ const cidpTranslations = {
         fac_item2_tag1: "IICL Standard",
         fac_item2_tag2: "Kalmar DRG450 Care",
         fac_item2_tag3: "ISO Seal Testing",
-        fac_item3_title: "4-Lane Automated Gatehouse & Weighbridge",
-        fac_item3_sub: "Gate Automation & Payload Verification",
-        fac_item3_desc: "Four automated lanes featuring container and plate OCR cameras, UHF RFID scanners, and an 80-ton gantry weighbridge.",
-        fac_item3_tag1: "4 Smart Lanes",
+        fac_item3_title: "10-Lane Automated Gate Plaza & Weighbridge",
+        fac_item3_sub: "6 Inbound Lanes & 4 Outbound Lanes",
+        fac_item3_desc: "Ten automated lanes (6 Gate-In + 4 Gate-Out) featuring container & plate OCR cameras, UHF RFID scanners, and four 80-ton gantry weighbridges.",
+        fac_item3_tag1: "10 Lanes (6 In / 4 Out)",
         fac_item3_tag2: "OCR & UHF RFID",
         fac_item3_tag3: "80-Ton Weighbridge",
         fac_item4_title: "Main Headquarters & Customs Building",
@@ -497,7 +497,7 @@ const cidpTranslations = {
         net_m4_title: "CFS Consolidation",
         net_m4_desc: "LCL cargo stripping/stuffing and GS1-standard pallet barcode tracking.",
         net_m5_title: "Reefer Telematics",
-        net_m5_desc: "120 independent reefer plug points with precision real-time temperature logs.",
+        net_m5_desc: "300 smart 380V reefer plug points with precision real-time temperature logs.",
         net_m6_title: "Equipment Telemetry",
         net_m6_desc: "Fuel monitoring, engine hours, and GPS positioning for Kalmar DRG450 Reach Stackers.",
         net_m7_title: "Customs CEISA 4.0",
@@ -609,10 +609,10 @@ const cidpFacilities = [
     {
         image: 'assets/img/facilities/gatehouse_in.jpg',
         badge: { id: 'GERBANG OTOMATIS & TIMBANGAN', en: 'AUTOMATED GATE & WEIGHBRIDGE' },
-        caption: { id: 'Gatehouse Otomatis 4 Lajur OCR & Timbangan Gantry', en: '4-Lane Automated OCR Gatehouse & Gantry Weighbridge' },
+        caption: { id: 'Plaza Gate Otomatis 10 Lajur OCR & Timbangan Gantry', en: '10-Lane Automated OCR Gate Plaza & Gantry Weighbridge' },
         specs: {
-            id: ['4 Lajur Cerdas', 'OCR & RFID UHF', 'Jembatan Timbang 80 Ton'],
-            en: ['4 Smart Lanes', 'OCR & UHF RFID', '80-Ton Weighbridge']
+            id: ['10 Lajur (6 In / 4 Out)', 'OCR & RFID UHF', 'Jembatan Timbang 80 Ton'],
+            en: ['10 Smart Lanes (6 In / 4 Out)', 'OCR & UHF RFID', '80-Ton Weighbridge']
         }
     },
     {

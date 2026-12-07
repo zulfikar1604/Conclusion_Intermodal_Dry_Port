@@ -167,7 +167,33 @@ function cidp_master_equipment_fleet(): array {
 }
 
 /** Membuat tabel pendukung & melebarkan enum status (idempotent, aman dipanggil berulang) */
-function ensure_integration_schema(PDO $pdo): void {
+function cidp_schema_stamp_path(string $scope): string {
+    $dbKey = defined('DB_NAME') ? DB_NAME : 'cidp';
+    return rtrim(sys_get_temp_dir(), '/\\') . '/cidp_schema_' . preg_replace('/[^a-zA-Z0-9_-]/', '_', $scope) . '_v4_' . md5($dbKey . '|' . __DIR__) . '.flag';
+}
+
+function cidp_invalidate_schema_cache(): void {
+    foreach (['integration', 'intermodal', 'odoo_billing', 'block_ops'] as $scope) {
+        $f = cidp_schema_stamp_path($scope);
+        if (is_file($f)) @unlink($f);
+    }
+    $legacyOdoo = rtrim(sys_get_temp_dir(), '/\\') . '/cidp_odoo_schema_v2_' . md5(__DIR__) . '.flag';
+    if (is_file($legacyOdoo)) @unlink($legacyOdoo);
+    $legacyIntermodal = rtrim(sys_get_temp_dir(), '/\\') . '/cidp_intermodal_schema_v2_' . md5(__DIR__) . '.flag';
+    if (is_file($legacyIntermodal)) @unlink($legacyIntermodal);
+}
+
+function ensure_integration_schema(PDO $pdo, bool $force = false): void {
+    static $done = false;
+    if (!$force && $done) {
+        return;
+    }
+    $stamp = cidp_schema_stamp_path('integration_v3');
+    if (!$force && is_file($stamp) && (time() - (int)@filemtime($stamp)) < 300) {
+        $done = true;
+        return;
+    }
+    $done = true;
     $pdo->exec("CREATE TABLE IF NOT EXISTS preadvice (
         id INT AUTO_INCREMENT PRIMARY KEY,
         pre_gate_code VARCHAR(20) NOT NULL UNIQUE,
@@ -276,13 +302,22 @@ function ensure_integration_schema(PDO $pdo): void {
         'actual_container_ocr' => "VARCHAR(25) NULL DEFAULT NULL",
         'resolution_status'    => "ENUM('NONE','HOLD_AT_GATE','REJECTED_TURNBACK','OVERRIDDEN_APPROVED') NOT NULL DEFAULT 'NONE'",
         'resolution_notes'     => "VARCHAR(255) NULL DEFAULT NULL",
-        'ba_number'            => "VARCHAR(50) NULL DEFAULT NULL"
+        'ba_number'            => "VARCHAR(50) NULL DEFAULT NULL",
+        'cycle_no'             => "INT NOT NULL DEFAULT 1",
+        'gate_scan_locked'     => "TINYINT(1) NOT NULL DEFAULT 0",
+        'gate_in_scanned_at'   => "DATETIME NULL DEFAULT NULL",
+        'gate_out_completed_at'=> "DATETIME NULL DEFAULT NULL",
+        'action_recorded_at'   => "DATETIME NULL DEFAULT NULL"
     ];
     foreach ($paCols as $colName => $colDef) {
         if (!$pdo->query("SHOW COLUMNS FROM preadvice LIKE '$colName'")->fetch()) {
             $pdo->exec("ALTER TABLE preadvice ADD COLUMN `$colName` $colDef");
         }
     }
+    try {
+        $pdo->exec("UPDATE preadvice SET gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, arrived_at, NOW()) WHERE status IN ('ARRIVED','REJECTED') AND COALESCE(gate_scan_locked, 0) = 0");
+        $pdo->exec("UPDATE preadvice SET action_recorded_at = COALESCE(gate_out_completed_at, gate_in_scanned_at, arrived_at, created_at) WHERE action_recorded_at IS NULL");
+    } catch (Throwable $e) {}
 
     $dlqCols = [
         'anomaly_code'      => "VARCHAR(40) NULL DEFAULT NULL",
@@ -298,6 +333,45 @@ function ensure_integration_schema(PDO $pdo): void {
             $pdo->exec("ALTER TABLE integration_dlq ADD COLUMN `$colName` $colDef");
         }
     }
+
+    foreach ([
+        'gate_out_approved'    => "TINYINT(1) NOT NULL DEFAULT 0",
+        'gate_out_approved_by' => "VARCHAR(100) NULL DEFAULT NULL",
+        'gate_out_approved_at' => "DATETIME NULL DEFAULT NULL",
+    ] as $trkCol => $trkDef) {
+        if (!$pdo->query("SHOW COLUMNS FROM trucks LIKE '$trkCol'")->fetch()) {
+            $pdo->exec("ALTER TABLE trucks ADD COLUMN `$trkCol` $trkDef");
+        }
+    }
+
+    foreach ([
+        'direction'     => "ENUM('INBOUND','OUTBOUND') NOT NULL DEFAULT 'OUTBOUND'",
+        'locomotive_no' => "VARCHAR(30) NULL DEFAULT NULL",
+        'sched_time'    => "VARCHAR(40) NULL DEFAULT NULL",
+        'arrival_kind'  => "ENUM('NONE','EMPTY','LOADED') NOT NULL DEFAULT 'NONE'",
+        'cargo_notes'   => "VARCHAR(180) NULL DEFAULT NULL",
+    ] as $trCol => $trDef) {
+        if (!$pdo->query("SHOW COLUMNS FROM trains LIKE '$trCol'")->fetch()) {
+            $pdo->exec("ALTER TABLE trains ADD COLUMN `$trCol` $trDef");
+        }
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM containers LIKE 'assigned_train_code'")->fetch()) {
+        $pdo->exec("ALTER TABLE containers ADD COLUMN `assigned_train_code` VARCHAR(30) NULL DEFAULT NULL");
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM preadvice LIKE 'assigned_train_code'")->fetch()) {
+        $pdo->exec("ALTER TABLE preadvice ADD COLUMN `assigned_train_code` VARCHAR(30) NULL DEFAULT NULL");
+    }
+    if (!$pdo->query("SHOW COLUMNS FROM work_orders LIKE 'train_code'")->fetch()) {
+        $pdo->exec("ALTER TABLE work_orders ADD COLUMN `train_code` VARCHAR(30) NULL DEFAULT NULL");
+    }
+    try {
+        $hasUniqCtr = (bool)$pdo->query("SHOW INDEX FROM containers WHERE Column_name = 'container_number' AND Non_unique = 0")->fetch();
+        if (!$hasUniqCtr) {
+            // Hapus duplikat baris container_number (pertahankan ID terbaru) lalu pasang UNIQUE KEY agar tidak pernah ganda lagi
+            $pdo->exec("DELETE c1 FROM containers c1 INNER JOIN containers c2 ON UPPER(c1.container_number) = UPPER(c2.container_number) AND c1.id < c2.id");
+            $pdo->exec("ALTER TABLE containers ADD UNIQUE KEY uniq_ctr_num (container_number)");
+        }
+    } catch (Throwable $e) {}
 
     foreach (['reefer_telemetry', 'trains', 'yard_events', 'cfs_jobs', 'cfs_pallets', 'billing_invoices', 'containers', 'trucks', 'equipment', 'preadvice', 'integration_dlq'] as $tbl) {
         try {
@@ -315,9 +389,13 @@ function ensure_integration_schema(PDO $pdo): void {
     try {
         $pdo->exec("UPDATE containers SET status = 'expected' WHERE (status = '' OR status IS NULL) AND UPPER(COALESCE(block,'')) = 'OUTSIDE'");
 
-        // Hidrasi idempoten 6 skenario anomali nyata pada antrean preadvice jika belum ada baris ber-anomali
+        // Hidrasi idempoten 6 skenario anomali nyata pada antrean preadvice hanya bila mode baseline bersih / reset 200 tidak aktif
+        $isCleanBaseline = false;
+        try {
+            $isCleanBaseline = ((int)$pdo->query("SELECT COUNT(*) FROM system_thresholds WHERE setting_key IN ('completed_ready_baseline_v1','clean_200_pregate_reset_v1') AND setting_value = '1'")->fetchColumn()) > 0;
+        } catch (Throwable $e) {}
         $anomCnt = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''")->fetchColumn();
-        if ($anomCnt === 0) {
+        if ($anomCnt === 0 && !$isCleanBaseline) {
             $allPa = $pdo->query("SELECT id, pre_gate_code, container_number, truck_plate FROM preadvice ORDER BY id ASC")->fetchAll(PDO::FETCH_ASSOC);
             $catalog = cidp_preadvice_anomalies_catalog();
             $updAnom = $pdo->prepare("UPDATE preadvice SET anomaly_code=?, anomaly_title=?, anomaly_stage=?, anomaly_notes=?, declared_weight_kg=?, actual_weight_kg=?, seal_number=?, actual_seal_ocr=?, actual_container_ocr=? WHERE id=?");
@@ -410,8 +488,9 @@ function ensure_integration_schema(PDO $pdo): void {
 
         // Pastikan skema 15 entitas Dry Port Intermodal & Empty Container Management aktif penuh
         if (function_exists('cidp_ensure_dryport_intermodal_schema')) {
-            cidp_ensure_dryport_intermodal_schema($pdo);
+            cidp_ensure_dryport_intermodal_schema($pdo, $force);
         }
+        @file_put_contents($stamp, (string)time());
     } catch (Throwable $e) {}
 }
 
@@ -596,7 +675,7 @@ function cfs_allocate_or_validate_rack(PDO $pdo, ?string $requested_rack, bool $
     }
 
     if (!$free) {
-        return ['ok' => false, 'code' => $parsed['code'], 'occupied_by' => $cur['pallet_sscc'], 'message' => 'Seluruh 144 slot rak Gudang CFS penuh (100% terisi).'];
+        return ['ok' => false, 'code' => $parsed['code'], 'occupied_by' => $cur['pallet_sscc'], 'message' => 'Area staging Gudang LCL penuh (100% terisi).'];
     }
 
     $newCode = sprintf('AISLE-%s-%02d-L%d', strtoupper($free['bagian']), (int)$free['blok'], (int)$free['rak']);
@@ -814,7 +893,7 @@ function yard_block_catalog(): array {
         'D'      => ['code' => 'D',      'name' => 'Blok D — Buffer Siding KA',    'zone' => 'BUFFER_RAIL', 'bays' => 10, 'rows' => 4, 'tiers' => 4, 'color' => 'purple',  'equipment' => 'RS-03 / RTG-05'],
         'E'      => ['code' => 'E',      'name' => 'Blok E — Karantina / Behandle','zone' => 'QUARANTINE',  'bays' => 6,  'rows' => 4, 'tiers' => 4, 'color' => 'rose',    'equipment' => 'RS-02'],
         'DG'     => ['code' => 'DG',     'name' => 'Blok DG — Hazard IMDG B3',     'zone' => 'DG_HAZARD',   'bays' => 4,  'rows' => 4, 'tiers' => 3, 'color' => 'red',     'equipment' => 'RS-02'],
-        'EMPTY'  => ['code' => 'EMPTY',  'name' => 'Blok Empty — Depo Kosong',     'zone' => 'EMPTY_DEPO',  'bays' => 6,  'rows' => 4, 'tiers' => 4, 'color' => 'slate',   'equipment' => 'RS-04'],
+        'EMPTY'  => ['code' => 'EMPTY',  'name' => 'Blok Empty — Depo Kosong',     'zone' => 'EMPTY_DEPO',  'bays' => 12, 'rows' => 4, 'tiers' => 4, 'color' => 'slate',   'equipment' => 'RS-04'],
         'REEFER' => ['code' => 'REEFER', 'name' => 'Blok Reefer — Cold Chain',     'zone' => 'REEFER_380V', 'bays' => 4,  'rows' => 4, 'tiers' => 3, 'color' => 'cyan',    'equipment' => 'RS-03'],
         'CFS'    => ['code' => 'CFS',    'name' => 'Gudang CFS — Rampa LCL (D1–D5)','zone' => 'CFS_WAREHOUSE','bays' => 5, 'rows' => 2, 'tiers' => 1, 'color' => 'amber',  'equipment' => 'FL-01 / FL-04'],
     ];
@@ -989,7 +1068,7 @@ function cidp_recommend_yard_slot(PDO $pdo, array $container, ?string $preferred
             $reasonParts[] = "Empty Reposition -> zona depot kosong (Blok EMPTY)";
         } elseif ($cargo === 'lcl') {
             $blk = 'CFS';
-            $reasonParts[] = "Kargo LCL konsolidasi -> Rampa Gudang CFS (stripping paralel ke rak palet)";
+            $reasonParts[] = "Kargo LCL konsolidasi -> Rampa D1–D5 Gudang CFS (bongkar langsung ke lantai staging LCL)";
         } elseif (strpos($size, '20') !== false) {
             $blk = 'B';
             $reasonParts[] = "Kontainer 20ft dry/impor -> Blok B";
@@ -1003,33 +1082,49 @@ function cidp_recommend_yard_slot(PDO $pdo, array $container, ?string $preferred
 
     $cat = yard_block_catalog();
     $cfg = $cat[$blk] ?? $cat['A'];
-    $maxBay  = min(10, max(4, (int)$cfg['bays']));
+    $maxBay  = min(10, max(3, (int)$cfg['bays']));
     $maxRow  = min(4, max(2, (int)$cfg['rows']));
-    $maxTier = min(4, max(2, (int)$cfg['tiers']));
+    $maxTier = ($blk === 'CFS') ? 1 : min(4, max(2, (int)$cfg['tiers']));
 
-    $tierOrder = ($weight >= 24000) ? range(1, $maxTier) : array_merge(range(1, $maxTier));
     if ($weight >= 24000) {
         $reasonParts[] = "berat ≥ 24t (prioritas Tier rendah agar stabil & minim CRP)";
     }
 
-    for ($tIdx = 0; $tIdx < count($tierOrder); $tIdx++) {
-        $t = $tierOrder[$tIdx];
-        for ($b = 1; $b <= $maxBay; $b++) {
-            for ($r = 1; $r <= $maxRow; $r++) {
-                $val = yard_validate_slot($pdo, $blk, $b, $r, $t, $ctrNo);
-                if ($val['ok'] && empty($val['gravity_warning'])) {
-                    return [
-                        'ok'     => true,
-                        'block'  => $val['block'],
-                        'bay'    => $val['bay'],
-                        'row'    => $val['row'],
-                        'tier'   => $val['tier'],
-                        'code'   => $val['code'],
-                        'reason' => implode('; ', $reasonParts) . " — slot {$val['code']} kosong & terbebas double-handling."
-                    ];
+    // Penumpukan vertikal Bay-per-Bay pada Bay 1..3 terlebih dahulu (agar langsung menumpuk T1->T2->T3 di 2D Matrix & 3D Digital Twin)
+    $primaryBays  = ($blk === 'CFS') ? range(1, $maxBay) : range(1, min(3, $maxBay));
+    $overflowBays = ($blk === 'CFS' || $maxBay <= 3) ? [] : range(4, $maxBay);
+    $stackCap     = ($blk === 'CFS') ? 1 : min($maxTier, 3);
+
+    $scanBays = static function (array $bays, int $tMin, int $tMax) use ($pdo, $blk, $maxRow, $ctrNo, $reasonParts): ?array {
+        foreach ($bays as $b) {
+            for ($t = $tMin; $t <= $tMax; $t++) {
+                for ($r = 1; $r <= $maxRow; $r++) {
+                    $val = yard_validate_slot($pdo, $blk, $b, $r, $t, $ctrNo);
+                    if ($val['ok'] && empty($val['gravity_warning'])) {
+                        return [
+                            'ok'     => true,
+                            'block'  => $val['block'],
+                            'bay'    => $val['bay'],
+                            'row'    => $val['row'],
+                            'tier'   => $val['tier'],
+                            'code'   => $val['code'],
+                            'reason' => implode('; ', $reasonParts) . " — slot {$val['code']} bertumpuk rapi & bebas bentrok."
+                        ];
+                    }
                 }
             }
         }
+        return null;
+    };
+
+    if ($hit = $scanBays($primaryBays, 1, $stackCap)) {
+        return $hit;
+    }
+    if ($maxTier >= 4 && ($hit = $scanBays($primaryBays, 4, $maxTier))) {
+        return $hit;
+    }
+    if (!empty($overflowBays) && ($hit = $scanBays($overflowBays, 1, $maxTier))) {
+        return $hit;
     }
 
     return [
@@ -1282,8 +1377,15 @@ function cidp_build_preadvice_seed(): array {
  * Kosongkan 100% isi di dalam terminal Dry Port & kembalikan seluruh kontainer/truk ke tahap awal Pre-Gate (di luar terminal).
  */
 function cidp_reset_all_to_pregate(PDO $pdo): array {
+    cidp_invalidate_schema_cache();
     if (function_exists('cidp_ensure_dryport_intermodal_schema')) {
-        cidp_ensure_dryport_intermodal_schema($pdo);
+        cidp_ensure_dryport_intermodal_schema($pdo, true);
+    }
+    if (function_exists('cidp_seed_200_pregate_reset')) {
+        $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('clean_200_pregate_reset_v1', '1', 'Reset penuh & 200 Pre-Advice semua proses siap operasional') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
+        return cidp_seed_200_pregate_reset($pdo);
+    }
+    if (function_exists('cidp_seed_intermodal_5flows')) {
         return cidp_seed_intermodal_5flows($pdo, false);
     }
     if (function_exists('cidp_ensure_gate_schema')) {
@@ -1361,8 +1463,8 @@ function cidp_reset_all_to_pregate(PDO $pdo): array {
 
     cidp_set_bcp_state(false, 'Terminal dikosongkan & dimulai dari awal (Pre-Gate).');
     @unlink(cidp_rate_cache_file());
-    if (function_exists('get_live_twin_state')) {
-        get_live_twin_state($pdo, true);
+    if (function_exists('cidp_invalidate_live_twin_cache')) {
+        cidp_invalidate_live_twin_cache();
     }
 
     return [
@@ -1391,9 +1493,14 @@ function cidp_default_block_operator_catalog(): array {
     ];
 }
 
-function cidp_ensure_block_operator_rules(PDO $pdo): void {
+function cidp_ensure_block_operator_rules(PDO $pdo, bool $force = false): void {
     static $done = false;
-    if ($done) return;
+    if (!$force && $done) return;
+    $stamp = cidp_schema_stamp_path('block_ops');
+    if (!$force && is_file($stamp) && (time() - (int)@filemtime($stamp)) < 600) {
+        $done = true;
+        return;
+    }
     $done = true;
     try {
         $pdo->exec("CREATE TABLE IF NOT EXISTS block_operator_assignments (
@@ -1408,6 +1515,7 @@ function cidp_ensure_block_operator_rules(PDO $pdo): void {
         foreach (cidp_default_block_operator_catalog() as $r) {
             $ins->execute([$r['block_code'], $r['zone_label'], $r['equipment_id'], $r['operator_name']]);
         }
+        @file_put_contents($stamp, (string)time());
     } catch (Throwable $e) {}
 }
 
@@ -1817,4 +1925,88 @@ function cidp_reefer_auto_plugin(PDO $pdo, string $ctrNo, array $opts = []): arr
         'operator_name'  => $opRf,
         'invoice_number' => $invPlug,
     ];
+}
+
+if (!function_exists('cidp_build_integration_bundle')) {
+    function cidp_build_integration_bundle(PDO $pdo, string $stFilter = 'ALL', string $dlqFilter = 'ACTIVE'): array {
+        $stNorm = strtoupper(trim($stFilter));
+        $dlqNorm = strtoupper(trim($dlqFilter));
+
+        if ($stNorm === 'ALL' || $stNorm === '') {
+            $paRows = $pdo->query("SELECT * FROM preadvice ORDER BY (status='HOLD_ANOMALY') DESC, (anomaly_code IS NOT NULL AND anomaly_code <> '' AND resolution_status='NONE') DESC, (status='SCHEDULED') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        } else {
+            $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE status = ? ORDER BY id ASC");
+            $stPa->execute([$stNorm]);
+            $paRows = $stPa->fetchAll(PDO::FETCH_ASSOC);
+        }
+        $apptsByCtr = [];
+        try {
+            $apSt = $pdo->query("SELECT appointment_code, container_number, truck_plate, slot_start, slot_end, gate_lane, status FROM truck_appointments WHERE status IN ('BOOKED','CHECKED_IN') ORDER BY id DESC LIMIT 300");
+            foreach ($apSt->fetchAll(PDO::FETCH_ASSOC) as $apR) {
+                $ck = strtoupper(trim((string)($apR['container_number'] ?? '')));
+                if ($ck !== '' && !isset($apptsByCtr[$ck])) {
+                    $apptsByCtr[$ck] = $apR;
+                }
+            }
+        } catch (Throwable $e) {}
+
+        $metaCache = [];
+        foreach ($paRows as &$rw) {
+            $ck = strtoupper(trim((string)($rw['container_number'] ?? '')));
+            $apInfo = ($ck !== '' && isset($apptsByCtr[$ck])) ? $apptsByCtr[$ck] : null;
+            $rw['appointment_code'] = $apInfo['appointment_code'] ?? null;
+            $rw['appt_status']      = $apInfo['status'] ?? null;
+            $rw['appt_gate_lane']   = $apInfo['gate_lane'] ?? null;
+            $rw['appt_slot_start']  = $apInfo['slot_start'] ?? null;
+            $rw['appt_slot_end']    = $apInfo['slot_end'] ?? null;
+
+            $ac = (string)($rw['anomaly_code'] ?? '');
+            if ($ac !== '') {
+                if (!isset($metaCache[$ac])) {
+                    $metaCache[$ac] = cidp_get_anomaly_meta($ac);
+                }
+                $rw['sop_reject']  = $metaCache[$ac]['sop_reject'] ?? null;
+                $rw['sop_resolve'] = $metaCache[$ac]['sop_resolve'] ?? null;
+            } else {
+                $rw['sop_reject']  = null;
+                $rw['sop_resolve'] = null;
+            }
+        }
+        unset($rw);
+
+        $dlqWhere = $dlqNorm === 'ALL' ? '1=1' : "status IN ('QUARANTINED','BUFFERED','RESOLVED','DISCARDED')";
+        $dlqRows = $pdo->query("SELECT id, event_id, event_type, source_device, reason, retry_count, status, anomaly_code, pre_gate_code, container_number, truck_plate, resolution_action, resolution_notes, ba_number, created_at, resolved_at FROM integration_dlq WHERE {$dlqWhere} ORDER BY (status IN ('QUARANTINED','BUFFERED')) DESC, id DESC LIMIT 100")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($dlqRows as &$dr) {
+            $ac = (string)($dr['anomaly_code'] ?? '');
+            if ($ac !== '' && !isset($metaCache[$ac])) {
+                $metaCache[$ac] = cidp_get_anomaly_meta($ac);
+            }
+            $meta = ($ac !== '') ? ($metaCache[$ac] ?? null) : null;
+            $dr['anomaly_title'] = $meta['anomaly_title'] ?? null;
+            $dr['human_reason']  = cidp_humanize_integration_error((string)($dr['reason'] ?? ''));
+            $dr['sop_reject']    = $meta['sop_reject'] ?? 'Tolak Transaksi & Terbitkan Berita Acara Penolakan Gate (Turn-Back Slip).';
+            $dr['sop_resolve']   = $meta['sop_resolve'] ?? 'Verifikasi Koreksi Dokumen / Otorisasi Supervisor & Proses Ulang Transaksi.';
+        }
+        unset($dr);
+
+        $bcpState   = cidp_get_bcp_state($pdo);
+        $dlqOpenCnt = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status='QUARANTINED'")->fetchColumn();
+        return [
+            'success' => true,
+            'stats' => [
+                'outside_scheduled'  => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='SCHEDULED'")->fetchColumn(),
+                'arrived'            => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='ARRIVED'")->fetchColumn(),
+                'containers_in_yard' => (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status='in_yard'")->fetchColumn(),
+                'events_logged'      => (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn(),
+                'dlq_open'           => $dlqOpenCnt,
+                'dlq_buffered'       => (int)($bcpState['buffered_count'] ?? 0),
+                'bcp'                => $bcpState
+            ],
+            'preadvice'    => $paRows,
+            'dlq'          => $dlqRows,
+            'dlq_open'     => $dlqOpenCnt,
+            'dlq_buffered' => (int)($bcpState['buffered_count'] ?? 0),
+            'bcp'          => $bcpState,
+        ];
+    }
 }

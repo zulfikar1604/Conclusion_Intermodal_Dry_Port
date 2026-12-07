@@ -67,6 +67,15 @@ function cidp_ensure_gate_schema(PDO $pdo): void {
         if (!in_array('gate_out_lane', $cols, true)) {
             $pdo->exec("ALTER TABLE trucks ADD COLUMN gate_out_lane VARCHAR(20) NULL DEFAULT NULL AFTER gate_lane");
         }
+        if (!in_array('gate_out_approved', $cols, true)) {
+            $pdo->exec("ALTER TABLE trucks ADD COLUMN gate_out_approved TINYINT(1) NOT NULL DEFAULT 0 AFTER gate_out_lane");
+        }
+        if (!in_array('gate_out_approved_by', $cols, true)) {
+            $pdo->exec("ALTER TABLE trucks ADD COLUMN gate_out_approved_by VARCHAR(100) NULL DEFAULT NULL AFTER gate_out_approved");
+        }
+        if (!in_array('gate_out_approved_at', $cols, true)) {
+            $pdo->exec("ALTER TABLE trucks ADD COLUMN gate_out_approved_at DATETIME NULL DEFAULT NULL AFTER gate_out_approved_by");
+        }
     } catch (Exception $e) {
         // Silently degrade if DB lacks ALTER privileges; runtime still uses catalog mapping
     }
@@ -129,8 +138,8 @@ function cidp_normalize_gate_lane(?string $raw, string $direction = 'IN'): strin
  */
 function cidp_pick_gate_lane(PDO $pdo, string $direction = 'IN', array $ctx = []): string {
     $dir = strtoupper($direction) === 'OUT' ? 'OUT' : 'IN';
-    $explicit = trim((string)($ctx['lane'] ?? $ctx['gate_lane'] ?? $ctx['lane_id'] ?? ''));
-    if ($explicit !== '') {
+    $explicit = strtoupper(trim((string)($ctx['lane'] ?? $ctx['gate_lane'] ?? $ctx['lane_id'] ?? '')));
+    if ($explicit !== '' && $explicit !== 'AUTO') {
         $norm = cidp_normalize_gate_lane($explicit, $dir);
         $catalog = cidp_gate_lane_catalog();
         if (isset($catalog[$norm]) && $catalog[$norm]['direction'] === $dir) {
@@ -142,39 +151,64 @@ function cidp_pick_gate_lane(PDO $pdo, string $direction = 'IN', array $ctx = []
     $block = strtoupper(trim((string)($ctx['block'] ?? $ctx['target_block'] ?? '')));
     $job   = strtolower(trim((string)($ctx['job_type'] ?? 'drop_off')));
 
-    // Gather currently occupied lanes at_gate so concurrent trucks spread naturally across lanes
-    $busy = [];
+    // Hitung beban lajur aktif (at_gate / in_yard / loading) + riwayat terbaru agar truk menyebar merata ke IN-01..06 & OUT-01..04
+    $load = [];
+    $lastUsed = '';
     try {
-        $stmt = $pdo->query("SELECT gate_lane FROM trucks WHERE status = 'at_gate' AND gate_lane IS NOT NULL");
-        foreach ($stmt->fetchAll(PDO::FETCH_COLUMN) as $bLane) {
-            $busy[$bLane] = true;
+        if ($dir === 'IN') {
+            $stmt = $pdo->query("SELECT gate_lane FROM trucks WHERE status IN ('at_gate','in_yard','loading') AND gate_lane IS NOT NULL ORDER BY id DESC LIMIT 24");
+            $rows = $stmt->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($rows as $idx => $bLane) {
+                $n = cidp_normalize_gate_lane((string)$bLane, 'IN');
+                if ($idx === 0) $lastUsed = $n;
+                $load[$n] = ($load[$n] ?? 0) + 1;
+            }
+        } else {
+            $stmt = $pdo->query("SELECT gate_out_lane FROM trucks WHERE (status = 'at_gate' OR (status = 'gate_out' AND gate_out_time >= DATE_SUB(NOW(), INTERVAL 3 MINUTE))) AND gate_out_lane IS NOT NULL ORDER BY id DESC LIMIT 16");
+            $rows = $stmt->fetchAll(PDO::FETCH_COLUMN);
+            foreach ($rows as $idx => $bLane) {
+                $n = cidp_normalize_gate_lane((string)$bLane, 'OUT');
+                if ($idx === 0) $lastUsed = $n;
+                $load[$n] = ($load[$n] ?? 0) + 1;
+            }
         }
     } catch (Exception $e) {}
 
-    if ($dir === 'IN') {
-        if ($cargo === 'reefer' || $cargo === 'dg' || in_array($block, ['REEFER', 'R', 'E', 'DG'], true)) {
-            return 'IN-06';
-        }
-        $candidates = ($job === 'pick_up' || $cargo === 'empty' || $block === 'EMPTY')
-            ? ['IN-04', 'IN-05', 'IN-03']
-            : ['IN-01', 'IN-02', 'IN-03', 'IN-04'];
+    $pickLeastLoaded = static function (array $candidates) use ($load, $lastUsed): string {
+        $best = $candidates[0];
+        $bestScore = PHP_INT_MAX;
         foreach ($candidates as $cand) {
-            if (empty($busy[$cand])) {
-                return $cand;
+            $score = (($load[$cand] ?? 0) * 10) + ($cand === $lastUsed ? 3 : 0);
+            if ($score < $bestScore) {
+                $bestScore = $score;
+                $best = $cand;
             }
         }
-        return $candidates[0];
+        return $best;
+    };
+
+    if ($dir === 'IN') {
+        if ($cargo === 'reefer' || $cargo === 'dg' || in_array($block, ['REEFER', 'R', 'E', 'DG'], true)) {
+            return $pickLeastLoaded(['IN-06', 'IN-05', 'IN-04', 'IN-03']);
+        }
+        if ($cargo === 'lcl' || $block === 'CFS') {
+            return $pickLeastLoaded(['IN-02', 'IN-03', 'IN-01', 'IN-04', 'IN-05']);
+        }
+        $candidates = ($job === 'pick_up' || $cargo === 'empty' || $block === 'EMPTY')
+            ? ['IN-04', 'IN-05', 'IN-03', 'IN-02', 'IN-01', 'IN-06']
+            : ['IN-01', 'IN-02', 'IN-03', 'IN-04', 'IN-05', 'IN-06'];
+        return $pickLeastLoaded($candidates);
     }
 
-    // Outbound lane selection
+    // Outbound lane selection (terdistribusi otomatis ke OUT-01..04)
     if ($cargo === 'reefer' || $cargo === 'dg' || in_array($block, ['REEFER', 'R', 'E', 'DG'], true)) {
-        return 'OUT-04';
+        return $pickLeastLoaded(['OUT-04', 'OUT-01', 'OUT-02', 'OUT-03']);
     }
     if ($job === 'drop_off' && !empty($ctx['empty_chassis_out'])) {
-        return 'OUT-03';
+        return $pickLeastLoaded(['OUT-03', 'OUT-04', 'OUT-01', 'OUT-02']);
     }
-    $outCandidates = ($job === 'pick_up') ? ['OUT-01', 'OUT-02', 'OUT-04'] : ['OUT-03', 'OUT-02', 'OUT-01'];
-    return $outCandidates[0];
+    $outCandidates = ($job === 'pick_up') ? ['OUT-01', 'OUT-02', 'OUT-04', 'OUT-03'] : ['OUT-03', 'OUT-04', 'OUT-02', 'OUT-01'];
+    return $pickLeastLoaded($outCandidates);
 }
 
 /**
@@ -205,13 +239,50 @@ function cidp_build_gate_twin_state(PDO $pdo, array $trucks, array $recent_event
     $primaryContainer = null;
     $primaryWeight = 0.0;
 
-    // 1. Bind active trucks at_gate into their designated IN lane
+    // 1. Bind active trucks at_gate into their designated IN or OUT holding lane
     $atGateFallbackIdx = 0;
     $inCodes = ['IN-01', 'IN-02', 'IN-03', 'IN-04', 'IN-05', 'IN-06'];
+    $outCodes = ['OUT-01', 'OUT-02', 'OUT-03', 'OUT-04'];
     foreach ($trucks as $trk) {
         if (($trk['status'] ?? '') !== 'at_gate') {
             continue;
         }
+        $destTxt = (string)($trk['destination'] ?? '');
+        $outRaw  = trim((string)($trk['assigned_out_lane'] ?? $trk['gate_out_lane'] ?? ''));
+        $isWaitOut = !empty($trk['is_waiting_gate_out'])
+            || stripos($destTxt, 'Gate-Out') !== false
+            || stripos($destTxt, 'Siap Out') !== false
+            || stripos($destTxt, 'Selesai') !== false
+            || $outRaw !== '';
+
+        $wKg = (float)($trk['weight_gross'] ?? 0);
+        if ($isWaitOut) {
+            if ($outRaw === '') {
+                $jobT = strtolower((string)($trk['job_type'] ?? 'drop_off'));
+                $outRaw = ($jobT === 'drop_off' && empty($trk['container_number']))
+                    ? 'OUT-03'
+                    : (stripos($destTxt, 'LCL') !== false ? 'OUT-02' : 'OUT-01');
+            }
+            $outLane = cidp_normalize_gate_lane($outRaw, 'OUT');
+            if ($lanes[$outLane]['truck_plate'] !== null) {
+                foreach ($outCodes as $altOut) {
+                    if ($lanes[$altOut]['truck_plate'] === null) {
+                        $outLane = $altOut;
+                        break;
+                    }
+                }
+            }
+            // Outbound holding bay: keep barrier CLOSED until Trigger Gate-Out (GATE_OUT) fires
+            $lanes[$outLane]['barrier']          = 'CLOSED';
+            $lanes[$outLane]['status']           = 'WAITING';
+            $lanes[$outLane]['truck_plate']      = $trk['license_plate'] ?? null;
+            $lanes[$outLane]['container_number'] = $trk['container_number'] ?? null;
+            $lanes[$outLane]['weight_kg']        = $wKg > 0 ? $wKg : 12000.0;
+            $lanes[$outLane]['ocr_confidence']   = 'READY OUT';
+            $lanes[$outLane]['last_event_at']    = $trk['gate_in_time'] ?? date('Y-m-d H:i:s');
+            continue;
+        }
+
         $rawLane = $trk['gate_lane'] ?? '';
         $laneCode = $rawLane !== ''
             ? cidp_normalize_gate_lane($rawLane, 'IN')
@@ -227,12 +298,12 @@ function cidp_build_gate_twin_state(PDO $pdo, array $trucks, array $recent_event
             }
         }
 
-        $wKg = (float)($trk['weight_gross'] ?? 34850.0);
+        $inWKg = $wKg > 0 ? $wKg : 34850.0;
         $lanes[$laneCode]['barrier']          = 'OPEN';
         $lanes[$laneCode]['status']           = 'ACTIVE';
         $lanes[$laneCode]['truck_plate']      = $trk['license_plate'] ?? null;
         $lanes[$laneCode]['container_number'] = $trk['container_number'] ?? null;
-        $lanes[$laneCode]['weight_kg']        = $wKg;
+        $lanes[$laneCode]['weight_kg']        = $inWKg;
         $lanes[$laneCode]['ocr_confidence']   = '99.4%';
         $lanes[$laneCode]['last_event_at']    = $trk['gate_in_time'] ?? date('Y-m-d H:i:s');
         $activeInLanes[$laneCode] = true;
@@ -240,15 +311,20 @@ function cidp_build_gate_twin_state(PDO $pdo, array $trucks, array $recent_event
         if ($primaryPlate === null) {
             $primaryPlate     = $trk['license_plate'] ?? null;
             $primaryContainer = $trk['container_number'] ?? null;
-            $primaryWeight    = $wKg;
+            $primaryWeight    = $inWKg;
         }
     }
 
     // 2. Bind recent gate events (<= 18s) to open individual IN/OUT lane barriers
     foreach ($recent_events as $ev) {
         $evType = strtoupper((string)($ev['event_type'] ?? ''));
-        $evTs   = strtotime($ev['created_at'] ?? 'now');
-        $isFresh = ($now_ts - $evTs) <= 18;
+        if (isset($ev['age_sec']) && is_numeric($ev['age_sec'])) {
+            $ageSec = (int)$ev['age_sec'];
+            $isFresh = ($ageSec >= -5 && $ageSec <= 18);
+        } else {
+            $evTs = strtotime($ev['created_at'] ?? 'now');
+            $isFresh = ($now_ts - $evTs) <= 18;
+        }
         if (!$isFresh) {
             continue;
         }

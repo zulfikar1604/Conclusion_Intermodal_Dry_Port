@@ -110,13 +110,6 @@
                 break;
 
             case 'trucking':
-                rename('Appointment Slot Kedatangan & Penjemputan Truk', 'Jadwal Truk', 'h2, h3');
-                hideCopy('Perusahaan trucking wajib memesan jendela waktu');
-                hideCopy('Truk Eksternal (Highway) • Head Truck Langsir Internal');
-                hideCopy('Klik baris untuk detail milestone');
-                hideCopy('Status awal scheduled');
-                hideCopy('Status awal');
-                rename('Manajemen Trucking & Armada Langsir', 'Armada Truk', 'h1, h2');
                 rename('Kronologi Milestone Pergerakan Truk', 'Riwayat Perjalanan', 'h4');
                 hideCopy('Aksi Pintas Lintas Modul:');
                 break;

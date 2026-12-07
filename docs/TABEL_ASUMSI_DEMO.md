@@ -14,7 +14,7 @@ Dokumen ini menjadi **satu-satunya acuan angka, tarif, kapasitas, dan data conto
 | Kapasitas lapangan penumpukan (Yard) | **12.500 TEU** | Asumsi demo perhitungan persentase okupansi di dashboard |
 | Lajur gerbang (Gate) | **6 Masuk (IN-01..06) / 4 Keluar (OUT-01..04)** | Asumsi demo pembagian jalur pada halaman Gate |
 | Kapasitas jembatan timbang | **80 Ton** (rentang validasi ekspor VGM **3.000 – 38.000 kg**) | Asumsi demo validasi berat kontainer |
-| Gudang konsolidasi (CFS LCL) | **5 Rampa (D1–D5) & 144 slot rak (AISLE-A s.d. F)** | Asumsi demo sesuai tabel `master_lokasi` |
+| Gudang konsolidasi (CFS LCL) | **5 Pintu Rampa langsung (D1–D5)** *(tanpa layout rak bertumpuk)* | Asumsi demo operasional CFS bongkar/ambil langsung |
 | Area pendingin (Reefer) | **300 plug (kapasitas desain skenario)** | Asumsi demo pada KPI dashboard |
 | Stok awal siklus demo | **135 kontainer** (112 Pre-Gate + 18 Empty Depot + 5 Aktif Yard) | Data contoh terstruktur yang berputar ulang otomatis |
 
@@ -53,8 +53,8 @@ Agar seluruh dokumen dan presentasi tidak menggunakan nomor yang berbeda-beda, g
 
 ### Urutan Keputusan Operasional Baku (`MSKU9182374`)
 
-1. **Pre-Advice & Appointment:** Data `MSKU9182374` tercatat berstatus *Expected* sebelum truk pengantar tiba di gerbang.
-2. **Gate-In Pengantar & Timbang:** Truk `B 9481 UEK` masuk membawa `MSKU9182374`, dicatat berat dan kondisi fisiknya (EIR masuk).
+1. **Pre-Advice & Booking:** Data `MSKU9182374` tercatat berstatus *Expected* sebelum truk pengantar tiba, lengkap dengan Tiket Barcode Gate Pass dan pantauan di **Milestone Truk**.
+2. **Kamera Barcode Gate-In (1x):** Truk `B 9481 UEK` memindai barcode tiket di Kamera Gate (`IN-01..06`), berat & EIR tercatat, tiket terkunci agar tidak bisa discan masuk ulang, dan biaya `[SRV-GATE-IN]` (`Rp 50.000 + PPN`) otomatis lunas di Odoo.
 3. **Penempatan Yard / CFS:** Sistem menyarankan slot yard (Blok A/B; atau area khusus bila Reefer/Jalur Merah). Setelah alat berat menurunkan kontainer (*Lift-Off*), truk pengantar `B 9481 UEK` **langsung keluar sebagai chassis kosong**.
 4. **Bea Cukai & D/O:** Status kepabeanan diproses (Jalur Hijau $\to$ **SPPB terbit**; bila Jalur Merah $\to$ ditahan untuk pemeriksaan fisik terlebih dahulu) dan pelayaran menerbitkan **D/O Released**.
 5. **Pembayaran (Billing):** Biaya handling, timbang, dan penumpukan (bila melewati *free time* 5 hari) dilunasi.

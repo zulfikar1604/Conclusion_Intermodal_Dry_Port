@@ -109,7 +109,7 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 text-xs shrink-0">
-            <a href="dashboard.php?page=gate#gateTriggerSection" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold transition flex items-center gap-1.5">
+            <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-3 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold transition flex items-center gap-1.5">
                 <i class="fa-solid fa-archway text-[#0170b9]"></i>
                 <span>Gate-In / Out</span>
             </a>
@@ -325,9 +325,10 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
                         </td>
                         <td class="py-2.5 px-3 font-bold text-slate-800"><?= htmlspecialchars($ec['shipping_line'] ?: '-') ?></td>
                         <td class="py-2.5 px-3 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($slotTxt) ?></td>
-                        <td class="py-2.5 px-3">
+                        <td class="py-2.5 px-3 whitespace-nowrap">
                             <span class="px-2 py-0.5 rounded-full text-[10px] font-extrabold border <?= $stBadge[0] ?>"><?= $stBadge[1] ?></span>
                             <div class="text-[10px] text-slate-500 mt-0.5"><?= $gradeLbl ?></div>
+                            <div class="text-[9.5px] font-mono text-slate-400 mt-0.5">Masuk: <?= !empty($ec['gate_in_time']) ? date('d/m H:i:s', strtotime($ec['gate_in_time'])) . ' WIB' : (!empty($ec['created_at']) ? date('d/m H:i:s', strtotime($ec['created_at'])) . ' WIB' : '-') ?></div>
                         </td>
                         <td class="py-2.5 px-3">
                             <div class="font-mono text-[11px] font-bold text-slate-700"><?= htmlspecialchars($ec['booking_bl_number'] ?: '-') ?></div>
@@ -339,16 +340,16 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
                                     Selesai Cuci/Repair &rarr;
                                 </button>
                             <?php elseif ($fKey === 'RESERVED'): ?>
-                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white text-[10.5px] font-bold inline-block">
-                                    Jemput di Gate &rarr;
+                                <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white text-[10.5px] font-bold inline-block">
+                                    Scan Masuk Jemput &rarr;
                                 </a>
                             <?php elseif ($fKey === 'AVAILABLE'): ?>
                                 <a href="#sectionRelease" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 text-[10.5px] font-bold inline-block">
                                     Siap Dipakai Ekspor
                                 </a>
                             <?php elseif ($stRaw === 'expected'): ?>
-                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10.5px] font-bold inline-block">
-                                    Gate-In Masuk &rarr;
+                                <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-2.5 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-800 border border-sky-200 text-[10.5px] font-bold inline-block">
+                                    Scan Gate-In &rarr;
                                 </a>
                             <?php else: ?>
                                 <span class="text-[10.5px] text-slate-400 font-semibold">Selesai</span>
@@ -404,8 +405,8 @@ $url_tab     = trim((string)($_GET['tab'] ?? ''));
                                     Alokasi Box (FIFO) &rarr;
                                 </button>
                             <?php else: ?>
-                                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[10.5px] inline-block">
-                                    Siap Dijemput &rarr;
+                                <a href="dashboard.php?page=gate#gateBarcodeScannerPanel" class="px-2.5 py-1 rounded-lg bg-emerald-100 text-emerald-800 font-bold text-[10.5px] inline-block">
+                                    Siap Dijemput di Gate &rarr;
                                 </a>
                             <?php endif; ?>
                         </div>

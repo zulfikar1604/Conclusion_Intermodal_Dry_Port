@@ -12,11 +12,22 @@ header('Content-Type: application/json; charset=utf-8');
 header('Cache-Control: no-cache, no-store, must-revalidate');
 
 require_once __DIR__ . '/../config/rbac.php';
+if (function_exists('cidp_current_role')) { cidp_current_role(); }
+if (session_status() === PHP_SESSION_ACTIVE) { @session_write_close(); }
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
 global $pdo;
 ensure_integration_schema($pdo);
+
+if (!function_exists('sim_attach_bundle')) {
+function sim_attach_bundle(PDO $pdo, array $payload): string {
+    if (!empty($_GET['with_bundle']) && empty($GLOBALS['__cidp_sim_internal']) && function_exists('cidp_build_integration_bundle')) {
+        $payload['bundle'] = cidp_build_integration_bundle($pdo, (string)($_GET['bundle_status'] ?? 'ALL'));
+    }
+    return json_encode($payload, JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+}
+}
 
 $action = $_GET['action'] ?? ($_POST['action'] ?? 'status');
 $step_id = (int)($_GET['step_id'] ?? ($_POST['step_id'] ?? 1));
@@ -33,6 +44,7 @@ function post_local_event($event_type, $payload, $source = 'EDGE-SIMULATOR', ?st
         'signature_hmac'   => $override_hmac !== null ? $override_hmac : $env['signature_hmac'],
         'oauth_context'    => $env['oauth_context'],
         'enforce_security' => true,
+        'defer_twin_refresh' => true,
         'payload'          => $payload
     ], $extra);
     ob_start();
@@ -222,14 +234,14 @@ switch ($action) {
                 exit;
         }
 
-        echo json_encode([
+        echo sim_attach_bundle($pdo, [
             'success' => (bool)($res['success'] ?? false),
             'step_executed' => $step_id,
             'pre_gate_code' => $pre['pre_gate_code'],
             'truck_plate' => $plate,
             'container_number' => $cn,
             'result' => $res
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ]);
         break;
 
     case 'move_equipment':
@@ -267,21 +279,23 @@ switch ($action) {
         for ($i = 1; $i <= 6; $i++) {
             $_GET['step_id'] = $i;
             $_GET['action'] = 'step';
+            $GLOBALS['__cidp_sim_internal'] = true;
             ob_start();
             $action = 'step';
             $step_id = $i;
             $sim_code = $first['pre_gate_code'];
             include __FILE__;
             $out = ob_get_clean();
+            $GLOBALS['__cidp_sim_internal'] = false;
             $decoded = @json_decode($out, true);
             $results[] = $decoded;
             if (!($decoded['success'] ?? false)) break; // error -> DLQ, hentikan siklus truk ini
         }
-        echo json_encode([
+        echo sim_attach_bundle($pdo, [
             'success' => true,
             'message' => 'Siklus operasional untuk ' . $first['truck_plate'] . ' / ' . $first['container_number'] . ' dieksekusi.',
             'steps' => $results
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ]);
         break;
 
     case 'activity':
@@ -401,7 +415,7 @@ switch ($action) {
                         $pal = $anyInRack['pallet_sscc'];
                     }
                 }
-                if (!$pal) $fail('Tidak ada palet di rak CFS.');
+                if (!$pal) $fail('Tidak ada kargo LCL siap ambil di Gudang CFS.');
                 $run('CFS_PALLET_DISPATCH', ['pallet_sscc' => $pal], 'CFS-FORKLIFT-GATE');
                 break;
 
@@ -479,13 +493,13 @@ switch ($action) {
         }
         $ok = !in_array(false, array_column($steps, 'success'), true);
         $lastStep = !empty($steps) ? $steps[count($steps) - 1]['result'] : null;
-        echo json_encode([
+        echo sim_attach_bundle($pdo, [
             'success'  => $ok,
             'activity' => $type,
             'message'  => $lastStep['message'] ?? ('Aktivitas ' . $type . ' dieksekusi'),
             'result'   => $lastStep,
             'steps'    => $steps
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        ]);
         break;
 
     case 'trigger_anomaly':
@@ -522,14 +536,14 @@ switch ($action) {
                 exit;
             }
             $res = post_local_event('TRUCK_GATE_OUT', ['container_number' => $c['container_number']], 'GATE-OUT-LANE-01');
-            echo json_encode([
+            echo sim_attach_bundle($pdo, [
                 'success'          => false,
                 'anomaly_triggered'=> true,
                 'anomaly_code'     => 'GATE_OUT_INTERLOCK_BLOCK',
                 'container_number' => $c['container_number'],
                 'message'          => $res['error'] ?? 'Interlock Gate-Out mengunci palang keluar.',
                 'result'           => $res
-            ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+            ]);
             break;
         }
 
@@ -615,7 +629,7 @@ switch ($action) {
             ], 'GATE-IN-LANE-01');
         }
 
-        echo json_encode([
+        echo sim_attach_bundle($pdo, [
             'success'           => false,
             'anomaly_triggered' => true,
             'anomaly_code'      => $targetAnomCode,
@@ -624,7 +638,7 @@ switch ($action) {
             'container_number'  => $cn,
             'message'           => $res['error'] ?? ('Anomali ' . $targetAnomCode . ' terdeteksi oleh sensor & ditahan oleh Interlock.'),
             'result'            => $res
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        ]);
         break;
 
     case 'send_unregistered':
@@ -633,7 +647,7 @@ switch ($action) {
             'truck_plate' => 'B 0000 XXX',
             'container_number' => 'TEMU123456' . iso6346_check_digit('TEMU123456')
         ], 'GATE-IN-LANE-01');
-        echo json_encode(['success' => false, 'expected' => 'REJECTED_TO_DLQ', 'result' => $res], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        echo sim_attach_bundle($pdo, ['success' => false, 'expected' => 'REJECTED_TO_DLQ', 'result' => $res]);
         break;
 
     case 'tamper_test':
@@ -642,13 +656,13 @@ switch ($action) {
         $tampered_payload = ['truck_plate' => 'B 1137 KFA', 'container_number' => 'MSCU9180379', 'weight_gross' => 20000.0];
         $orig_sig = oauth_compute_payload_hmac('cidp-edge-gate-01', 'TRUCK_WEIGHBRIDGE', $orig_payload, '');
         $res = post_local_event('TRUCK_WEIGHBRIDGE', $tampered_payload, 'MITM-ATTACKER-PROXY', 'cidp-edge-gate-01', $orig_sig);
-        echo json_encode(['success' => false, 'expected' => 'HMAC_SIGNATURE_MISMATCH_401', 'result' => $res], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        echo sim_attach_bundle($pdo, ['success' => false, 'expected' => 'HMAC_SIGNATURE_MISMATCH_401', 'result' => $res]);
         break;
 
     case 'scope_violation_test':
         // Uji Least Privilege Scope (Slide 7): Perangkat Timbangan (cidp-edge-gate-01) mencoba menembak pelunasan tagihan PAYMENT_SETTLED
         $res = post_local_event('PAYMENT_SETTLED', ['container_number' => 'MSCU9180379'], 'COMPROMISED-GATE-PC', 'cidp-edge-gate-01');
-        echo json_encode(['success' => false, 'expected' => 'INSUFFICIENT_SCOPE_403', 'result' => $res], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES);
+        echo sim_attach_bundle($pdo, ['success' => false, 'expected' => 'INSUFFICIENT_SCOPE_403', 'result' => $res]);
         break;
 
     case 'surge_test':
@@ -691,7 +705,7 @@ switch ($action) {
             }
         }
         $elapsedMs = round((microtime(true) - $t0) * 1000, 1);
-        echo json_encode([
+        echo sim_attach_bundle($pdo, [
             'success'           => true,
             'expected'          => 'SURGE_BACKPRESSURE_HANDLED',
             'burst_total'       => $burstTotal,
@@ -703,7 +717,7 @@ switch ($action) {
             'bcp'               => cidp_get_bcp_state($pdo),
             'samples'           => $sampleEvents,
             'message'           => "Uji lonjakan {$burstTotal} transaksi selesai dalam {$elapsedMs} ms: {$processed} diproses langsung, {$buffered} diamankan ke Edge Backpressure Buffer, 0 data hilang."
-        ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
+        ]);
         break;
 
     case 'reset':

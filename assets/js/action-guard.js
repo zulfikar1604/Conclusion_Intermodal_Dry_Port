@@ -566,6 +566,20 @@
      * 2) Menjalankan request API secara asinkron
      * 3) Memperbarui isi tabel/halaman di tempat (Zero Page Reload & kunci posisi scroll!)
      */
+    function notifyTwinSync(reason) {
+        const ts = String(Date.now());
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                if (!window._cidpTwinSyncBc) window._cidpTwinSyncBc = new BroadcastChannel('cidp_twin_sync');
+                window._cidpTwinSyncBc.postMessage({ type: 'twin_sync', reason: String(reason || 'action'), ts: Date.now() });
+            }
+        } catch (e) {}
+        try {
+            localStorage.setItem('cidp_twin_sync_pulse', ts + ':' + String(reason || 'action'));
+        } catch (e) {}
+    }
+    window.cidpNotifyTwinSync = notifyTwinSync;
+
     window.cidpTriggerAction = async function (opts) {
         const cfg = opts || {};
         const ok = await window.cidpConfirm({
@@ -593,6 +607,10 @@
                 window.cidpToast(cfg.errorTitle || 'Ditolak Aturan Bisnis', data.message || 'Validasi gagal.', 'error');
                 return { success: false, data: data };
             }
+            if (data.odoo_sync_queued) {
+                fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' }).catch(() => {});
+            }
+            notifyTwinSync('api_action');
             await window.cidpSoftRefreshContent({
                 title: cfg.successTitle || 'Sinyal Berhasil Diproses',
                 message: data.message || 'Status diperbarui tanpa refresh halaman.',
@@ -707,6 +725,7 @@
             }
 
             const htmlText = await res.text();
+            notifyTwinSync('form_submit');
             const swapped = window.cidpApplyHtmlSnapshot(htmlText, {
                 actionUrl: actionUrl,
                 submitter: submitter

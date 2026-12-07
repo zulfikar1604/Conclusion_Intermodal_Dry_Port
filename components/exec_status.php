@@ -20,6 +20,31 @@ $__yard_cap = 12500; // Kapasitas desain stacking yard (TEU) — sama dengan api
 
 if (isset($pdo) && $pdo instanceof PDO) {
     try {
+        // 0) Smart E-Seal Tamper / Putus Kawat (JT701)
+        $nSeal = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status <> 'gate_out' AND UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%'")->fetchColumn();
+        if ($nSeal > 0) {
+            $__alerts[] = [
+                'sev'   => 'critical',
+                'count' => $nSeal,
+                'label' => $__en ? 'E-Seal tamper / wire-cut alerts' : 'alarm E-Seal putus kawat (JT701)',
+                'icon'  => 'fa-shield-virus',
+                'href'  => 'dashboard.php?page=customs#sectionEsealHardware',
+            ];
+        }
+
+        // 0b) Interlock Anomali Pre-Advice & Antrean DLQ
+        $nPreHold = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status = 'HOLD_ANOMALY'")->fetchColumn();
+        $nDlq     = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
+        if (($nPreHold + $nDlq) > 0) {
+            $__alerts[] = [
+                'sev'   => $nPreHold > 0 ? 'high' : 'medium',
+                'count' => $nPreHold + $nDlq,
+                'label' => $__en ? 'Pre-Advice holds / DLQ items' : 'anomali Pre-Advice / DLQ',
+                'icon'  => 'fa-triangle-exclamation',
+                'href'  => 'dashboard.php?page=integration',
+            ];
+        }
+
         // 1) Hold Bea Cukai
         $n = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status NOT IN ('gate_out','expected') AND customs_status IN ('DOC_HOLD','RED_LANE_CHECK')")->fetchColumn();
         if ($n > 0) {

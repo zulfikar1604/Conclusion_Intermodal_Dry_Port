@@ -1,4 +1,8 @@
 <?php
+// Enforce real-time Western Indonesian Time (WIB / UTC+7) across all PHP & DB logs
+if (function_exists('date_default_timezone_set')) {
+    @date_default_timezone_set('Asia/Jakarta');
+}
 // =============================================================================
 // FILE: config/connection.php
 // FUNGSI: Auto-Switch Koneksi MySQL (XAMPP Lokal vs Hosting InfinityFree)
@@ -17,7 +21,7 @@ $__localEnv = file_exists($__localEnvFile) ? (array)(include $__localEnvFile) : 
 
 if ($isLocalhost) {
     // 1. MODE LOKAL / LAN HOTSPOT (XAMPP)
-    $host = $__localEnv['DB_HOST'] ?? (getenv('CIDP_DB_HOST') ?: 'localhost');
+    $host = $__localEnv['DB_HOST'] ?? (getenv('CIDP_DB_HOST') ?: '127.0.0.1');
     $user = $__localEnv['DB_USER'] ?? (getenv('CIDP_DB_USER') ?: 'root');
     $pass = $__localEnv['DB_PASS'] ?? (getenv('CIDP_DB_PASS') ?: '');
     $db   = $__localEnv['DB_NAME'] ?? (getenv('CIDP_DB_NAME') ?: 'cidp_yms');
@@ -35,6 +39,7 @@ try {
         PDO::ATTR_ERRMODE => PDO::ERRMODE_EXCEPTION,
         PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
     ]);
+    try { $pdo->exec("SET time_zone = '+07:00'"); } catch (Throwable $tzEx) {}
 } catch (PDOException $e) {
     if ($isLocalhost) {
         // Fallback jika di XAMPP lokal database bernama 'cidp'
@@ -44,6 +49,7 @@ try {
                 PDO::ATTR_DEFAULT_FETCH_MODE => PDO::FETCH_ASSOC
             ]);
             $db = 'cidp';
+            try { $pdo->exec("SET time_zone = '+07:00'"); } catch (Throwable $tzEx) {}
         } catch (PDOException $e2) {
             $e = $e2;
         }
@@ -62,8 +68,8 @@ try {
     }
 }
 
-// Inisialisasi koneksi MySQLi untuk kompatibilitas skrip mysqli_query($conn, ...)
-if (!isset($conn) || !$conn) {
+// Koneksi MySQLi lazy/opsional (hanya dibuka jika konstanta CIDP_NEED_MYSQLI diaktifkan)
+if ((!isset($conn) || !$conn) && defined('CIDP_NEED_MYSQLI') && CIDP_NEED_MYSQLI === true) {
     try {
         $conn = @mysqli_connect($host, $user, $pass, $db);
         if (!$conn && $isLocalhost) {
@@ -71,10 +77,13 @@ if (!isset($conn) || !$conn) {
         }
         if ($conn) {
             mysqli_set_charset($conn, 'utf8mb4');
+            @mysqli_query($conn, "SET time_zone = '+07:00'");
         }
     } catch (Throwable $th) {
         $conn = false;
     }
+} elseif (!isset($conn)) {
+    $conn = false;
 }
 
 

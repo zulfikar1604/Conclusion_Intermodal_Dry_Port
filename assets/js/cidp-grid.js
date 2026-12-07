@@ -58,12 +58,18 @@
         ths.forEach(function (th, idx) {
             var label = normalizeText(th.innerText || th.textContent);
             var forceNoSort = th.dataset && th.dataset.sort === 'false';
-            var isUtilityCol = /^(no\.?|aksi|action|opsi|status\s*&?\s*aksi)$/i.test(label);
+            var isIndexCol = /^(no\.?|#)$/i.test(label);
+            var isActionCol = /(aksi|sop|tindakan|opsi|eksekusi|cetak|pelunasan|pengambilan|langkah|lanjut|jejak|remote|penyelesaian)/i.test(label) || (th.dataset && th.dataset.colRole === 'actions');
+            var isTimestampCol = /(waktu|timestamp|tanggal|jadwal)/i.test(label) || (th.dataset && th.dataset.colRole === 'timestamp');
+            var isUtilityCol = isIndexCol || isActionCol;
             var isRightAligned = th.classList.contains('text-right') || th.classList.contains('text-center');
             headers.push({
                 index: idx,
                 name: label || ('Kolom ' + (idx + 1)),
                 sortable: !forceNoSort && !isUtilityCol,
+                isIndex: isIndexCol,
+                isAction: isActionCol,
+                isTimestamp: isTimestampCol,
                 align: th.classList.contains('text-right')
                     ? 'right'
                     : (th.classList.contains('text-center') ? 'center' : 'left'),
@@ -130,6 +136,13 @@
                     } else if (h.align === 'center') {
                         attrs['data-align'] = 'center';
                     }
+                    if (h.isAction) {
+                        attrs['data-col-role'] = 'actions';
+                    } else if (h.isTimestamp) {
+                        attrs['data-col-role'] = 'timestamp';
+                    } else if (h.isIndex) {
+                        attrs['data-col-role'] = 'index';
+                    }
                     if (!row && cell === null) {
                         return attrs;
                     }
@@ -142,6 +155,10 @@
                     var item = metaRows[ridx];
                     if (!item) return '';
                     var html = item.cellsHtml[colIdx] || '';
+                    if (h.isAction && html && html.indexOf('cidp-cell-actions') === -1) {
+                        var alignAttr = h.align === 'center' ? 'center' : 'right';
+                        html = '<div class="cidp-cell-actions" data-align="' + alignAttr + '">' + html + '</div>';
+                    }
                     if (colIdx === 0) {
                         var clickFlag = item.hasClick ? '1' : '0';
                         html = '<span class="hidden" data-cidp-ridx="' + ridx + '" data-cidp-clickable="' + clickFlag + '"></span>' + html;

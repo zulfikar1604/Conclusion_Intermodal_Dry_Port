@@ -92,7 +92,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $stmtLog->execute([$job_type, $eq_id, $op_name, $ctr_num, $from_b, $from_by, $t_block, $t_bay, $notes, $fee]);
                 accrue_billing($pdo, $ctr_num, "Alat Berat $job_type ($eq_id)", 'lolo_amount', $fee);
 
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
 
                 $alat_alert = [
                     'type' => 'success',
@@ -114,7 +114,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, operator_name, container_number, notes, billable_amount, created_at) VALUES ('RELEASE', ?, ?, ?, 'Twistlock spreader dilepas, pekerjaan selesai. Unit Standby.', 0, NOW())");
                 $stmtLog->execute([$eq_id, $op_name, $cur_c]);
 
-                get_live_twin_state($pdo, true);
+                cidp_invalidate_live_twin_cache();
 
                 $alat_alert = [
                     'type' => 'success',
@@ -164,7 +164,7 @@ try {
     $stmtC = $pdo->query("SELECT container_number, iso_code, size_type, status, block, bay, `row`, tier, cargo_type, gross_weight_kg, owner_company, customs_status FROM containers WHERE status IN ('in_yard', 'in_transit', 'on_rail') ORDER BY id DESC");
     $active_containers = $stmtC->fetchAll(PDO::FETCH_ASSOC);
 
-    $stmtLo = $pdo->query("SELECT container_number, status, block, bay, `row`, tier FROM containers WHERE status IN ('in_transit', 'on_rail') AND COALESCE(block,'') NOT IN ('GATE','OUTSIDE','CFS')");
+    $stmtLo = $pdo->query("SELECT container_number, status, block, bay, `row`, tier FROM containers WHERE status = 'in_transit' AND COALESCE(block,'') NOT IN ('GATE','OUTSIDE','CFS')");
     foreach ($stmtLo->fetchAll(PDO::FETCH_ASSOC) as $loRow) {
         if (empty($loRow['bay'])) {
             $wo_need_slot_cnt++;
@@ -264,16 +264,10 @@ foreach ($equipment_list as $eq) {
                 <div class="text-[9px] font-bold text-orange-600 tracking-wider uppercase mt-0.5">Telemetri Lapangan • Dispatch Spreader • Utilisasi Alat</div>
             </div>
         </div>
-        <div class="flex items-center space-x-1.5 flex-shrink-0 flex-wrap">
-            <button onclick="openDispatchModal()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center">
-                <i class="fa-solid fa-paper-plane mr-1 text-[10px]"></i> + Dispatch Job
-            </button>
+        <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
             <a href="dashboard.php?page=twin&view=yard" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition flex items-center" title="Pantau Posisi Alat MHE di Digital Twin 3D">
                 <i class="fa-solid fa-cube mr-1 text-[10px] text-amber-400"></i> Digital Twin 3D
             </a>
-            <button onclick="refreshEquipment()" class="px-2 py-1 bg-white border border-slate-200 hover:bg-slate-50 text-slate-700 text-[11px] font-semibold rounded-lg shadow-2xs transition flex items-center">
-                <i class="fa-solid fa-rotate mr-1 text-slate-500 text-[10px]" id="refreshIcon"></i> GPS
-            </button>
             <a href="dashboard.php?page=kontainer" class="px-2.5 py-1 bg-white border border-slate-200 hover:bg-orange-50 text-orange-700 text-[11px] font-bold rounded-lg shadow-2xs transition flex items-center">
                 <i class="fa-solid fa-boxes-stacked mr-1 text-[10px]"></i> Kontainer
             </a>
@@ -315,9 +309,9 @@ foreach ($equipment_list as $eq) {
                 </h3>
             </div>
             <div class="flex flex-wrap items-center gap-1.5 text-[11px] shrink-0">
-                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"><i class="fa-solid fa-layer-group mr-1"></i>Tahap 4: Yard</a>
+                <a href="dashboard.php?page=yard" class="px-2.5 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold"><i class="fa-solid fa-layer-group mr-1"></i>Tahap 3: Yard</a>
                 <a href="dashboard.php?page=cfs" class="px-2.5 py-1 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold"><i class="fa-solid fa-warehouse mr-1"></i>Gudang CFS</a>
-                <a href="dashboard.php?page=gate#gateTriggerSection" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold"><i class="fa-solid fa-door-open mr-1"></i>Tahap 8: Gate-Out &rarr;</a>
+                <a href="dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel" class="px-2.5 py-1 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold"><i class="fa-solid fa-camera mr-1"></i>Kamera Gate-Out &rarr;</a>
             </div>
         </div>
 
@@ -340,9 +334,18 @@ foreach ($equipment_list as $eq) {
                 </button>
                 <?php endforeach; ?>
             </div>
-            <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-extrabold">
-                <?= count($queued_wos) ?> Work Order Aktif
-            </span>
+            <div class="flex flex-wrap items-center gap-1.5">
+                <?php $batchLiftOffCnt = (int)$wo_cat_counts['liftoff'] + (int)$wo_need_slot_cnt; ?>
+                <?php if ($batchLiftOffCnt > 0): ?>
+                <button type="button" onclick="runBatchLiftOffWorkOrders(<?= $batchLiftOffCnt ?>, this)" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs transition cursor-pointer inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-layer-group"></i>
+                    <span>Jalankan Semua WO Masuk Yard (<?= $batchLiftOffCnt ?>)</span>
+                </button>
+                <?php endif; ?>
+                <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-extrabold">
+                    <?= count($queued_wos) ?> Work Order Aktif
+                </span>
+            </div>
         </div>
 
         <?php if ($wo_need_slot_cnt > 0): ?>
@@ -352,7 +355,7 @@ foreach ($equipment_list as $eq) {
                 <span>Ada <strong><?= $wo_need_slot_cnt ?> kontainer</strong> habis Gate-In yang belum ditentukan koordinat slotnya oleh Yard Planner.</span>
             </div>
             <a href="dashboard.php?page=yard" class="px-3 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold text-[11px] shrink-0">
-                Tetapkan Slot di Tahap 4: Yard &rarr;
+                Tetapkan Slot di Tahap 3: Yard &rarr;
             </a>
         </div>
         <?php endif; ?>
@@ -360,7 +363,7 @@ foreach ($equipment_list as $eq) {
         <?php if (empty($queued_wos)): ?>
             <div class="p-4 rounded-xl bg-slate-50 border border-dashed border-slate-200 text-xs text-slate-500 text-center space-y-1">
                 <div class="font-bold text-slate-700">Seluruh Work Order Alat Berat telah selesai dieksekusi.</div>
-                <div>Jika truk pengantar/penjemput sudah selesai dilayani, silakan konfirmasi keluar pada <a href="dashboard.php?page=gate#gateTriggerSection" class="text-[#0170b9] font-extrabold underline">Tahap 8: Gate-Out</a>.</div>
+                <div>Jika truk pengantar/penjemput sudah selesai dilayani, silakan pindai keluar pada <a href="dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel" class="text-[#0170b9] font-extrabold underline">Kamera Scan Gate-Out</a>.</div>
             </div>
         <?php else: ?>
             <div class="overflow-x-auto">
@@ -384,6 +387,9 @@ foreach ($equipment_list as $eq) {
                                 : ($wo['priority'] === 'RED_LANE' ? 'bg-amber-100 text-amber-900 border-amber-200'
                                 : ($wo['priority'] === 'HIGH' ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-slate-100 text-slate-700 border-slate-200'));
                             $destTxt = $wo['to_block'] . ($wo['to_bay'] ? sprintf('-B%02d-R%02d-T%02d', (int)$wo['to_bay'], (int)$wo['to_row'], (int)$wo['to_tier']) : '');
+            if (($wo['wo_type'] ?? '') === 'LOAD_YARD_TO_RAIL' && !empty($wo['train_code'])) {
+                $destTxt = $wo['train_code'] . ' (Siding Rel)';
+            }
                             $woRuleBlk = strtoupper(trim((string)($wo['to_block'] ?: '')));
                             if ($woRuleBlk === '' || $woRuleBlk === 'GATE_OUT') {
                                 $woRuleBlk = strtoupper(explode('-', (string)($wo['from_location'] ?: 'A'))[0]);
@@ -398,12 +404,15 @@ foreach ($equipment_list as $eq) {
                             $paidOkWo = !$isFullWo || ((int)($wo['unpaid_cnt'] ?? 0) === 0);
                             $isReeferWo = (($wo['cargo_type'] ?? '') === 'reefer' || strtoupper((string)($wo['ctr_block'] ?? '')) === 'REEFER' || strpos(strtoupper((string)($wo['from_location'] ?? '')), 'REEFER') === 0);
                             $reeferPluggedWo = $isLiftOnAny && $isReeferWo && in_array(strtoupper((string)($wo['reefer_plug_status'] ?? '')), ['NORMAL', 'ALARM', 'PLUGGED'], true);
-                            $blockedLiftOn = (($isLiftOnTruck && (!$sppbOkWo || !$paidOkWo)) || $reeferPluggedWo);
+                            $blockedLiftOn = (($isLiftOnAny && !$sppbOkWo) || ($isLiftOnTruck && !$paidOkWo) || $reeferPluggedWo);
                         ?>
                         <tr class="hover:bg-blue-50/40 alat-wo-row <?= $isHiddenInit ? 'hidden' : '' ?>" data-wo-cat="<?= $wCat ?>">
-                            <td class="py-2 px-2.5">
+                            <td class="py-2 px-2.5 whitespace-nowrap">
                                 <div class="font-mono font-bold text-[#004b87]"><?= htmlspecialchars($wo['wo_number']) ?></div>
                                 <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded border text-[9.5px] font-extrabold <?= $pCls ?>"><?= htmlspecialchars($wo['priority']) ?> &bull; <?= htmlspecialchars($wo['wo_type']) ?></span>
+                                <div class="text-[10px] font-mono text-slate-500 mt-0.5">
+                                    <?= !empty($wo['completed_at']) ? '<span class="text-emerald-700 font-bold">Selesai: ' . date('d/m H:i:s', strtotime($wo['completed_at'])) . ' WIB</span>' : (!empty($wo['created_at']) ? 'WO: ' . date('d/m H:i:s', strtotime($wo['created_at'])) . ' WIB' : '-') ?>
+                                </div>
                             </td>
                             <td class="py-2 px-2.5">
                                 <div class="font-mono font-black text-slate-900"><?= htmlspecialchars($wo['container_number']) ?></div>
@@ -446,7 +455,7 @@ foreach ($equipment_list as $eq) {
                                     </a>
                                 <?php elseif ($blockedLiftOn): ?>
                                     <a href="dashboard.php?page=<?= !$sppbOkWo ? 'customs' : 'billing' ?>&search=<?= urlencode($wo['container_number']) ?>" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px] inline-flex items-center gap-1">
-                                        <span><?= !$sppbOkWo ? 'Tahap 6: Bea Cukai' : 'Tahap 7: Billing' ?> &rarr;</span>
+                                        <span><?= !$sppbOkWo ? 'Tahap 5: Bea Cukai' : 'Tahap 6: Billing' ?> &rarr;</span>
                                     </a>
                                 <?php else: ?>
                                     <button type="button" onclick="runQueuedWorkOrder(<?= (int)$wo['id'] ?>, 'qwo_eq_<?= $wIdx ?>', 'qwo_op_<?= $wIdx ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1.5">
@@ -463,6 +472,17 @@ foreach ($equipment_list as $eq) {
         <?php endif; ?>
     </div>
     <script>
+    window.runBatchLiftOffWorkOrders = function(cnt, btn) {
+        return window.cidpTriggerAction({
+            title: 'Eksekusi Massal Work Order Lift-Off (Masuk Yard)',
+            target: cnt + ' Kontainer Antrean Masuk Yard',
+            message: 'Jalankan seluruh ' + cnt + ' Work Order Lift-Off secara berurutan sesuai SOP (anti-bentrok, tumpuk vertikal Tier 1-4 di Blok Yard, catat tagihan, truk lanjut antre Gate-Out, dan sinkron langsung ke Digital Twin 3D)?',
+            confirmText: 'Ya, Tumpuk Semua ke Yard',
+            cancelText: 'Batal',
+            btn: btn,
+            payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt) }
+        });
+    };
     window.runQueuedWorkOrder = function(woId, eqSelId, opInpId, btn) {
         const eq = document.getElementById(eqSelId)?.value || 'RS-01';
         const op = document.getElementById(opInpId)?.value || 'Budi Santoso';
@@ -577,7 +597,7 @@ foreach ($equipment_list as $eq) {
                         if (!$u) continue;
                         $uOp = ($u['status'] === 'operating' || $u['status'] === 'carrying');
                     ?>
-                        <button type="button" onclick="openDispatchModal('<?= htmlspecialchars($zid) ?>')" class="w-full text-left bg-white hover:border-orange-300 border <?= $uOp ? 'border-orange-300' : 'border-slate-200' ?> rounded-lg p-2 transition flex items-center justify-between gap-2 cursor-pointer">
+                        <div class="w-full text-left bg-white border <?= $uOp ? 'border-orange-300' : 'border-slate-200' ?> rounded-lg p-2 flex items-center justify-between gap-2">
                             <div class="min-w-0">
                                 <div class="flex items-center gap-1.5">
                                     <span class="font-mono font-extrabold text-[10.5px] text-slate-900"><?= htmlspecialchars($zid) ?></span>
@@ -588,7 +608,7 @@ foreach ($equipment_list as $eq) {
                             <span class="text-[9px] font-mono font-bold px-1.5 py-0.5 rounded <?= $uOp ? 'bg-orange-50 text-orange-700' : 'bg-slate-100 text-slate-600' ?> shrink-0">
                                 <?= $uOp && !empty($u['current_container']) ? htmlspecialchars($u['current_container']) : ((int)$u['fuel_percent'] . '%') ?>
                             </span>
-                        </button>
+                        </div>
                     <?php endforeach; ?>
                 </div>
             <?php endforeach; ?>
@@ -709,21 +729,23 @@ foreach ($equipment_list as $eq) {
                             <?php endif; ?>
                         </td>
                         <td class="py-2 px-3 text-center whitespace-nowrap font-mono text-[11px] text-slate-700">
-                            <strong><?= (int)$eq['fuel_percent'] ?>%</strong> <span class="text-slate-400">/ <?= $eq['hours_today'] ?>j</span>
+                            <div><strong><?= (int)$eq['fuel_percent'] ?>%</strong> <span class="text-slate-400">/ <?= $eq['hours_today'] ?>j</span></div>
+                            <div class="text-[9.5px] text-slate-400 mt-0.5"><?= !empty($eq['last_updated']) ? 'Sync: ' . date('d/m H:i:s', strtotime($eq['last_updated'])) . ' WIB' : '-' ?></div>
                         </td>
-                        <td class="py-2 px-3 text-right whitespace-nowrap space-x-1">
-                            <button type="button" onclick="openDispatchModal('<?= htmlspecialchars($eq['equipment_id']) ?>')" class="px-2.5 py-1 bg-slate-100 hover:bg-orange-500 text-slate-700 hover:text-white rounded text-[10.5px] font-bold transition cursor-pointer">
-                                <i class="fa-solid fa-paper-plane mr-1 text-[9px]"></i>Tugaskan
-                            </button>
+                        <td class="py-2 px-3 text-right whitespace-nowrap">
+                            <div class="cidp-cell-actions inline-flex items-center justify-end gap-1 whitespace-nowrap" data-align="right">
                             <?php if ($is_operating): ?>
                             <form method="POST" class="inline" data-confirm="Lepas twistlock/beban unit <?= htmlspecialchars($eq['equipment_id']) ?> dan ubah status menjadi Standby?" data-confirm-title="Konfirmasi Lepas Beban Alat" data-confirm-target="<?= htmlspecialchars($eq['equipment_id']) ?>" data-confirm-tone="danger">
                                 <input type="hidden" name="alat_action" value="release_spreader">
                                 <input type="hidden" name="equipment_id" value="<?= htmlspecialchars($eq['equipment_id']) ?>">
                                 <button type="submit" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 rounded text-[10.5px] font-bold transition cursor-pointer" title="Lepas Muatan & Standby">
-                                    <i class="fa-solid fa-lock-open"></i>
+                                    <i class="fa-solid fa-lock-open mr-1"></i>Standby
                                 </button>
                             </form>
+                            <?php else: ?>
+                            <a href="#alatWorkOrderPanel" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-600 rounded text-[10px] font-semibold">Antrean WO &uarr;</a>
                             <?php endif; ?>
+                            </div>
                         </td>
                     </tr>
                     <?php endforeach; ?>
@@ -793,7 +815,7 @@ foreach ($equipment_list as $eq) {
                             'to_pos' => $to,
                             'notes' => $ev['notes'] ?? 'Pemindahan rutin sesuai instruksi YMS',
                             'billable_amount' => 'Rp ' . number_format($ev['billable_amount'] ?? 150000, 0, ',', '.'),
-                            'created_at' => date('d M Y, H:i \W\I\B', strtotime($ev['created_at']))
+                            'created_at' => date('d M Y, H:i:s \W\I\B', strtotime($ev['created_at']))
                         ]), ENT_QUOTES, 'UTF-8');
                         ?>
                         <tr class="hover:bg-orange-50/30 transition cursor-pointer group"
@@ -838,7 +860,7 @@ foreach ($equipment_list as $eq) {
 
                             <!-- Waktu Eksekusi -->
                             <td class="py-1.5 px-3 whitespace-nowrap text-slate-500 font-mono text-[11px]">
-                                <?= date('d M Y, H:i', strtotime($ev['created_at'])) ?>
+                                <?= date('d M Y, H:i:s', strtotime($ev['created_at'])) ?> WIB
                             </td>
 
                             <!-- Aksi -->
@@ -854,7 +876,7 @@ foreach ($equipment_list as $eq) {
                                     'from_pos' => $from,
                                     'to_pos' => $to,
                                     'notes' => $ev['notes'] ?? 'Relokasi kontainer terminal YMS',
-                                    'created_at' => date('d M Y, H:i', strtotime($ev['created_at'])) . ' WIB'
+                                    'created_at' => date('d M Y, H:i:s', strtotime($ev['created_at'])) . ' WIB'
                                 ];
                                 ?>
                                 <button onclick='showJobModal(<?= json_encode($jobData, JSON_HEX_TAG | JSON_HEX_APOS | JSON_HEX_QUOT | JSON_HEX_AMP) ?>)' class="px-2 py-1 bg-slate-100 hover:bg-orange-500 text-slate-700 hover:text-white text-[11px] font-semibold rounded transition shadow-2xs inline-flex items-center space-x-1 cursor-pointer" title="Buka Detail Tiket Pekerjaan">
@@ -905,7 +927,7 @@ foreach ($equipment_list as $eq) {
                 </div>
                 <div>
                     <span class="text-gray-400 text-[10px] block uppercase font-semibold">Kontainer Dipindah:</span>
-                    <strong class="text-[#0170b9] text-sm font-mono" id="j_container">MSKU9182374</strong>
+                    <strong class="text-[#0170b9] text-sm font-mono" id="j_container">-</strong>
                 </div>
                 <div>
                     <span class="text-gray-400 text-[10px] block uppercase font-semibold">Biaya Operasional:</span>
@@ -947,126 +969,6 @@ foreach ($equipment_list as $eq) {
     </div>
 </div>
 
-<!-- MODAL INTERAKTIF: PENUGASAN JOB ORDER VMT (DISPATCH MODAL) -->
-<div id="dispatchModal" class="fixed inset-0 z-50 hidden overflow-y-auto bg-gray-900/60 backdrop-blur-xs flex items-center justify-center p-4">
-    <div class="bg-white rounded-2xl shadow-2xl max-w-lg w-full overflow-hidden animate-fadeIn border border-gray-100">
-        
-        <!-- Header -->
-        <div class="bg-gradient-to-r from-[#0170b9] to-blue-600 text-white p-5 flex items-center justify-between">
-            <div class="flex items-center space-x-3">
-                <div class="w-10 h-10 bg-white/10 rounded-xl flex items-center justify-center text-xl border border-white/20">
-                    <i class="fa-solid fa-satellite-dish"></i>
-                </div>
-                <div>
-                    <span class="text-[10px] uppercase font-bold text-blue-200">Terminal Dispatcher Command</span>
-                    <h3 class="text-base font-bold">Terbitkan Job Order Baru (VMT)</h3>
-                </div>
-            </div>
-            <button onclick="closeDispatchModal()" class="w-8 h-8 rounded-lg bg-white/10 hover:bg-white/20 flex items-center justify-center text-white transition">
-                <i class="fa-solid fa-xmark text-base"></i>
-            </button>
-        </div>
-
-        <!-- Form Dispatch -->
-        <form method="POST" class="p-6 space-y-4 text-xs">
-            <input type="hidden" name="alat_action" value="dispatch_job">
-
-            <!-- Pilih Unit Alat Berat -->
-            <div>
-                <div class="flex items-center justify-between mb-1">
-                    <label class="block text-gray-700 font-bold uppercase text-[10px] tracking-wider">Unit Alat Berat &amp; Operator Bertugas</label>
-                    <span id="disp_auto_rule_hint" class="text-[10px] font-bold text-emerald-700 bg-emerald-50 border border-emerald-200 px-2 py-0.5 rounded-full">Auto-Assign Blok A</span>
-                </div>
-                <select name="equipment_id" id="disp_equipment_id" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-[#0170b9]">
-                    <?php foreach ($equipment_list as $eq_opt): ?>
-                        <option value="<?= htmlspecialchars($eq_opt['equipment_id']) ?>" data-op="<?= htmlspecialchars($eq_opt['operator_name']) ?>">
-                            <?= htmlspecialchars($eq_opt['equipment_id']) ?> [<?= htmlspecialchars($eq_opt['equipment_type'] ?? 'MHE') ?>] — <?= htmlspecialchars($eq_opt['operator_name']) ?> (<?= ucfirst($eq_opt['status']) ?>)
-                        </option>
-                    <?php endforeach; ?>
-                </select>
-            </div>
-
-            <!-- Pilih Kontainer Aktif -->
-            <div>
-                <label class="block text-gray-700 font-bold mb-1 uppercase text-[10px] tracking-wider">Kontainer Lapangan yang Ditugaskan</label>
-                <select name="container_number" required class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-mono font-semibold focus:outline-hidden focus:ring-2 focus:ring-[#0170b9]">
-                    <?php if (empty($active_containers)): ?>
-                        <option value="">Tidak ada kontainer aktif di yard</option>
-                    <?php else: ?>
-                        <?php foreach ($active_containers as $act_c): ?>
-                            <option value="<?= htmlspecialchars($act_c['container_number']) ?>">
-                                <?= htmlspecialchars($act_c['container_number']) ?> (<?= htmlspecialchars($act_c['size_type'] ?? '40HC') ?> - Blok <?= htmlspecialchars($act_c['block'] ?? '-') ?> Bay <?= htmlspecialchars($act_c['bay'] ?? '-') ?> - <?= htmlspecialchars(strtoupper($act_c['cargo_type'] ?? 'General')) ?>)
-                            </option>
-                        <?php endforeach; ?>
-                    <?php endif; ?>
-                </select>
-            </div>
-
-            <!-- Jenis Tugas Operasional -->
-            <div>
-                <label class="block text-gray-700 font-bold mb-1 uppercase text-[10px] tracking-wider">Jenis Tugas Lapangan</label>
-                <select name="job_type" class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs font-semibold focus:outline-hidden focus:ring-2 focus:ring-[#0170b9]">
-                    <option value="RELOCATION">RELOCATION — Relokasi & Penataan Stacking Yard</option>
-                    <option value="RAIL_LOAD">RAIL_LOAD — Pemuatan Kontainer ke Kereta Api Logistik</option>
-                    <option value="LIFT_OFF">LIFT_OFF — Penurunan Box dari Truk Masuk</option>
-                    <option value="SHIFTING">SHIFTING — Pergeseran Sementara Antar Tier</option>
-                    <option value="INSPECTION">INSPECTION — Pindah ke Jalur Behandle / X-Ray</option>
-                </select>
-            </div>
-
-            <!-- Koordinat Sasaran 3D -->
-            <div>
-                <label class="block text-gray-700 font-bold mb-1 uppercase text-[10px] tracking-wider">Koordinat Sasaran 3D (Blok / Bay / Row / Tier)</label>
-                <div class="grid grid-cols-4 gap-2">
-                    <div>
-                        <span class="text-[10px] text-gray-400 block mb-0.5">Blok</span>
-                        <select name="target_block" id="disp_target_block" onchange="syncAlatDispatchByBlock(this.value)" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
-                            <option value="A">A (Ekspor)</option>
-                            <option value="B">B (Impor)</option>
-                            <option value="C">C (Domestik)</option>
-                            <option value="D">D (Buffer)</option>
-                            <option value="E">E (Behandle/DG)</option>
-                            <option value="REEFER">REEFER</option>
-                            <option value="CFS">CFS (Gudang)</option>
-                            <option value="RAIL">RAIL (Siding KA)</option>
-                        </select>
-                    </div>
-                    <div>
-                        <span class="text-[10px] text-gray-400 block mb-0.5">Bay</span>
-                        <input type="number" name="target_bay" min="1" max="12" value="2" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
-                    </div>
-                    <div>
-                        <span class="text-[10px] text-gray-400 block mb-0.5">Row</span>
-                        <input type="number" name="target_row" min="1" max="6" value="1" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
-                    </div>
-                    <div>
-                        <span class="text-[10px] text-gray-400 block mb-0.5">Tier</span>
-                        <input type="number" name="target_tier" min="1" max="4" value="1" class="w-full px-2 py-1.5 bg-gray-50 border border-gray-200 rounded-lg text-xs font-bold text-center">
-                    </div>
-                </div>
-            </div>
-
-            <!-- Catatan Lapangan -->
-            <div>
-                <label class="block text-gray-700 font-bold mb-1 uppercase text-[10px] tracking-wider">Catatan Khusus Operator VMT</label>
-                <input type="text" name="operator_notes" placeholder="Misal: Prioritas muat KA rute Cikarang-Surabaya atau relokasi stack..." class="w-full px-3 py-2 bg-gray-50 border border-gray-200 rounded-xl text-xs focus:outline-hidden focus:ring-2 focus:ring-[#0170b9]">
-            </div>
-
-            <!-- Footer Action -->
-            <div class="pt-3 border-t border-gray-100 flex items-center justify-end space-x-2">
-                <button type="button" onclick="closeDispatchModal()" class="px-4 py-2 bg-gray-100 hover:bg-gray-200 text-gray-700 text-xs font-semibold rounded-xl transition">
-                    Batal
-                </button>
-                <button type="submit" class="px-5 py-2 bg-[#0170b9] hover:bg-[#0170b9] text-white text-xs font-bold rounded-xl transition shadow-sm flex items-center space-x-1.5">
-                    <i class="fa-solid fa-paper-plane text-[10px]"></i>
-                    <span>Kirim ke VMT Terminal</span>
-                </button>
-            </div>
-        </form>
-
-    </div>
-</div>
-
 <script>
 let currentAlatCategory = 'ALL';
 
@@ -1091,14 +993,6 @@ function filterAlatFleetCurrent() {
     if (window.CIDPTableTools) {
         window.CIDPTableTools.apply('#equipmentInventoryTable');
     }
-}
-
-function refreshEquipment() {
-    const icon = document.getElementById('refreshIcon');
-    icon.classList.add('fa-spin');
-    setTimeout(() => {
-        icon.classList.remove('fa-spin');
-    }, 800);
 }
 
 function showJobModal(data) {
@@ -1151,45 +1045,10 @@ window.saveAlatBlockRule = async function(blkCode, eqSelId, opInpId, btn) {
     }
 };
 
-window.syncAlatDispatchByBlock = function(blk) {
-    const rule = window.ALAT_BLOCK_OP_RULES?.[String(blk || 'A').toUpperCase()];
-    const eqSel = document.getElementById('disp_equipment_id');
-    const hint = document.getElementById('disp_auto_rule_hint');
-    if (rule) {
-        if (eqSel) eqSel.value = rule.equipment_id;
-        if (hint) hint.textContent = `Auto Blok ${blk}: ${rule.equipment_id} • ${rule.operator_name}`;
-    }
-};
-
-function openDispatchModal(eqId = '') {
-    if (eqId) {
-        const select = document.getElementById('disp_equipment_id');
-        if (select) select.value = eqId;
-    } else {
-        const blk = document.getElementById('disp_target_block')?.value || 'A';
-        syncAlatDispatchByBlock(blk);
-    }
-    document.getElementById('dispatchModal').classList.remove('hidden');
-}
-
-function closeDispatchModal() {
-    document.getElementById('dispatchModal').classList.add('hidden');
-}
-
-window.syncAlatOperator = function(selEl, opId) {
-    const inp = document.getElementById(opId);
-    const opt = selEl && selEl.selectedIndex >= 0 ? selEl.options[selEl.selectedIndex] : null;
-    if (inp && opt && opt.dataset.op) inp.value = opt.dataset.op;
-};
-
 window.addEventListener('click', function(e) {
     const jModal = document.getElementById('jobModal');
     if (e.target === jModal) {
         closeJobModal();
-    }
-    const dModal = document.getElementById('dispatchModal');
-    if (e.target === dModal) {
-        closeDispatchModal();
     }
 });
 </script>

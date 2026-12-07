@@ -8,6 +8,7 @@ require_once __DIR__ . '/../config/app.php';
 require_once __DIR__ . '/../config/connection.php';
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
+require_once __DIR__ . '/dryport_flow_engine.php';
 cidp_ensure_gate_schema($pdo);
 ensure_integration_schema($pdo);
 
@@ -23,7 +24,7 @@ if (!function_exists('response')) {
         $readActions = ['get_containers', 'get_trucks', 'get_equipment', 'get_trains', 'get_events', 'get_dashboard_stats'];
         if ($success === true && isset($pdo) && $pdo instanceof PDO && !in_array($action, $readActions, true)) {
             if (function_exists('get_live_twin_state')) {
-                try { get_live_twin_state($pdo, true); } catch (Exception $e) {}
+                try { cidp_invalidate_live_twin_cache(); } catch (Exception $e) {}
             }
         }
         $extra = ($count !== null) ? ['count' => $count] : [];
@@ -162,7 +163,21 @@ try {
             $id = $_POST['id'] ?? $input['id'] ?? null;
             $container_number = $_POST['container_number'] ?? $input['container_number'] ?? null;
             if (!$id && !$container_number) response(false, null, "id or container_number required");
-            
+
+            $cnEval = strtoupper(trim((string)$container_number));
+            if ($cnEval === '' && $id) {
+                $stCnLookup = $pdo->prepare("SELECT container_number FROM containers WHERE id = ? LIMIT 1");
+                $stCnLookup->execute([$id]);
+                $cnEval = strtoupper(trim((string)($stCnLookup->fetchColumn() ?: '')));
+            }
+            $evalCtrOut = cidp_evaluate_gate_out_clearance($pdo, [
+                'container_number' => $cnEval,
+                'check_approval'   => true,
+            ]);
+            if (!$evalCtrOut['allowed']) {
+                response(false, $evalCtrOut, "Ditolak Gate-Out: " . implode(' • ', $evalCtrOut['reasons']));
+            }
+
             if ($id) {
                 $stmt = $pdo->prepare("UPDATE containers SET status = 'gate_out', gate_out_time = NOW() WHERE id = ?");
                 $stmt->execute([$id]);
@@ -232,11 +247,26 @@ try {
             $status = $_POST['status'] ?? $input['status'] ?? null;
             $container_number = $_POST['container_number'] ?? $input['container_number'] ?? null;
             
+            if ($status === 'gate_out') {
+                $evalUpdOut = cidp_evaluate_gate_out_clearance($pdo, [
+                    'truck_id'       => (int)$id,
+                    'check_approval' => true,
+                ]);
+                if (!$evalUpdOut['allowed']) {
+                    response(false, $evalUpdOut, "Ditolak Gate-Out: " . implode(' • ', $evalUpdOut['reasons']));
+                }
+            }
+
             $updates = [];
             $params = [];
             if ($status !== null) {
                 $updates[] = "status = ?";
                 $params[] = $status;
+                if (in_array($status, ['in_yard', 'queuing', 'at_gate'], true)) {
+                    $updates[] = "gate_out_approved = 0";
+                    $updates[] = "gate_out_approved_by = NULL";
+                    $updates[] = "gate_out_approved_at = NULL";
+                }
             }
             if ($container_number !== null) {
                 $updates[] = "container_number = ?";
@@ -256,7 +286,15 @@ try {
         case 'gate_out_truck':
             $id = $_POST['id'] ?? $input['id'] ?? null;
             if (!$id) response(false, null, "id required");
-            
+
+            $evalTrkOut = cidp_evaluate_gate_out_clearance($pdo, [
+                'truck_id'       => (int)$id,
+                'check_approval' => true,
+            ]);
+            if (!$evalTrkOut['allowed']) {
+                response(false, $evalTrkOut, "Ditolak Gate-Out: " . implode(' • ', $evalTrkOut['reasons']));
+            }
+
             $stmt = $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_time = NOW() WHERE id = ?");
             $stmt->execute([$id]);
             
@@ -461,6 +499,17 @@ try {
             $is_pickup = ($trk['job_type'] === 'pick_up');
 
             if ($next_status === 'gate_out') {
+                $evalCrudOut = cidp_evaluate_gate_out_clearance($pdo, [
+                    'truck_id'         => (int)$trk['id'],
+                    'truck_plate'      => (string)($trk['license_plate'] ?? ''),
+                    'container_number' => (string)($trk['container_number'] ?? ''),
+                    'exit_mode'        => $is_pickup ? 'PICKUP_CONTAINER' : 'EMPTY_CHASSIS',
+                    'check_approval'   => true,
+                ]);
+                if (!$evalCrudOut['allowed']) {
+                    response(false, $evalCrudOut, "Ditolak Gate-Out: " . implode(' • ', $evalCrudOut['reasons']));
+                }
+
                 $gate_out_lane = cidp_pick_gate_lane($pdo, 'OUT', [
                     'lane'              => $_POST['gate_out_lane'] ?? $input['gate_out_lane'] ?? null,
                     'job_type'          => $trk['job_type'] ?? 'drop_off',
@@ -485,7 +534,7 @@ try {
                 $msg = "Truk {$trk['license_plate']} berhasil Gate-Out di {$gate_out_lane} (" . ($is_pickup ? "Membawa Kontainer {$trk['container_number']} Keluar" : "Sasis Kosong") . ").";
             } elseif ($next_status === 'queuing') {
                 // Truk masuk antrian lagi untuk ritase baru
-                $upd = $pdo->prepare("UPDATE trucks SET status = 'queuing', gate_in_time = NULL, gate_out_time = NULL WHERE id = ?");
+                $upd = $pdo->prepare("UPDATE trucks SET status = 'queuing', gate_in_time = NULL, gate_out_time = NULL, gate_out_lane = NULL, gate_out_approved = 0, gate_out_approved_by = NULL, gate_out_approved_at = NULL WHERE id = ?");
                 $upd->execute([$id]);
                 $stmtEvt = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, notes) VALUES ('TRUCK_REQUEUED', ?, ?)");
                 $stmtEvt->execute([$trk['container_number'], "Truk {$trk['license_plate']} kembali ke antrian pra-gerbang untuk ritase penugasan berikutnya."]);
