@@ -261,7 +261,7 @@ try {
         FROM preadvice
         WHERE status IN ('SCHEDULED','HOLD_ANOMALY') AND COALESCE(arrival_mode, 'TRUCK') = 'TRUCK'
         ORDER BY (LOWER(COALESCE(cargo_type,'')) IN ('lcl','dg','reefer')) DESC, id ASC
-        LIMIT 250")->fetchAll(PDO::FETCH_ASSOC);
+        LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
 
     foreach ($paRows as $pa) {
         $cn    = strtoupper(trim((string)($pa['container_number'] ?? '')));

@@ -77,7 +77,7 @@ Seluruh proses bisnis terminal dipetakan ke dalam **50 Kegiatan Operasional (ACT
 | ID | Nama Kegiatan | PIC / Aktor | Hardware / Media | Halaman | Dampak 3-Aliran | Cara Demonstrasi |
 | :---: | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ACT-04** | Deteksi Otomatis RFID Truk | Armansyah | RFID Reader (HW-01) | [`pages/integration.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/integration.php) | **Info:** Validasi TID tag RFID 860–960 MHz pengenal armada. | Klik Panel A Langkah 1 di Pusat Integrasi. |
-| **ACT-05** | Scan Barcode e-Ticket Kamera Live | Armansyah / Driver | Kamera Webcam (HW-02) | [`pages/scanner.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/scanner.php) | **Info:** Pencocokan tiket barcode ke database preadvice. | Hadapkan webcam/kamera HP ke tiket pre-advice. |
+| **ACT-05** | Scan Barcode e-Ticket Kamera Live | Armansyah / Driver | Kamera Webcam (HW-02) | [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php) | **Info:** Pencocokan tiket barcode PG-... ke database preadvice di meja Gate. | Arahkan webcam/kamera di panel Kamera Scan Gate pada `pages/gate.php`. |
 | **ACT-06** | Identifikasi Plat Nomor ANPR | Armansyah | CCTV OCR (HW-05) | [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php) | **Info:** Foto tangkapan plat truk terverifikasi AI. | Muncul otomatis saat Gate-In dieksekusi. |
 | **ACT-07** | Penimbangan SOLAS VGM 80 Ton | Armansyah | Timbangan 80T (HW-03) | [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php) | **Fisik & Info:** Berat kotor terbit & bersertifikat VGM. | Klik Panel A Langkah 2 atau form timbangan di Gate. |
 | **ACT-08** | Pencetakan Surat Jalan Gate-In (EIR) | Zulfikar | Thermal Printer A4 | [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php) | **Info:** Lembar tanda terima pertukaran alat terbit. | Klik tombol *"Cetak EIR"* di log gerbang masuk. |
@@ -104,7 +104,7 @@ Seluruh proses bisnis terminal dipetakan ke dalam **50 Kegiatan Operasional (ACT
 | ID | Nama Kegiatan | PIC / Aktor | Hardware / Media | Halaman | Dampak 3-Aliran | Cara Demonstrasi |
 | :---: | :--- | :--- | :--- | :--- | :--- | :--- |
 | **ACT-17** | Pembuatan Job Order Bongkar CFS | Juan Gamaliel | WMS Interface | [`pages/cfs.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/cfs.php) | **Info:** Tiket pekerjaan kargo LCL terdaftar di sistem. | Klik *"Registrasi Job Order CFS"* di modul CFS. |
-| **ACT-18** | Alokasi Rampa Gudang D1 s/d D5 | Juan Gamaliel | Denah Rampa | [`pages/cfs.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/cfs.php) | **Fisik:** Truk kargo diarahkan ke rampa rampa gudang. | Pilih nomor rampa saat pembongkaran kargo. |
+| **ACT-18** | Alokasi Rampa Gudang D1 s/d D5 | Juan Gamaliel | Denah Rampa | [`pages/cfs.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/cfs.php) | **Fisik:** Truk kargo LCL diarahkan ke pintu Rampa D1–D5 gudang. | Klik tombol Auto HW-06 atau `+ Input` pada kartu Rampa D1–D5. |
 | **ACT-19** | Pemindaian Barcode Palet GS1 SSCC-18 | Armansyah / Tally | HHT Barcode (HW-04) | [`pages/integration.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/integration.php) | **Info:** Serial palet koli terverifikasi standar GS1. | Klik Panel B Skenario 1 di Pusat Integrasi. |
 | **ACT-20** | Tally Sheet Digital & Quality Inspection | Juan Gamaliel | Form Tally Clerk | [`pages/cfs.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/cfs.php) | **Info:** Jumlah koli & status fisik tercatat resmi. | Periksa tabel manifest palet di modul CFS. |
 | **ACT-21** | Akrual Biaya Stripping & Storage CFS | Afriansayah | Billing Engine | [`pages/billing.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/billing.php) | **Finansial:** Akrual tarif gudang Rp 450.000 masuk faktur. | Periksa rincian faktur CFS di modul Billing. |
@@ -209,8 +209,8 @@ Saat mempresentasikan 50 kegiatan ini di depan dosen penguji, alokasikan 5 lapto
 
 * **Laptop 1 (Proyektor / Dosen Penguji / Supervisor TOC):**  
   Membuka [`pages/beranda.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/beranda.php). Mengamati metrik KPI, grafik okupansi, notifikasi SCADA, dan mengetik nomor kontainer di **TOC Universal Asset & Cargo Live Locator** untuk membuktikan posisi kargo secara langsung.
-* **Laptop 2 (Zulfikar / Armansyah - Gate & Scanner):**  
-  Membuka [`pages/scanner.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/scanner.php) & [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php). Menghadapkan kamera live ke barcode tiket, mengeksekusi Gate-In dan penimbangan VGM.
+* **Laptop 2 (Zulfikar / Armansyah - Gate & Kamera Barcode):**  
+  Membuka [`pages/gate.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/gate.php). Menghadapkan kamera live (`#gateBarcodeScannerPanel`) ke barcode tiket Pre-Advice `PG-...`, mengeksekusi Gate-In, dan penimbangan VGM.
 * **Laptop 3 (Juan Gamaliel - Yard Crane Operator VMT):**  
   Membuka [`pages/yard.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/yard.php) & [`pages/alat.php`](file:///d:/xampp/htdocs/Conclusion_Intermodal_Dry_Port/pages/alat.php). Menerima disposisi penempatan, menaruh kontainer di slot Blok A/B/C, dan melakukan relokasi.
 * **Laptop 4 (Armansyah / Naufal - CFS Warehouse & Reefer Specialist):**  

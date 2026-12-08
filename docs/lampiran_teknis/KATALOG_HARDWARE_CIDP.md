@@ -116,6 +116,6 @@ Seluruh unit alat berat dan *Material Handling Equipment* (MHE) pada lanskap 3D 
 | **FL-01** | Electric Forklift | Linde E35 Electric (3.5T) | Gudang CFS — Charging Hub & Rampa | Ahmad Fauzi (`OP-010`) |
 | **FL-02** | Electric Forklift | Linde E50 Heavy Electric (5.0T) | Karantina & Behandle Bea Cukai (Blok E) | Taufik Hidayat (`OP-011`) |
 | **FL-03** | Electric Forklift | Linde E35 Electric (3.5T) | Gudang CFS — Loading Dock Bay 1 | Irwan Maulana (`OP-012`) |
-| **FL-04** | Reach Forklift | Linde E25 Reach Truck (2.5T) | Gudang CFS — Racking Aisle A–F | Eko Prasetyo (`OP-013`) |
+| **FL-04** | Reach Forklift | Linde E25 Reach Truck (2.5T) | Gudang CFS — Zona Staging LCL | Eko Prasetyo (`OP-013`) |
 | **CDP-TT-01** | Terminal Tractor | Kalmar Ottawa T2 Shuttle | Shuttle Internal CFS ↔ Rail Siding KA | Yusuf Hakim (`OP-014`) |
 | **CDP-TT-02** | Terminal Tractor | Terberg YT220 Terminal Tractor | Shuttle Internal Bea Cukai ↔ Blok E/C | Bambang Hermawan (`OP-015`) |

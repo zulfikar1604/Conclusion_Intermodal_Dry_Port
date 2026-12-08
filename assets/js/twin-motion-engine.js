@@ -765,9 +765,11 @@
             // Persistent fleet trucks keyed by plate/slot key
             this.fleetTrucks = new Map();
             this.fleetGroup = null;
+            this.unitsRef = null;
             this.createTruckMeshFn = options.createTruckMeshFn || null;
             this.createContainerMeshFn = options.createContainerMeshFn || null;
             this.getFlowColorFn = options.getFlowColorFn || (() => 0x2563eb);
+            this.setContainerColorFn = options.setContainerColorFn || null;
             this.onPulseRing = options.onPulseRing || (() => {});
             this.onUpdateLabel = options.onUpdateLabel || (() => {});
 
@@ -779,6 +781,7 @@
 
         registerSprites(spritesObj, unitsObj, fleetGroup) {
             this.fleetGroup = fleetGroup || this.fleetGroup;
+            this.unitsRef = unitsObj || this.unitsRef;
             if (!spritesObj) return;
 
             Object.keys(spritesObj).forEach(key => {
@@ -834,6 +837,18 @@
                     headway
                 });
                 this.movers.set(key, mover);
+            });
+        }
+
+        refreshContainerColors() {
+            if (this.unitsRef && this.unitsRef.truck && this.unitsRef.truck.cargoContainer && this.unitsRef.truck._colorSpec && this.setContainerColorFn) {
+                const cs = this.unitsRef.truck._colorSpec;
+                this.setContainerColorFn(this.unitsRef.truck.cargoContainer, this.getFlowColorFn(cs.roleFlow, cs.cargoType, cs.blockKey, cs.meta));
+            }
+            this.fleetTrucks.forEach(entry => {
+                if (!entry || !entry.box || !entry._colorSpec || !this.setContainerColorFn) return;
+                const cs = entry._colorSpec;
+                this.setContainerColorFn(entry.box, this.getFlowColorFn(cs.roleFlow, cs.cargoType, cs.blockKey, cs.meta));
             });
         }
 
@@ -1087,8 +1102,15 @@
                     if (ch.isMesh && ch.geometry && ch.geometry.type === 'CylinderGeometry') exitWheels.push(ch);
                 });
                 let exitBox = null;
+                const exitColorMeta = {
+                    roleFlow: 'load_out',
+                    cargoType: goObj.cargo_type || 'dry',
+                    blockKey: 'OUT',
+                    meta: goObj
+                };
                 if (this.createContainerMeshFn && hasExitBox) {
-                    exitBox = this.createContainerMeshFn(12.0, 2.5, 2.4, 0x10b981, false, false, false);
+                    const exitCol = this.getFlowColorFn(exitColorMeta.roleFlow, exitColorMeta.cargoType, exitColorMeta.blockKey, exitColorMeta.meta);
+                    exitBox = this.createContainerMeshFn(12.0, 2.5, 2.4, exitCol, false, exitColorMeta.cargoType === 'reefer', false);
                     exitBox.position.set(-0.8, 2.55, 0);
                     exitGrp.add(exitBox);
                 }
@@ -1106,7 +1128,7 @@
                 });
                 const exitEntry = {
                     key: exitKey, plate: goPlate, exiting: true,
-                    group: exitGrp, wheels: exitWheels, box: exitBox, mover: exitMover
+                    group: exitGrp, wheels: exitWheels, box: exitBox, _colorSpec: exitColorMeta, mover: exitMover
                 };
                 this.fleetTrucks.set(exitKey, exitEntry);
 
@@ -1247,6 +1269,16 @@
                         if (preNode) truckMover.setPositionWorld(preNode.x, preNode.z, -Math.PI / 2);
                     }
                     this.lastPrimaryPlate = plate;
+                    const primaryBlk = String(primary.target_block || 'B').toUpperCase();
+                    const primaryCtype = primaryBlk === 'REEFER' ? 'reefer' : (primaryBlk === 'CFS' ? 'lcl' : 'dry');
+                    const primaryRole = isWaitGateOutTruck(primary) ? 'load_out' : 'unload_in';
+                    twin3DUnits.truck._colorSpec = { roleFlow: primaryRole, cargoType: primaryCtype, blockKey: primaryBlk, meta: primary };
+                    if (twin3DUnits.truck.cargoContainer && this.setContainerColorFn) {
+                        this.setContainerColorFn(
+                            twin3DUnits.truck.cargoContainer,
+                            this.getFlowColorFn(primaryRole, primaryCtype, primaryBlk, primary)
+                        );
+                    }
                     const laneLive = lanesMap[laneCode] || {};
                     const barrierOpen = (laneLive.barrier === 'OPEN');
 
@@ -1421,14 +1453,20 @@
                         ? { x: this.graph.nodes.get(nodeId).svgX, y: this.graph.nodes.get(nodeId).svgY }
                         : { x: 735, y: -158 });
 
+                const fBlk = String(t.target_block || 'B').toUpperCase();
+                const fCtype = fBlk === 'REEFER' ? 'reefer' : (isCfsTruck ? 'lcl' : 'dry');
+                const fRole = isWaitGateOutTruck(t) ? 'load_out' : 'unload_in';
+                const fColorSpec = { roleFlow: fRole, cargoType: fCtype, blockKey: fBlk, meta: t };
+
                 desired.set(key, {
                     key,
                     plate: tPlate,
                     containerNumber: tCtr,
                     isCfsTruck,
                     cabColor: isCfsTruck ? 0xd97706 : cabPalette[idx % cabPalette.length],
-                    boxColor: isCfsTruck ? 0xf59e0b : 0x2563eb,
-                    isReefer: String(t.target_block || '').toUpperCase() === 'REEFER',
+                    boxColor: this.getFlowColorFn(fRole, fCtype, fBlk, t),
+                    colorSpec: fColorSpec,
+                    isReefer: fBlk === 'REEFER',
                     hasBox,
                     nodeId,
                     finalH,
@@ -1452,7 +1490,8 @@
                 desired.set(key, {
                     key,
                     cabColor: 0xea580c,
-                    boxColor: this.getFlowColorFn('unload_in', tr.type, tr.block),
+                    boxColor: this.getFlowColorFn('unload_in', tr.type, tr.block, tr),
+                    colorSpec: { roleFlow: 'unload_in', cargoType: tr.type, blockKey: tr.block, meta: tr },
                     isReefer: tr.type === 'reefer',
                     hasBox: true,
                     nodeId: ap.nodeId,
@@ -1552,7 +1591,7 @@
                     entry = {
                         key, plate: spec.plate || '', containerNumber: spec.containerNumber || '',
                         isCfsTruck: Boolean(spec.isCfsTruck), cfsDocked: Boolean(isInitial && spec.isCfsTruck),
-                        group: grp, wheels, box, mover, exiting: false
+                        group: grp, wheels, box, _colorSpec: spec.colorSpec || null, mover, exiting: false
                     };
                     this.fleetTrucks.set(key, entry);
                 }
@@ -1560,7 +1599,13 @@
                 entry.exiting = false;
                 entry.isCfsTruck = Boolean(spec.isCfsTruck);
                 entry.containerNumber = spec.containerNumber || entry.containerNumber || '';
-                if (entry.box) entry.box.visible = spec.hasBox;
+                entry._colorSpec = spec.colorSpec || entry._colorSpec || null;
+                if (entry.box) {
+                    entry.box.visible = spec.hasBox;
+                    if (this.setContainerColorFn && typeof spec.boxColor === 'number') {
+                        this.setContainerColorFn(entry.box, spec.boxColor);
+                    }
+                }
                 if (entry.isCfsTruck && entry.cfsDocked) {
                     if (entry.group) entry.group.visible = false;
                 } else {

@@ -699,7 +699,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
         $total_pregate_pool = 0;
         $busy_inside_trucks_cnt = 0;
         try {
-            $preadvice_ready_scan = $pdo->query("SELECT pre_gate_code, container_number, truck_plate, job_type, load_status, flow_direction, cargo_type, cycle_no, anomaly_code, resolution_status FROM preadvice WHERE status = 'SCHEDULED' AND COALESCE(gate_scan_locked, 0) = 0 AND COALESCE(arrival_mode, 'TRUCK') = 'TRUCK' ORDER BY (job_type = 'pick_up' AND COALESCE(cargo_type, '') <> 'lcl') DESC, (anomaly_code IS NOT NULL AND anomaly_code <> '' AND resolution_status <> 'OVERRIDDEN_APPROVED') ASC, id ASC LIMIT 250")->fetchAll(PDO::FETCH_ASSOC);
+            $preadvice_ready_scan = $pdo->query("SELECT pre_gate_code, container_number, truck_plate, job_type, load_status, flow_direction, cargo_type, cycle_no, anomaly_code, resolution_status FROM preadvice WHERE status = 'SCHEDULED' AND COALESCE(gate_scan_locked, 0) = 0 AND COALESCE(arrival_mode, 'TRUCK') = 'TRUCK' ORDER BY (job_type = 'pick_up' AND COALESCE(cargo_type, '') <> 'lcl') DESC, (anomaly_code IS NOT NULL AND anomaly_code <> '' AND resolution_status <> 'OVERRIDDEN_APPROVED') ASC, id ASC LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
             $auto_pickup_ready_scan = $pdo->query("SELECT p.pre_gate_code, p.truck_plate, p.driver_name, p.company, p.container_number, p.load_status, p.cargo_type, p.flow_direction, p.size_type, p.target_block, p.cycle_no,
                     c.block, c.bay, c.`row`, c.tier, c.gate_in_time,
                     TIMESTAMPDIFF(MINUTE, COALESCE(c.gate_in_time, p.created_at), NOW()) AS dwell_mins
@@ -737,7 +737,7 @@ $total_ocr_identities = count($ocr_db_containers) + count($queuing_trucks) + $oc
                 ORDER BY (c.flow_direction = 'IMPORT_FULL' AND c.cargo_type = 'dry' AND c.container_number <> 'HLCU7045678') DESC,
                          (c.container_number <> 'HLCU7045678') DESC,
                          c.id ASC
-                LIMIT 250")->fetchAll(PDO::FETCH_ASSOC);
+                LIMIT 500")->fetchAll(PDO::FETCH_ASSOC);
             if (function_exists('cidp_recommend_smart_slot')) {
                 foreach ($gate_in_candidates as &$gcItem) {
                     $recG = cidp_recommend_smart_slot($pdo, $gcItem);

@@ -188,7 +188,7 @@ function ensure_integration_schema(PDO $pdo, bool $force = false): void {
     if (!$force && $done) {
         return;
     }
-    $stamp = cidp_schema_stamp_path('integration_v3');
+    $stamp = cidp_schema_stamp_path('integration_v4');
     if (!$force && is_file($stamp) && (time() - (int)@filemtime($stamp)) < 300) {
         $done = true;
         return;

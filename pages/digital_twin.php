@@ -317,8 +317,8 @@ body.cidp-twin-embed #webglTwinContainer {
                     <button type="button" onclick="setTwin3DCamera('reefer')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-reefer" title="Reefer Cold Chain &amp; Behandle Blok E">Reefer</button>
                     <button type="button" onclick="setTwin3DCamera('rail')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-rail" title="Intermodal Rail Siding Pasoso">Rel KA</button>
                     <button type="button" onclick="setTwin3DCamera('top')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold transition cursor-pointer" id="camBtn-top" title="Tampak Atas Orthographic">90&deg;</button>
-                    <button type="button" onclick="toggleTwinColorMode()" id="btnColorMode" class="px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-[10.5px] font-bold transition cursor-pointer" title="Ubah Mode Warna 3D: Aliran Unload/Load vs Jenis Kargo">
-                        <i class="fa-solid fa-palette mr-0.5"></i><span>Warna: Flow</span>
+                    <button type="button" onclick="toggleTwinColorMode()" id="btnColorMode" class="px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-[#0170b9] border border-sky-200 text-[10.5px] font-bold transition cursor-pointer" title="Ubah Mode Warna 3D: Merek Pelayaran Nyata -> Flow TOS -> Jenis Kargo">
+                        <i class="fa-solid fa-palette mr-0.5"></i><span>Warna: Merek</span>
                     </button>
                     <button type="button" onclick="toggleTwin3DLabels()" class="px-2 py-1 rounded-lg bg-slate-800 text-white text-[10.5px] font-bold transition cursor-pointer" id="btnToggle3DLabels" title="Tampilkan / Sembunyikan Label Mengambang"><i class="fa-solid fa-tag"></i></button>
                     <button type="button" onclick="toggleTwin3DNightMode()" class="w-7 h-7 rounded-lg bg-sky-50 hover:bg-sky-100 text-sky-700 border border-sky-200 flex items-center justify-center text-xs transition cursor-pointer ml-0.5" id="btnTwinNight" title="Ubah Tema Siang Terang (TOS Daylight) / Shift Malam">
@@ -351,12 +351,13 @@ body.cidp-twin-embed #webglTwinContainer {
                         <span class="text-slate-300">|</span>
                         <span id="webglActiveActionText" class="text-slate-700 font-semibold max-w-[200px] sm:max-w-xs truncate">Sinkronisasi Realtime DB...</span>
                     </div>
-                    <div class="bg-white/90 backdrop-blur-md border border-slate-300/90 rounded-xl px-2.5 py-1 text-[10px] text-slate-700 font-bold flex items-center gap-2.5 shadow-sm">
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span>Unload In</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span>Load Out</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span>Stored</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span>Hold</span>
-                        <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs border border-emerald-500 bg-emerald-50 inline-block"></span>Kosong</span>
+                    <div id="twinLegendPill" class="bg-white/90 backdrop-blur-md border border-slate-300/90 rounded-xl px-2.5 py-1 text-[10px] text-slate-700 font-bold flex flex-wrap items-center gap-2 shadow-sm">
+                        <span class="inline-flex items-center gap-1" title="Maersk Line"><span class="w-2.5 h-2.5 rounded-xs bg-sky-400 inline-block"></span>MAEU</span>
+                        <span class="inline-flex items-center gap-1" title="MSC Mediterranean"><span class="w-2.5 h-2.5 rounded-xs bg-yellow-500 inline-block"></span>MSCU</span>
+                        <span class="inline-flex items-center gap-1" title="CMA CGM"><span class="w-2.5 h-2.5 rounded-xs bg-blue-900 inline-block"></span>CMAU</span>
+                        <span class="inline-flex items-center gap-1" title="Ocean Network Express"><span class="w-2.5 h-2.5 rounded-xs bg-pink-600 inline-block"></span>ONEU</span>
+                        <span class="inline-flex items-center gap-1" title="Hapag-Lloyd"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span>HLCU</span>
+                        <span class="inline-flex items-center gap-1" title="Samudera Indonesia"><span class="w-2.5 h-2.5 rounded-xs bg-red-600 inline-block"></span>TGHU</span>
                     </div>
                 </div>
 
@@ -884,7 +885,7 @@ let twinScene, twinCamera, twinRenderer, twinControls;
 let twinAmbientLight, twinDirLight, twinHemiLight;
 let isTwinNightMode = false;
 let showTwin3DLabels = true;
-let twinColorMode = 'flow'; // 'flow' (TOS Unload/Load/Stored/Hold) | 'cargo'
+let twinColorMode = 'brand'; // 'brand' (Merek Pelayaran Nyata) | 'flow' (TOS Unload/Load/Stored/Hold) | 'cargo'
 let twinBayPlanFilter = 'all';
 let twinYardSlotsGroup = null;
 let twinRailYardDropGroup = null;
@@ -1230,6 +1231,7 @@ function initTwinWebGL() {
             createTruckMeshFn: createCompactRealisticTruck3D,
             createContainerMeshFn: createTwin3DContainerBox,
             getFlowColorFn: getFlowColorHex,
+            setContainerColorFn: setTwin3DContainerColor,
             onPulseRing: spawn3DPulseRing,
             onUpdateLabel: updateLabelStatus
         });
@@ -1909,9 +1911,7 @@ function buildTwin3DTerminalEnvironment() {
     twinScene.add(twinGateTrucksGroup);
 }
 
-// Helper Pembuat Boks Kontainer 3D Bertekstur Corrugated Steel + Pintu ISO Locking Rods Realistis
-function createTwin3DContainerBox(length, height, width, colorHex, isCleared = false, isReefer = false, isHold = false) {
-    const group = new THREE.Group();
+function getContainerSideDoorMats(colorHex) {
     const corrTex = getContainerCorrugationTexture();
     const doorTex = getContainerDoorTexture();
 
@@ -1933,9 +1933,31 @@ function createTwin3DContainerBox(length, height, width, colorHex, isCleared = f
             metalness: 0.34
         });
     }
+    return { sideMat: containerMatCache[matKey], endMat: containerMatCache[doorKey] };
+}
 
-    const sideMat = containerMatCache[matKey];
-    const endMat = containerMatCache[doorKey];
+function setTwin3DContainerColor(boxGroup, colorHex) {
+    if (!boxGroup || !boxGroup.children || !boxGroup.children.length) return;
+    const hexNum = (typeof colorHex === 'number') ? colorHex : (parseInt(colorHex, 16) || 0x2563eb);
+    if (boxGroup.userData && boxGroup.userData._colorHex === hexNum) return;
+    const mainBox = boxGroup.children[0];
+    if (!mainBox || !mainBox.isMesh) return;
+    const { sideMat, endMat } = getContainerSideDoorMats(hexNum);
+    const isLongX = (boxGroup.userData && typeof boxGroup.userData._isLongX === 'boolean')
+        ? boxGroup.userData._isLongX
+        : true;
+    mainBox.material = isLongX
+        ? [endMat, sideMat, sideMat, sideMat, sideMat, sideMat]
+        : [sideMat, sideMat, sideMat, sideMat, endMat, sideMat];
+    if (!boxGroup.userData) boxGroup.userData = {};
+    boxGroup.userData._colorHex = hexNum;
+}
+
+// Helper Pembuat Boks Kontainer 3D Bertekstur Corrugated Steel + Pintu ISO Locking Rods Realistis
+function createTwin3DContainerBox(length, height, width, colorHex, isCleared = false, isReefer = false, isHold = false) {
+    const group = new THREE.Group();
+    const hexNum = (typeof colorHex === 'number') ? colorHex : (parseInt(colorHex, 16) || 0x2563eb);
+    const { sideMat, endMat } = getContainerSideDoorMats(hexNum);
     const isLongX = (length >= width);
     const materials = isLongX
         ? [endMat, sideMat, sideMat, sideMat, sideMat, sideMat]
@@ -1945,6 +1967,8 @@ function createTwin3DContainerBox(length, height, width, colorHex, isCleared = f
     mainBox.castShadow = true;
     mainBox.receiveShadow = true;
     group.add(mainBox);
+    group.userData._isLongX = isLongX;
+    group.userData._colorHex = hexNum;
 
     const edgeColor = isHold ? 0xfef08a : (isCleared ? 0x10b981 : 0x0f172a);
     const edgeKey = `edge_${edgeColor}`;
@@ -2572,7 +2596,40 @@ function updateTwin3DFloatingLabels() {
 // =========================================================================
 // 5. RENDER KONTAINER DI YARD & PALET DI DALAM GUDANG CFS (3D & 2D)
 // =========================================================================
-function getFlowColorHex(roleFlow, fallbackType, blkKey) {
+function getContainerBrandColorHex(containerMeta, fallbackType, blkKey) {
+    let cn = '';
+    let owner = '';
+    if (typeof containerMeta === 'string') {
+        cn = containerMeta;
+    } else if (containerMeta && typeof containerMeta === 'object') {
+        cn = String(containerMeta.container_number || containerMeta.containerNo || containerMeta.container || '');
+        owner = String(containerMeta.owner || containerMeta.owner_company || containerMeta.shipping_line || containerMeta.company || '');
+    }
+    const prefix = cn.trim().toUpperCase().slice(0, 4);
+    const ownLow = owner.trim().toLowerCase();
+
+    // Warna kontainer sesuai livery merek pelayaran di dunia nyata
+    if (/^(MAEU|MSKU|MRKU|MSDU|SUDU)$/.test(prefix) || ownLow.includes('maersk')) return 0x38bdf8; // Maersk Light Blue
+    if (/^(MSCU|MEDU|MSMU)$/.test(prefix) || /\bmsc\b/.test(ownLow) || ownLow.includes('mediterranean')) return 0xeab308; // MSC Gold Yellow
+    if (/^(CMAU|CGMU|ECMU|APRU)$/.test(prefix) || ownLow.includes('cma')) return 0x1e3a8a; // CMA CGM Navy Blue
+    if (/^(ONEU|NYKU|MOLU|KKFU)$/.test(prefix) || ownLow.includes('ocean network') || /\bone\b/.test(ownLow)) return 0xdb2777; // ONE Magenta
+    if (/^(HLCU|HLXU|FANU)$/.test(prefix) || ownLow.includes('hapag')) return 0xf97316; // Hapag-Lloyd Orange
+    if (/^(TGHU|SIID|SAMU)$/.test(prefix) || ownLow.includes('samudera')) return 0xdc2626; // Samudera Indonesia Crimson Red
+    if (/^(EMCU|EGHU|EISU)$/.test(prefix) || ownLow.includes('evergreen')) return 0x15803d; // Evergreen Dark Green
+    if (/^(COSU|CSNU|CBHU)$/.test(prefix) || ownLow.includes('cosco')) return 0x0284c7; // COSCO Blue
+    if (prefix === 'OOLU' || ownLow.includes('oocl')) return 0x475569; // OOCL Charcoal Grey
+    if (prefix === 'YMLU' || ownLow.includes('yang ming')) return 0xb45309; // Yang Ming Earth Amber
+    if (prefix === 'ZIMU' || /\bzim\b/.test(ownLow)) return 0x4f46e5; // ZIM Indigo
+
+    if (fallbackType === 'reefer' || blkKey === 'REEFER') return 0x06b6d4;
+    if (blkKey === 'EMPTY') return 0x94a3b8;
+    return 0x64748b;
+}
+
+function getFlowColorHex(roleFlow, fallbackType, blkKey, containerMeta = null) {
+    if (twinColorMode === 'brand') {
+        return getContainerBrandColorHex(containerMeta, fallbackType, blkKey);
+    }
     if (twinColorMode === 'cargo') {
         if (fallbackType === 'reefer' || blkKey === 'REEFER') return 0x06b6d4;
         if (fallbackType === 'dg' || blkKey === 'E' || blkKey === 'DG') return 0xdc2626;
@@ -2586,19 +2643,69 @@ function getFlowColorHex(roleFlow, fallbackType, blkKey) {
     return 0x64748b;
 }
 
+function renderTwinLegendPill() {
+    const el = document.getElementById('twinLegendPill');
+    if (!el) return;
+    if (twinColorMode === 'brand') {
+        el.innerHTML = `
+            <span class="inline-flex items-center gap-1" title="Maersk Line"><span class="w-2.5 h-2.5 rounded-xs bg-sky-400 inline-block"></span>MAEU</span>
+            <span class="inline-flex items-center gap-1" title="MSC Mediterranean"><span class="w-2.5 h-2.5 rounded-xs bg-yellow-500 inline-block"></span>MSCU</span>
+            <span class="inline-flex items-center gap-1" title="CMA CGM"><span class="w-2.5 h-2.5 rounded-xs bg-blue-900 inline-block"></span>CMAU</span>
+            <span class="inline-flex items-center gap-1" title="Ocean Network Express"><span class="w-2.5 h-2.5 rounded-xs bg-pink-600 inline-block"></span>ONEU</span>
+            <span class="inline-flex items-center gap-1" title="Hapag-Lloyd"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span>HLCU</span>
+            <span class="inline-flex items-center gap-1" title="Samudera Indonesia"><span class="w-2.5 h-2.5 rounded-xs bg-red-600 inline-block"></span>TGHU</span>
+        `;
+    } else if (twinColorMode === 'cargo') {
+        el.innerHTML = `
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-blue-600 inline-block"></span>Dry FCL</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-cyan-500 inline-block"></span>Reefer</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-red-600 inline-block"></span>DG / B3</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-violet-600 inline-block"></span>Domestik</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-400 inline-block"></span>Empty</span>
+        `;
+    } else {
+        el.innerHTML = `
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-orange-500 inline-block"></span>Unload In</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-emerald-500 inline-block"></span>Load Out</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-slate-500 inline-block"></span>Stored</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs bg-rose-600 inline-block"></span>Hold</span>
+            <span class="inline-flex items-center gap-1"><span class="w-2.5 h-2.5 rounded-xs border border-emerald-500 bg-emerald-50 inline-block"></span>Kosong</span>
+        `;
+    }
+}
+
 function toggleTwinColorMode() {
-    twinColorMode = (twinColorMode === 'flow') ? 'cargo' : 'flow';
+    const order = ['brand', 'flow', 'cargo'];
+    const curIdx = order.indexOf(twinColorMode);
+    twinColorMode = order[(curIdx + 1) % order.length];
     const btn = document.getElementById('btnColorMode');
     if (btn) {
-        btn.className = (twinColorMode === 'flow')
-            ? 'px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-[10.5px] font-bold transition cursor-pointer'
-            : 'px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold transition cursor-pointer';
+        if (twinColorMode === 'brand') {
+            btn.className = 'px-2 py-1 rounded-lg bg-sky-50 hover:bg-sky-100 text-[#0170b9] border border-sky-200 text-[10.5px] font-bold transition cursor-pointer';
+        } else if (twinColorMode === 'flow') {
+            btn.className = 'px-2 py-1 rounded-lg bg-orange-50 hover:bg-orange-100 text-orange-700 border border-orange-200 text-[10.5px] font-bold transition cursor-pointer';
+        } else {
+            btn.className = 'px-2 py-1 rounded-lg bg-blue-50 hover:bg-blue-100 text-blue-700 border border-blue-200 text-[10.5px] font-bold transition cursor-pointer';
+        }
         const span = btn.querySelector('span');
-        if (span) span.textContent = (twinColorMode === 'flow') ? 'Warna: Flow' : 'Warna: Kargo';
+        if (span) {
+            span.textContent = (twinColorMode === 'brand')
+                ? 'Warna: Merek'
+                : (twinColorMode === 'flow' ? 'Warna: Flow' : 'Warna: Kargo');
+        }
     }
+    renderTwinLegendPill();
     if (currentTwinState && currentTwinState.physical) {
         render3DBlockSlots(currentTwinState.physical.active_slots || []);
         render3DTransitAndRail(currentTwinState.physical);
+        renderCfsWarehouseState(
+            currentTwinState.physical.cfs_pallets || [],
+            currentTwinState.physical.cfs_summary || {},
+            currentTwinState.physical.cfs_containers || []
+        );
+    }
+    if (window.twinMotionController && typeof window.twinMotionController.refreshContainerColors === 'function') {
+        window.twinMotionController.refreshContainerColors();
     }
 }
 
@@ -2766,7 +2873,7 @@ function render3DBlockSlots(slots) {
         const isReefer = (slot.type === 'reefer' || blkKey === 'REEFER');
         const isHold = (slot.role_flow === 'hold');
         const isCleared = (slot.customs === 'SPPB_CLEARED');
-        const colorHex = getFlowColorHex(slot.role_flow || 'stored', slot.type, blkKey);
+        const colorHex = getFlowColorHex(slot.role_flow || 'stored', slot.type, blkKey, slot);
 
         const box3D = createTwin3DContainerBox(12.2, 2.55, 2.5, colorHex, isCleared, isReefer, isHold);
         box3D.position.set(center3D.x + offsetX, posY, center3D.z + offsetZ);
@@ -2857,7 +2964,7 @@ function render3DTransitAndRail(physical) {
             g.position.set(p.x, 0, p.z);
             g.rotation.y = wp.rot;
 
-            const box = createTwin3DContainerBox(12.0, 2.5, 2.4, getFlowColorHex('unload_in', tr.type, tr.block), false, tr.type === 'reefer', false);
+            const box = createTwin3DContainerBox(12.0, 2.5, 2.4, getFlowColorHex('unload_in', tr.type, tr.block, tr), false, tr.type === 'reefer', false);
             box.position.set(-0.8, 2.55, 0);
             box.children.forEach(ch => {
                 ch.userData = { slotData: tr, zoneType: 'GATE', zoneId: 'GATE' };
@@ -3104,7 +3211,7 @@ function render3DTransitAndRail(physical) {
             const boxLen = is20Box ? 6.1 : 12.2;
             const box = createTwin3DContainerBox(
                 boxLen, 2.55, 2.45,
-                rc ? getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL') : getFlowColorHex('load_out', 'dry', 'RAIL'),
+                rc ? getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL', rc) : getFlowColorHex('load_out', 'dry', 'RAIL'),
                 rc ? (rc.customs === 'SPPB_CLEARED' || rc.customs === 'NPE_ISSUED') : true,
                 rc ? (rc.type === 'reefer') : false,
                 rc ? (rc.role_flow === 'hold') : false
@@ -3243,7 +3350,7 @@ function renderCfsWarehouseState(pallets, cfsSummary, cfsContainers) {
 
             // Truk mundur menempel ke Rampa D1-D5 (kabin menghadap Timur ke arah Yard, skala rapi di apron)
             const cabColor = isPickup ? 0x0284c7 : 0xd97706;
-            const boxColor = isPickup ? 0x0ea5e9 : 0xf59e0b;
+            const boxColor = getFlowColorHex(isPickup ? 'load_out' : 'unload_in', 'lcl', 'CFS', enriched);
             const truckGrp = createCompactRealisticTruck3D(cabColor);
             truckGrp.position.set(19.2, 0, dz);
             truckGrp.rotation.y = 0;
@@ -4499,7 +4606,12 @@ function updateTwinYardRtgChoreography(dt = 0.016) {
                 });
             }
         }
-        if (u3d.carriedBox) u3d.carriedBox.visible = hasBox;
+        if (u3d.carriedBox) {
+            if (hasBox && job && job.containerNo) {
+                setTwin3DContainerColor(u3d.carriedBox, getFlowColorHex('unload_in', blk === 'REEFER' ? 'reefer' : 'dry', blk, job.containerNo));
+            }
+            u3d.carriedBox.visible = hasBox;
+        }
 
         updateLabelStatus(key, meta.eqId, statusTxt);
         const domId = SPRITE_DOM_MAP[key];
@@ -4639,7 +4751,7 @@ function updateTwinRailIdleStatusUI() {
 
 function createTempYardDropBoxMesh(slotObj, containerNo, isReefer = false) {
     if (!twinRailYardDropGroup || typeof createTwin3DContainerBox !== 'function') return null;
-    const colorHex = getFlowColorHex('unload_in', isReefer ? 'reefer' : 'dry', slotObj.block);
+    const colorHex = getFlowColorHex('unload_in', isReefer ? 'reefer' : 'dry', slotObj.block, { container_number: containerNo });
     const mesh = createTwin3DContainerBox(12.2, 2.55, 2.5, colorHex, false, isReefer, false);
     mesh.position.set(slotObj.worldX, slotObj.worldY, slotObj.worldZ);
     mesh.visible = false;

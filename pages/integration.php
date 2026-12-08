@@ -597,11 +597,11 @@ $init_stats = [
                     </select>
                     <input type="text" id="preadviceSearch" oninput="renderPreadviceFiltered()" placeholder="Cari plat / box / anomali..." class="w-36 sm:w-44 px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs bg-slate-50 focus:bg-white focus:outline-none">
                     <select id="preadviceLimitSelect" onchange="renderPreadviceFiltered()" class="px-2.5 py-1.5 rounded-lg border border-slate-200 text-xs font-bold bg-slate-50 text-slate-700 cursor-pointer">
+                        <option value="all" selected>Semua Data (300+)</option>
                         <option value="10">Tampil: 10</option>
                         <option value="25">Tampil: 25</option>
-                        <option value="50" selected>Tampil: 50</option>
+                        <option value="50">Tampil: 50</option>
                         <option value="100">Tampil: 100</option>
-                        <option value="all">Semua (200+)</option>
                     </select>
                     <button type="button" onclick="exportPreadviceCsv()" class="px-2.5 py-1.5 rounded-lg bg-emerald-50 hover:bg-emerald-100 text-emerald-700 border border-emerald-200 text-xs font-bold cursor-pointer flex items-center gap-1" title="Unduh Laporan Pre-Advice (Excel CSV)">
                         <i class="fa-solid fa-file-excel"></i><span>Excel</span>
@@ -1459,10 +1459,10 @@ function renderPreadviceFiltered() {
         return;
     }
 
-    const limVal = document.getElementById('preadviceLimitSelect')?.value || '50';
-    const limNum = (limVal === 'all') ? 9999 : (parseInt(limVal, 10) || 50);
+    const limVal = document.getElementById('preadviceLimitSelect')?.value || 'all';
+    const limNum = (limVal === 'all') ? 9999 : (parseInt(limVal, 10) || 9999);
     const tblPa  = document.getElementById('preadviceTable');
-    if (tblPa) tblPa.dataset.gridLimit = (limVal === 'all') ? '50' : String(limNum);
+    if (tblPa) tblPa.dataset.gridLimit = (limVal === 'all') ? '25' : String(limNum);
     const visible = (limVal === 'all') ? rows : rows.slice(0, limNum);
 
     tbody.innerHTML = visible.map((r, idx) => {
