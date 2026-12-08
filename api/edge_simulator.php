@@ -8,8 +8,10 @@
  * semuanya diambil dari tabel pre-advice (data yang sudah terdaftar di database).
  */
 
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-cache, no-store, must-revalidate');
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store, must-revalidate');
+}
 
 require_once __DIR__ . '/../config/rbac.php';
 if (function_exists('cidp_current_role')) { cidp_current_role(); }
@@ -503,6 +505,7 @@ switch ($action) {
         break;
 
     case 'trigger_anomaly':
+        cidp_enforce_api_capability('integration_ops', 'Simulasi Trigger Anomali Lapangan');
         // Simulasi Trigger Anomali Operasional Nyata di Lapangan (Gate, Timbangan 80T VGM, Segel, Bea Cukai, & Gate-Out)
         $anom_type = strtolower(trim($_GET['type'] ?? ($_POST['type'] ?? 'doc_expired')));
         $code_param = trim($_GET['code'] ?? ($_POST['code'] ?? ''));
@@ -522,20 +525,27 @@ switch ($action) {
         $targetAnomCode = $mapCode[$anom_type] ?? strtoupper($anom_type);
 
         if ($targetAnomCode === 'GATE_OUT_INTERLOCK_BLOCK') {
-            // Pilih kontainer di yard yang belum SPPB atau masih punya tagihan PENDING
+            // Pilih kontainer di yard yang belum SPPB atau masih punya tagihan PENDING;
+            // hanya jika semua sudah cleared baru turunkan sementara 1 box dan simpan status aslinya untuk rollback bersih
+            $downgradedFrom = null;
             $c = sim_pick_container($pdo, "status = 'in_yard' AND (customs_status <> 'SPPB_CLEARED' OR container_number IN (SELECT container_number FROM billing_invoices WHERE payment_status <> 'PAID'))");
             if (!$c) {
                 $c = sim_pick_container($pdo, "status = 'in_yard'");
                 if ($c) {
+                    $downgradedFrom = (string)($c['customs_status'] ?? 'SPPB_CLEARED');
                     $pdo->prepare("UPDATE containers SET customs_status = 'AWAITING_CLEARANCE' WHERE container_number = ?")->execute([$c['container_number']]);
                 }
             }
             if (!$c) {
                 http_response_code(404);
-                echo json_encode(['success' => false, 'error' => 'Tidak ada kontainer di yard untuk diuji Gate-Out Interlock.'], JSON_PRETTY_PRINT);
+                echo json_encode(['success' => false, 'error' => 'Tidak ada kontainer di yard untuk diuji Gate-Out Interlock (masukkan 1 kontainer ke Yard terlebih dahulu).'], JSON_PRETTY_PRINT);
                 exit;
             }
-            $res = post_local_event('TRUCK_GATE_OUT', ['container_number' => $c['container_number']], 'GATE-OUT-LANE-01');
+            $goPayload = ['container_number' => $c['container_number']];
+            if ($downgradedFrom !== null) {
+                $goPayload['sim_prev_customs_status'] = $downgradedFrom;
+            }
+            $res = post_local_event('TRUCK_GATE_OUT', $goPayload, 'GATE-OUT-LANE-01');
             echo sim_attach_bundle($pdo, [
                 'success'          => false,
                 'anomaly_triggered'=> true,
@@ -642,6 +652,7 @@ switch ($action) {
         break;
 
     case 'send_unregistered':
+        cidp_enforce_api_capability('integration_ops', 'Simulasi Truk Tak Terdaftar (DLQ)');
         // Uji DLQ: sensor membaca truk yang TIDAK ada di pre-advice
         $res = post_local_event('TRUCK_GATE_ARRIVAL', [
             'truck_plate' => 'B 0000 XXX',
@@ -651,21 +662,27 @@ switch ($action) {
         break;
 
     case 'tamper_test':
+        cidp_enforce_api_capability('integration_ops', 'Simulasi Manipulasi Payload HMAC');
         // Uji Cryptographic Trust (Slide 8): Tanda tangan HMAC dihitung untuk 34.850 kg, tetapi payload dimanipulasi menjadi 20.000 kg (Man-in-the-Middle)
-        $orig_payload = ['truck_plate' => 'B 1137 KFA', 'container_number' => 'MSCU9180379', 'weight_gross' => 34850.0];
-        $tampered_payload = ['truck_plate' => 'B 1137 KFA', 'container_number' => 'MSCU9180379', 'weight_gross' => 20000.0];
+        $sampleCn = 'SIMU990401' . iso6346_check_digit('SIMU990401');
+        $samplePl = 'B 9401 SIM';
+        $orig_payload = ['truck_plate' => $samplePl, 'container_number' => $sampleCn, 'weight_gross' => 34850.0];
+        $tampered_payload = ['truck_plate' => $samplePl, 'container_number' => $sampleCn, 'weight_gross' => 20000.0];
         $orig_sig = oauth_compute_payload_hmac('cidp-edge-gate-01', 'TRUCK_WEIGHBRIDGE', $orig_payload, '');
         $res = post_local_event('TRUCK_WEIGHBRIDGE', $tampered_payload, 'MITM-ATTACKER-PROXY', 'cidp-edge-gate-01', $orig_sig);
         echo sim_attach_bundle($pdo, ['success' => false, 'expected' => 'HMAC_SIGNATURE_MISMATCH_401', 'result' => $res]);
         break;
 
     case 'scope_violation_test':
+        cidp_enforce_api_capability('integration_ops', 'Simulasi Pelanggaran Scope OAuth2');
         // Uji Least Privilege Scope (Slide 7): Perangkat Timbangan (cidp-edge-gate-01) mencoba menembak pelunasan tagihan PAYMENT_SETTLED
-        $res = post_local_event('PAYMENT_SETTLED', ['container_number' => 'MSCU9180379'], 'COMPROMISED-GATE-PC', 'cidp-edge-gate-01');
+        $sampleCn = 'SIMU990403' . iso6346_check_digit('SIMU990403');
+        $res = post_local_event('PAYMENT_SETTLED', ['container_number' => $sampleCn], 'COMPROMISED-GATE-PC', 'cidp-edge-gate-01');
         echo sim_attach_bundle($pdo, ['success' => false, 'expected' => 'INSUFFICIENT_SCOPE_403', 'result' => $res]);
         break;
 
     case 'surge_test':
+        cidp_enforce_api_capability('integration_ops', 'Simulasi Lonjakan Trafik Surge Buffer');
         // Uji Lonjakan Transaksi (Rate Limiting + Edge Backpressure Buffer, Zero Data Loss)
         @unlink(cidp_rate_cache_file());
         $t0 = microtime(true);
@@ -705,6 +722,10 @@ switch ($action) {
             }
         }
         $elapsedMs = round((microtime(true) - $t0) * 1000, 1);
+        // Kembalikan alat tanpa beban ke idle agar tidak terlihat macet operating di Alat & 3D
+        try {
+            $pdo->exec("UPDATE equipment SET status = 'idle' WHERE equipment_id IN ('RS-01', 'RS-02') AND (current_container IS NULL OR current_container = '')");
+        } catch (Throwable $e) {}
         echo sim_attach_bundle($pdo, [
             'success'           => true,
             'expected'          => 'SURGE_BACKPRESSURE_HANDLED',

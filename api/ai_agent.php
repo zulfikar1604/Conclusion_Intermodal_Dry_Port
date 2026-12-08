@@ -166,14 +166,17 @@ try {
         $sense = ai_agent_sense_snapshot($pdo);
         $probe = ai_agent_call_llm($pdo, $cfg, 'Berikan ringkasan status terminal dalam 1 kalimat singkat tanpa mengubah data.', $sense);
         if (!empty($probe['ok'])) {
+            $used = (string)($probe['model_used'] ?? $cfg['model_name']);
+            $failoverNote = ($used !== '' && $used !== $cfg['model_name']) ? " [failover otomatis dari {$cfg['model_name']}]" : '';
             ai_api_out([
                 'success' => true,
-                'message' => "Koneksi ke {$cfg['provider']} ({$cfg['model_name']}) berhasil: " . ($probe['plan_summary'] ?? 'OK'),
+                'model_used' => $used,
+                'message' => "Koneksi ke {$cfg['provider']} ({$used}){$failoverNote} berhasil: " . ($probe['plan_summary'] ?? 'OK'),
             ]);
         }
         ai_api_out([
             'success' => false,
-            'message' => 'Uji koneksi gagal: ' . ($probe['reason'] ?? 'Unknown error') . ' (Local Brain tetap siap sebagai fallback).',
+            'message' => 'Uji koneksi gagal: ' . mb_substr((string)($probe['reason'] ?? 'Unknown error'), 0, 180) . ' (Local Smart Engine tetap siap sebagai fallback).',
         ], 422);
     }
 

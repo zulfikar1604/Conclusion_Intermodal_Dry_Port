@@ -5,45 +5,233 @@
  * File: api/dryport_action.php
  */
 
-header('Content-Type: application/json; charset=utf-8');
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+}
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../config/rbac.php';
-if (function_exists('cidp_current_role')) { cidp_current_role(); }
-if (session_status() === PHP_SESSION_ACTIVE) { @session_write_close(); }
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/dryport_flow_engine.php';
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/odoo_sync_helper.php';
 
+if (!empty($GLOBALS['__cidp_dryport_replay_input']) && is_array($GLOBALS['__cidp_dryport_replay_input'])) {
+    $in = $GLOBALS['__cidp_dryport_replay_input'];
+} else {
+    $raw = file_get_contents('php://input');
+    $in  = json_decode($raw, true);
+    if (!is_array($in)) {
+        $in = $_POST;
+    }
+}
+$isDryportDirectHttp = (basename($_SERVER['SCRIPT_FILENAME'] ?? '') === 'dryport_action.php') && empty($in['bcp_replay']);
+if ($isDryportDirectHttp) {
+    if (function_exists('cidp_current_role')) { cidp_current_role(); }
+    if (session_status() === PHP_SESSION_ACTIVE) { @session_write_close(); }
+}
+
 if (!isset($pdo) || !($pdo instanceof PDO)) {
     http_response_code(500);
     echo json_encode(['success' => false, 'message' => 'Koneksi database tidak tersedia.']);
-    exit;
+    if ($isDryportDirectHttp) exit;
+    return;
 }
 
 ensure_integration_schema($pdo);
 cidp_ensure_dryport_intermodal_schema($pdo);
 
-$raw = file_get_contents('php://input');
-$in  = json_decode($raw, true);
-if (!is_array($in)) {
-    $in = $_POST;
-}
 $action = trim((string)($in['action'] ?? $_GET['action'] ?? ''));
 
 // Cek status simulasi jaringan (ONLINE | SERVER_LAG | SERVER_OFFLINE)
-$netSimMode = 'ONLINE';
-try {
-    $nm = $pdo->query("SELECT setting_value FROM system_thresholds WHERE setting_key = 'network_sim_mode'")->fetchColumn();
-    if (in_array($nm, ['ONLINE', 'SERVER_LAG', 'SERVER_OFFLINE'], true)) {
-        $netSimMode = $nm;
-    }
-} catch (Throwable $e) {}
+$netSimMode = cidp_get_network_sim_mode($pdo);
 
 $lagSuffix = '';
-if ($netSimMode === 'SERVER_LAG' && !in_array($action, ['set_network_sim_mode', 'flush_offline_buffer', 'seed_5flows'], true)) {
+if ($netSimMode === 'SERVER_LAG' && empty($in['bcp_replay']) && !in_array($action, ['set_network_sim_mode', 'flush_offline_buffer', 'seed_5flows'], true)) {
     usleep(1500000); // Simulasi latensi server eksternal 1.500 ms
     $lagSuffix = ' [SIMULASI SERVER LAG 1.500ms: Sempat melambat, otomatis retry & berhasil]';
+}
+
+/**
+ * Eksekusi Gate-In Truk Penjemput Kontainer di Lapangan (Chassis Kosong masuk Gate-In -> menuju Blok Yard -> terbitkan WO Lift-On).
+ * Mendukung baik kontainer KOSONG (EMPTY) maupun BERISI (FULL: Impor/Ekspor) yang sudah berada di Yard,
+ * baik dipicu melalui Scan Barcode Pre-Advice (PG-PU-...) maupun pemicu Gate-In Chassis Penjemput.
+ */
+function cidp_execute_pickup_chassis_gate_in_core(PDO $pdo, array $in, string $lagSuffix = ''): array {
+    $cn         = strtoupper(trim((string)($in['container_number'] ?? '')));
+    $plate      = strtoupper(trim((string)($in['truck_plate'] ?? '')));
+    $drv        = trim((string)($in['driver_name'] ?? 'Sopir Ekspedisi Penjemput'));
+    $reqInLane  = trim((string)($in['gate_lane'] ?? $in['lane_id'] ?? ''));
+    $scanSource = strtoupper(trim((string)($in['scan_source'] ?? '')));
+    $pa         = is_array($in['pre_gate_row'] ?? null) ? $in['pre_gate_row'] : null;
+
+    if ($cn === '') {
+        throw new Exception('Pilih kontainer di Yard yang akan dijemput oleh Truk Chassis Kosong.');
+    }
+
+    if (!$pa && !empty($in['pre_gate_id'])) {
+        $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE id = ? LIMIT 1");
+        $stPa->execute([(int)$in['pre_gate_id']]);
+        $pa = $stPa->fetch(PDO::FETCH_ASSOC) ?: null;
+    } elseif (!$pa && !empty($in['pre_gate_code'])) {
+        $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(pre_gate_code) = ? ORDER BY id DESC LIMIT 1");
+        $stPa->execute([strtoupper(trim((string)$in['pre_gate_code']))]);
+        $pa = $stPa->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+    if (!$pa) {
+        $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(container_number) = ? AND job_type = 'pick_up' ORDER BY (status = 'SCHEDULED' AND COALESCE(gate_scan_locked, 0) = 0) DESC, id DESC LIMIT 1");
+        $stPa->execute([$cn]);
+        $pa = $stPa->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    if ($plate === '') {
+        $plate = !empty($pa['truck_plate']) ? strtoupper(trim((string)$pa['truck_plate'])) : sprintf('B %d BKS', rand(9501, 9989));
+    }
+    if (!empty($pa['driver_name']) && $drv === 'Sopir Ekspedisi Penjemput') {
+        $drv = (string)$pa['driver_name'];
+    }
+    $comp = trim((string)($pa['company'] ?? 'PT Armada Penjemput Resmi'));
+
+    $st = $pdo->prepare("SELECT * FROM containers WHERE UPPER(container_number) = ? AND status = 'in_yard' LIMIT 1");
+    $st->execute([$cn]);
+    $ctr = $st->fetch(PDO::FETCH_ASSOC);
+    if (!$ctr) {
+        throw new Exception("Kontainer {$cn} belum berada di dalam Lapangan Yard (atau sudah sedang diangkut keluar).");
+    }
+
+    // Validasi syarat dokumen/kondisi sebelum Truk Penjemput masuk (tagihan tetap dapat dilunasi sebelum Setujui Gate-Out)
+    $holdEval = cidp_recompute_container_holds($pdo, $cn);
+    if ($ctr['load_status'] === 'FULL') {
+        $nonBillHolds = array_values(array_diff($holdEval['holds'] ?? [], ['BILLING_UNPAID']));
+        if (!empty($nonBillHolds) && ($ctr['flow_direction'] ?? 'IMPORT_FULL') === 'IMPORT_FULL') {
+            throw new Exception("DITOLAK MASUK GATE PENJEMPUT: Dokumen kontainer {$cn} belum lengkap (" . implode(', ', $nonBillHolds) . ")! Selesaikan SPPB/D/O terlebih dahulu.");
+        }
+    } else {
+        if (!in_array($ctr['lifecycle_state'], ['RESERVED', 'AVAILABLE'], true)) {
+            throw new Exception("DITOLAK MASUK GATE PENJEMPUT: Kontainer kosong {$cn} masih dalam tahap {$ctr['lifecycle_state']}!");
+        }
+        if ($ctr['lifecycle_state'] === 'AVAILABLE') {
+            $pdo->prepare("UPDATE containers SET lifecycle_state = 'RESERVED', flow_direction = CASE WHEN flow_direction = 'STREET_TURN' THEN 'STREET_TURN' ELSE 'EMPTY_RELEASE' END, departure_mode = 'TRUCK' WHERE id = ?")
+                ->execute([(int)$ctr['id']]);
+            $ctr['lifecycle_state'] = 'RESERVED';
+        }
+    }
+    cidp_assert_no_unresolved_errors($pdo, $cn, 'GATE-IN CHASSIS PENJEMPUT', [
+        'check_customs_hold'       => true,
+        'check_customs_wo'         => true,
+        'require_reefer_unplugged' => false,
+    ]);
+
+    $blkPick   = strtoupper(trim((string)($ctr['block'] ?: 'A')));
+    $exactSlot = sprintf('%s-B%02d-R%02d-T%02d', $blkPick, (int)($ctr['bay'] ?: 1), (int)($ctr['row'] ?: 1), (int)($ctr['tier'] ?: 1));
+    $isEmpPick = ($ctr['load_status'] === 'EMPTY');
+    $flowPick  = strtoupper(trim((string)($ctr['flow_direction'] ?: ($isEmpPick ? 'EMPTY_RELEASE' : 'IMPORT_FULL'))));
+    $boxTypeDesc = $isEmpPick
+        ? "Empty {$ctr['shipping_line']} ({$ctr['size_type']})"
+        : (($flowPick === 'EXPORT_FULL' ? 'Ekspor Isi' : 'Impor Isi') . " ({$ctr['size_type']})");
+
+    $inLane = function_exists('cidp_pick_gate_lane')
+        ? cidp_pick_gate_lane($pdo, 'IN', [
+            'lane'       => $reqInLane,
+            'cargo_type' => $isEmpPick ? 'empty' : ($ctr['cargo_type'] ?? 'dry'),
+            'block'      => $blkPick,
+            'job_type'   => 'pick_up',
+        ])
+        : ($reqInLane ?: 'IN-04');
+
+    $eirNo = 'EIR-IN-' . date('His') . '-' . rand(10, 99);
+    $pdo->prepare("INSERT INTO gate_eir
+        (eir_number, container_number, truck_plate, direction, load_status, flow_type, shipping_line, seal_number, vgm_weight_kg, structural_condition, cleanliness_condition, door_gasket_ok, classification_result, damage_notes, photo_evidence_code, estimated_repair_cost, liable_party, inspector_name)
+        VALUES (?, ?, ?, 'IN', 'EMPTY', ?, ?, NULL, 12000, 'GOOD', 'CLEAN', 1, 'CLEAN_AVAILABLE', ?, ?, 0, 'NONE', 'Petugas Gate & Surveyor EIR')")
+        ->execute([
+            $eirNo, $cn, $plate, $flowPick, $ctr['shipping_line'] ?? 'Maersk Line',
+            ($scanSource !== '' ? "Scan Barcode {$scanSource}: " : '') . "Chassis Kosong Penjemput masuk {$inLane} menuju {$exactSlot}.",
+            'PHOTO-' . $eirNo . '.JPG',
+        ]);
+
+    $scannedNow = date('Y-m-d H:i:s');
+    if ($pa) {
+        $pdo->prepare("UPDATE preadvice SET truck_plate = ?, status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW() WHERE id = ?")
+            ->execute([$plate, (int)$pa['id']]);
+    }
+
+    $missionPick = $isEmpPick ? 'empty_release' : ($flowPick === 'EXPORT_FULL' ? 'pick_export' : 'pick_import');
+    $destPick    = "Chassis Kosong -> {$exactSlot} | Ambil {$cn} ({$boxTypeDesc})";
+    cidp_claim_or_upsert_gate_in_truck($pdo, [
+        'license_plate'    => $plate,
+        'driver_name'      => $drv,
+        'company'          => $comp,
+        'job_type'         => 'pick_up',
+        'mission_type'     => $missionPick,
+        'container_number' => $cn,
+        'target_block'     => $blkPick,
+        'destination'      => $destPick,
+        'weight_gross'     => 12000,
+        'weight_tare'      => 12000,
+        'gate_lane'        => $inLane,
+        'status'           => 'in_yard',
+        'overwrite_meta'   => true,
+    ]);
+
+    $pdo->prepare("UPDATE containers SET departure_mode = 'TRUCK' WHERE id = ?")->execute([(int)$ctr['id']]);
+    $pdo->prepare("UPDATE truck_appointments SET status = 'CHECKED_IN', truck_plate = ?, checked_in_at = NOW() WHERE UPPER(container_number) = ? AND status = 'BOOKED'")
+        ->execute([$plate, $cn]);
+
+    $gateInPuBill = cidp_charge_gate_in_auto_paid($pdo, $cn, [
+        'truck_plate'    => $plate,
+        'gate_lane'      => $inLane,
+        'billable_party' => $ctr['consignee_shipper'] ?: ("{$comp} ({$plate})"),
+        'skip_odoo_sync' => true,
+    ]);
+
+    $chkWo = $pdo->prepare("SELECT wo_number FROM work_orders WHERE UPPER(container_number) = ? AND wo_type = 'LOAD_YARD_TO_TRUCK' AND status IN ('QUEUED','IN_PROGRESS') LIMIT 1");
+    $chkWo->execute([$cn]);
+    $woNo = (string)($chkWo->fetchColumn() ?: '');
+    if ($woNo === '') {
+        $woNo = 'WO-PU-' . date('His') . '-' . rand(10, 99);
+        $opRule = cidp_resolve_block_operator($pdo, $blkPick);
+        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
+            VALUES (?, ?, 'LOAD_YARD_TO_TRUCK', 'HIGH', ?, 'GATE_OUT', ?, ?, ?, ?, ?, 'QUEUED', ?)")
+            ->execute([
+                $woNo, $cn, $exactSlot,
+                (int)($ctr['bay'] ?: 1), (int)($ctr['row'] ?: 1), (int)($ctr['tier'] ?: 1),
+                $opRule['equipment_id'], $opRule['operator_name'],
+                "Lift-On {$boxTypeDesc} {$cn} dari {$exactSlot} ke Chassis Kosong {$plate}",
+            ]);
+    }
+
+    cidp_record_event($pdo, 'PICKUP_CHASSIS_GATE_IN', $cn, [
+        'equipment_id'    => $inLane,
+        'to_block'        => $blkPick,
+        'flow_type'       => $flowPick,
+        'actor_role'      => 'Petugas Gate',
+        'billable_amount' => (float)$gateInPuBill['total_amount'],
+        'notes'           => ($scanSource !== '' ? "[SCAN BARCODE {$scanSource} • " . ($pa['pre_gate_code'] ?? $cn) . "] " : '')
+            . "Truk Penjemput {$plate} (Chassis Kosong) masuk {$inLane} menuju {$exactSlot} untuk jemput {$boxTypeDesc} {$cn}. EIR: {$eirNo} • Gate-In LUNAS: {$gateInPuBill['invoice_number']} • WO Lift-On: {$woNo}.",
+    ]);
+
+    cidp_invalidate_live_twin_cache();
+    return [
+        'success'            => true,
+        'direction'          => 'IN',
+        'job_type'           => 'pick_up',
+        'eir_number'         => $eirNo,
+        'gate_lane'          => $inLane,
+        'target_slot'        => $exactSlot,
+        'pickup_slot'        => $exactSlot,
+        'wo_number'          => $woNo,
+        'empty_grade'        => $ctr['empty_grade'] ?? 'NONE',
+        'gate_in_invoice'    => $gateInPuBill['invoice_number'],
+        'gate_in_fee_paid'   => (float)$gateInPuBill['total_amount'],
+        'gate_in_odoo_sync'  => 'QUEUED_ASYNC',
+        'odoo_sync_queued'   => true,
+        'gate_scan_locked'   => 1,
+        'pre_gate_code'      => $pa['pre_gate_code'] ?? null,
+        'cycle_no'           => (int)($pa['cycle_no'] ?? 1),
+        'scanned_at'         => $scannedNow,
+        'truck_plate'        => $plate,
+        'container_number'   => $cn,
+        'message'            => "Truk Penjemput {$plate} (Chassis Kosong) masuk {$inLane} menuju {$exactSlot} untuk ambil {$cn} ({$boxTypeDesc})! Tagihan Gate-In LUNAS ({$gateInPuBill['invoice_number']}). Lanjutkan WO Lift-On ({$woNo}) di Alat Berat sebelum Gate-Out.{$lagSuffix}",
+    ];
 }
 
 /**
@@ -102,6 +290,15 @@ function cidp_execute_gate_in_core(PDO $pdo, array $in, string $lagSuffix = ''):
     $reqCargo = strtolower(trim((string)($in['cargo_type'] ?? '')));
     $docNo    = trim($in['booking_bl_number'] ?? $ctr['booking_bl_number'] ?? $pa['booking_bl_number'] ?? $pa['do_number'] ?? '');
     $isLclPickupIn = ($reqCargo === 'lcl_pickup' || stripos((string)$docNo, 'LCL-AMB') === 0 || ($pa && ($pa['job_type'] ?? '') === 'pick_up' && ($pa['cargo_type'] ?? '') === 'lcl'));
+    $isYardContainerPickup = !$isLclPickupIn && (
+        strtolower(trim((string)($in['job_type'] ?? ($pa['job_type'] ?? '')))) === 'pick_up'
+        || ($ctr && ($ctr['status'] ?? '') === 'in_yard' && $pa && ($pa['job_type'] ?? '') === 'pick_up')
+    );
+    if ($isYardContainerPickup) {
+        return cidp_execute_pickup_chassis_gate_in_core($pdo, array_merge($in, [
+            'pre_gate_row' => $pa,
+        ]), $lagSuffix);
+    }
     if ($reqCargo === 'lcl_pickup') {
         $reqCargo = 'lcl';
     }
@@ -241,8 +438,8 @@ function cidp_execute_gate_in_core(PDO $pdo, array $in, string $lagSuffix = ''):
 
     $scannedNow = date('Y-m-d H:i:s');
     if ($pa) {
-        $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW() WHERE id = ?")
-            ->execute([$pa['id']]);
+        $pdo->prepare("UPDATE preadvice SET truck_plate = ?, status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW() WHERE id = ?")
+            ->execute([$plate, $pa['id']]);
     }
     $inLane = function_exists('cidp_pick_gate_lane')
         ? cidp_pick_gate_lane($pdo, 'IN', ['lane' => $reqInLane, 'cargo_type' => $cargo, 'block' => $recSlot['block'], 'job_type' => $isLclPickupIn ? 'pick_up' : 'drop_off'])
@@ -251,17 +448,21 @@ function cidp_execute_gate_in_core(PDO $pdo, array $in, string $lagSuffix = ''):
     $trkJobType = $isLclPickupIn ? 'pick_up' : 'drop_off';
     $trkMission = $isLclPickupIn ? 'lcl_pickup' : ($flow === 'EMPTY_RETURN' ? 'empty_return' : ($flow === 'EXPORT_FULL' ? 'drop_export' : 'drop_import'));
     $trkDestTxt = $isLclPickupIn ? "Menuju Rampa Gudang LCL (Ambil Barang)" : "Menuju Blok {$recSlot['block']} ({$recSlot['code']})";
-    $chkTrk = $pdo->prepare("SELECT id FROM trucks WHERE license_plate = ? LIMIT 1");
-    $chkTrk->execute([$plate]);
-    $trkExId = (int)$chkTrk->fetchColumn();
-    if ($trkExId > 0) {
-        $pdo->prepare("UPDATE trucks SET status = 'in_yard', job_type = ?, mission_type = ?, gate_lane = ?, gate_in_time = NOW(), gate_out_time = NULL, gate_out_lane = NULL, gate_out_approved = 0, gate_out_approved_by = NULL, gate_out_approved_at = NULL, container_number = ?, target_block = ?, destination = ?, weight_gross = ? WHERE id = ?")
-            ->execute([$trkJobType, $trkMission, $inLane, $cn, $recSlot['block'], $trkDestTxt, $isLclPickupIn ? 8500 : (12000 + ($vgmKg ?: 18500)), $trkExId]);
-    } else {
-        $pdo->prepare("INSERT INTO trucks (license_plate, driver_name, company, mission_type, job_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time, gate_out_approved, gate_out_approved_by, gate_out_approved_at)
-            VALUES (?, 'Pengemudi Terdaftar', 'Ekspedisi Mitra', ?, ?, ?, ?, ?, ?, 12000, ?, 'in_yard', NOW(), 0, NULL, NULL)")
-            ->execute([$plate, $trkMission, $trkJobType, $cn, $recSlot['block'], $trkDestTxt, $isLclPickupIn ? 8500 : (12000 + ($vgmKg ?: 18500)), $inLane]);
-    }
+    cidp_claim_or_upsert_gate_in_truck($pdo, [
+        'license_plate'    => $plate,
+        'driver_name'      => trim((string)($in['driver_name'] ?? '')),
+        'company'          => $party !== '' ? $party : '',
+        'job_type'         => $trkJobType,
+        'mission_type'     => $trkMission,
+        'container_number' => $cn,
+        'target_block'     => $recSlot['block'],
+        'destination'      => $trkDestTxt,
+        'weight_gross'     => $isLclPickupIn ? 8500 : (12000 + ($vgmKg ?: 18500)),
+        'weight_tare'      => 12000,
+        'gate_lane'        => $inLane,
+        'status'           => 'in_yard',
+        'overwrite_meta'   => false,
+    ]);
     $pdo->prepare("UPDATE truck_appointments SET status = 'CHECKED_IN', checked_in_at = NOW() WHERE (truck_plate = ? OR container_number = ?) AND status = 'BOOKED'")
         ->execute([$plate, $cn]);
 
@@ -515,7 +716,7 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
                 $pdo->prepare("UPDATE preadvice SET gate_out_completed_at = COALESCE(gate_out_completed_at, NOW()), action_recorded_at = NOW(), gate_scan_locked = 1 WHERE id = ?")
                     ->execute([$preGateId]);
             }
-            $pdo->prepare("UPDATE preadvice SET gate_out_completed_at = COALESCE(gate_out_completed_at, NOW()), action_recorded_at = NOW(), gate_scan_locked = 1 WHERE (truck_plate = ? OR (? <> '' AND container_number = ?)) AND status = 'ARRIVED'")
+            $pdo->prepare("UPDATE preadvice SET gate_out_completed_at = COALESCE(gate_out_completed_at, NOW()), action_recorded_at = NOW(), gate_scan_locked = 1 WHERE (UPPER(truck_plate) = ? OR (COALESCE(job_type, 'drop_off') = 'drop_off' AND ? <> '' AND UPPER(container_number) = ?)) AND status = 'ARRIVED'")
                 ->execute([$plate, $remBox ?: $cn, $remBox ?: $cn]);
         } catch (Throwable $e) {}
         if ($isLclPickupOut && $remBox !== '') {
@@ -535,6 +736,9 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
             'notes'           => "{$scanOutPrefix}[{$outLane}] Pencocokan ANPR Gate-Out SUKSES: Truk {$plate} keluar ({$eirCls} • EIR {$eirOut}). Gate-Out bebas biaya (Rp 0).",
         ]);
 
+        if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+            cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+        }
         cidp_invalidate_live_twin_cache();
         return [
             'success'               => true,
@@ -563,13 +767,15 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
     if (!$ctr) {
         throw new Exception("Kontainer {$cn} tidak ditemukan di sistem.");
     }
-    if ($ctr['flow_direction'] === 'EXPORT_FULL') {
-        throw new Exception("ALUR FISIK: Kontainer Ekspor {$cn} tidak keluar kembali lewat Gate Truk Pabrik, melainkan diangkut menuju Pelabuhan Laut lewat modul 'Kereta & Manifest'!");
-    }
 
-    $puStmt = $pdo->prepare("SELECT license_plate FROM trucks WHERE container_number = ? AND job_type = 'pick_up' AND status <> 'gate_out' ORDER BY id DESC LIMIT 1");
+    $puStmt = $pdo->prepare("SELECT license_plate, gate_out_lane FROM trucks WHERE UPPER(container_number) = ? AND job_type = 'pick_up' AND status NOT IN ('scheduled','gate_out') ORDER BY (status = 'at_gate') DESC, id DESC LIMIT 1");
     $puStmt->execute([$cn]);
-    $puPlate = $puStmt->fetchColumn();
+    $puRow   = $puStmt->fetch(PDO::FETCH_ASSOC) ?: null;
+    $puPlate = $puRow ? (string)$puRow['license_plate'] : false;
+    $savedPuOutLane = $puRow ? strtoupper(trim((string)($puRow['gate_out_lane'] ?? ''))) : '';
+    if ($ctr['flow_direction'] === 'EXPORT_FULL' && !$puPlate && strtoupper((string)($ctr['departure_mode'] ?? 'RAIL')) !== 'TRUCK') {
+        throw new Exception("ALUR FISIK: Kontainer Ekspor {$cn} dijadwalkan diangkut via Kereta/Manifest! Masuk dulu Truk Penjemput bila ingin drayage via jalan raya.");
+    }
     $chkPuPlate = $plate !== '' ? $plate : strtoupper(trim((string)($puPlate ?: '')));
 
     $holdEval = cidp_recompute_container_holds($pdo, $cn);
@@ -633,9 +839,13 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
         throw new Exception('DITOLAK GATE-OUT: ' . implode(' • ', $puClearance['reasons']) . '.');
     }
 
-    $outLane = function_exists('cidp_pick_gate_lane')
-        ? cidp_pick_gate_lane($pdo, 'OUT', ['lane' => $reqOutLane, 'cargo_type' => $ctr['cargo_type'] ?? 'dry', 'block' => $ctr['block'] ?? 'A', 'job_type' => 'pick_up'])
-        : ($reqOutLane ?: 'OUT-01');
+    $outLane = ($reqOutLane !== '' && strtoupper($reqOutLane) !== 'AUTO')
+        ? cidp_normalize_gate_lane($reqOutLane, 'OUT')
+        : ($savedPuOutLane !== ''
+            ? cidp_normalize_gate_lane($savedPuOutLane, 'OUT')
+            : (function_exists('cidp_pick_gate_lane')
+                ? cidp_pick_gate_lane($pdo, 'OUT', ['lane' => $reqOutLane, 'cargo_type' => $ctr['cargo_type'] ?? 'dry', 'block' => $ctr['block'] ?? 'A', 'job_type' => 'pick_up'])
+                : 'OUT-01'));
 
     $eirOut = 'EIR-OUT-' . date('His') . '-' . rand(10, 99);
     $newLife = ($ctr['load_status'] === 'EMPTY') ? 'EMPTY_GATE_OUT' : 'GATE_OUT';
@@ -645,7 +855,7 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
         VALUES (?, ?, ?, 'OUT', ?, ?, ?, ?, ?, 'GOOD', 'CLEAN', ?, 'Pencocokan ANPR + OCR + Dual-Clearance Gate-Out lolos.', 'Petugas Gate Outbound')")
         ->execute([$eirOut, $cn, $plate, $ctr['load_status'], $ctr['flow_direction'], $ctr['shipping_line'], $ctr['seal_number'], (float)$ctr['gross_weight_kg'], $ctr['load_status'] === 'EMPTY' ? 'CLEAN_AVAILABLE' : 'FULL_OK']);
 
-    $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), destination = ? WHERE (license_plate = ? OR container_number = ?) AND job_type = 'pick_up' AND status <> 'gate_out'")
+    $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), destination = ? WHERE (UPPER(license_plate) = ? OR UPPER(container_number) = ?) AND job_type = 'pick_up' AND status NOT IN ('scheduled','gate_out')")
         ->execute([$outLane, "Keluar {$outLane} -> Menuju Pabrik", $plate, $cn]);
     $pdo->prepare("UPDATE truck_appointments SET status = 'COMPLETED', completed_at = NOW() WHERE (container_number = ? OR truck_plate = ?) AND status IN ('BOOKED','CHECKED_IN')")
         ->execute([$cn, $plate]);
@@ -659,10 +869,15 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
     $extraMsg = '';
     if ($ctr['load_status'] === 'FULL' && $ctr['flow_direction'] === 'IMPORT_FULL') {
         $extraMsg = ' ' . cidp_recycle_container_next_cycle($pdo, $ctr, 'IMPORT_GATE_OUT');
+    } elseif ($ctr['load_status'] === 'FULL' && $ctr['flow_direction'] === 'EXPORT_FULL') {
+        $extraMsg = ' ' . cidp_recycle_container_next_cycle($pdo, $ctr, 'PORT_GATE_IN_CONFIRMED');
     } elseif ($ctr['load_status'] === 'EMPTY') {
         $pdo->prepare("UPDATE release_orders SET status = 'PICKED_UP' WHERE allocated_containers_csv LIKE ?")->execute(["%{$cn}%"]);
         $pdo->prepare("UPDATE street_turns SET status = 'DISPATCHED_TO_SHIPPER' WHERE container_number = ? AND status = 'APPROVED_RESERVED'")->execute([$cn]);
         $extraMsg = ' ' . cidp_recycle_container_next_cycle($pdo, $ctr, 'EMPTY_GATE_OUT');
+    }
+    if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+        cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
     }
     try {
         $pdo->prepare("UPDATE preadvice SET action_recorded_at = NOW() WHERE container_number = ? AND gate_out_completed_at IS NOT NULL")
@@ -695,7 +910,7 @@ function cidp_execute_gate_out_core(PDO $pdo, array $in, string $lagSuffix = '')
 
 try {
     // Jika SERVER_OFFLINE aktif dan aksi membutuhkan integrasi eksternal (EDI / CEISA / Payment), tampung ke Buffer Lokal!
-    if ($netSimMode === 'SERVER_OFFLINE' && in_array($action, ['create_booking_or_preadvice', 'update_customs_clearance', 'release_delivery_order', 'pay_invoice_smart'], true)) {
+    if ($netSimMode === 'SERVER_OFFLINE' && empty($in['bcp_replay']) && in_array($action, ['create_booking_or_preadvice', 'update_customs_clearance', 'release_delivery_order', 'pay_invoice_smart'], true)) {
         $evId = 'BUF-' . date('His') . '-' . rand(100, 999);
         $cnBuf = strtoupper(trim((string)($in['container_number'] ?? '-')));
         $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, payload_json, status)
@@ -710,7 +925,8 @@ try {
             'buffered' => true,
             'message' => "SERVER EKSTERNAL SEDANG OFFLINE: Transaksi tidak hilang dan telah diamankan ke Edge Buffer ({$evId}). Anda dapat memakai 'Input Manual Darurat Ber-Audit' atau klik 'Pulihkan Server & Flush Buffer' di halaman Pre-Advice & Booking.",
         ]);
-        exit;
+        if ($isDryportDirectHttp) exit;
+        return;
     }
 
     switch ($action) {
@@ -719,6 +935,7 @@ try {
         // 0A. SIMULASI GANGGUAN SERVER (LAG, OFFLINE BCP, SURGE, & INPUT MANUAL BER-AUDIT)
         // =====================================================================
         case 'set_network_sim_mode': {
+            cidp_enforce_api_capability('integration_ops', 'Ubah Mode Simulasi Jaringan');
             $mode = strtoupper(trim($in['mode'] ?? 'ONLINE'));
             if (!in_array($mode, ['ONLINE', 'SERVER_LAG', 'SERVER_OFFLINE'], true)) {
                 $mode = 'ONLINE';
@@ -737,37 +954,56 @@ try {
                 : ($mode === 'SERVER_OFFLINE'
                     ? 'Simulasi SERVER EKSTERNAL OFFLINE aktif! Transaksi API otomatis masuk Edge Buffer & Mode Input Manual Ber-Audit terbuka.'
                     : 'Koneksi Server Kembali NORMAL ONLINE (Latensi ~24ms).');
-            echo json_encode(['success' => true, 'mode' => $mode, 'message' => $desc]);
+            echo json_encode(['success' => true, 'mode' => $mode, 'net_sim_mode' => $mode, 'bcp' => cidp_get_bcp_state($pdo), 'message' => $desc]);
             break;
         }
 
         case 'simulate_network_fault': {
+            cidp_enforce_api_capability('integration_ops', 'Simulasi Gangguan Jaringan API');
             $fault = strtoupper(trim($in['fault_type'] ?? 'TIMEOUT_CEISA'));
             $evId  = 'FLT-' . date('His') . '-' . rand(10, 99);
+            // Gunakan nomor aset sandbox khusus simulasi agar tidak mengunci kontainer in_yard demo utama
+            $simPrefix = ($fault === 'DUPLICATE_PACKET') ? 'SIMU990409' : 'SIMU990504';
+            $sampleCn  = $simPrefix . (function_exists('iso6346_check_digit') ? iso6346_check_digit($simPrefix) : '0');
+            $samplePl  = 'B 9999 SIM';
+
             if ($fault === 'TRAFFIC_SURGE') {
                 for ($s = 1; $s <= 8; $s++) {
-                    $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, status)
-                        VALUES (?, 'EDI_COPARN_BURST', 'GATEWAY-RATE-LIMIT', 'Lonjakan trafik 120 req/detik melampaui batas wajar — ditahan sementara di Surge Queue.', 'RATE_LIMIT_SURGE', ?, 'BUFFERED')")
-                        ->execute([$evId . '-' . $s, 'MAEU8300' . (10 + $s)]);
+                    $eq = ($s % 2 === 0) ? 'RS-02' : 'RS-01';
+                    $surgePayload = [
+                        'event_type'    => 'EQUIPMENT_MOVE',
+                        'source_device' => 'GATEWAY-RATE-LIMIT',
+                        'payload'       => [
+                            'equipment_id' => $eq,
+                            'gps_x'        => 260 + ($s * 10),
+                            'gps_y'        => 175 + (($s % 3) * 8),
+                            'fuel_percent' => 84,
+                            'status'       => 'operating',
+                        ],
+                    ];
+                    $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, payload_json, status)
+                        VALUES (?, 'EQUIPMENT_MOVE', 'GATEWAY-RATE-LIMIT', 'Lonjakan trafik 120 req/detik melampaui batas wajar — ditahan sementara di Surge Queue (Zero Loss).', 'RATE_LIMIT_SURGE', '-', ?, 'BUFFERED')")
+                        ->execute([$evId . '-' . $s, json_encode($surgePayload, JSON_UNESCAPED_UNICODE)]);
                 }
-                $msg = 'Simulasi Lonjakan Trafik (Traffic Surge): 8 paket beruntun berhasil diredam ke Surge Buffer tanpa membuat server crash!';
+                $msg = 'Simulasi Lonjakan Trafik (Traffic Surge): 8 paket telemetri beruntun diamankan ke Edge Surge Buffer siap diputar ulang!';
             } elseif ($fault === 'DUPLICATE_PACKET') {
-                $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, status)
-                    VALUES (?, 'DUPLICATE_WEBHOOK', 'IDEMPOTENCY-GUARD', 'Paket EDI ganda dengan kunci event yang sama ditolak otomatis (Anti-Double Input).', 'IDEMPOTENT_BLOCKED', 'MSCU8100224', 'QUARANTINED')")
-                    ->execute([$evId]);
-                $msg = "Simulasi Kirim Ganda (Idempotency): Paket duplikat {$evId} berhasil dicegat sehingga data kontainer tidak tercatat dua kali!";
+                $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, truck_plate, status)
+                    VALUES (?, 'DUPLICATE_WEBHOOK', 'IDEMPOTENCY-GUARD', 'Paket EDI ganda dengan kunci idempotency yang sama ditolak otomatis (Anti-Double Input).', 'IDEMPOTENT_BLOCKED', ?, ?, 'QUARANTINED')")
+                    ->execute([$evId, $sampleCn, $samplePl]);
+                $msg = "Simulasi Kirim Ganda (Idempotency): Paket duplikat {$evId} ({$sampleCn}) dicegat sehingga data tidak tercatat dua kali!";
             } else {
-                $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, status)
-                    VALUES (?, 'CEISA_HOST_TIMEOUT', 'INSW-CONNECTOR', 'HTTP 504 Gateway Timeout setelah 3.000ms ke server CEISA — dialihkan ke Karantina DLQ.', 'GATEWAY_TIMEOUT_504', 'CMAU8100336', 'QUARANTINED')")
-                    ->execute([$evId]);
-                $msg = "Simulasi Timeout 504 Server Eksternal: Gangguan koneksi tercatat di Karantina DLQ ({$evId}) untuk di-retry atau di-input manual.";
+                $pdo->prepare("INSERT INTO integration_dlq (event_id, event_type, source_device, reason, anomaly_code, container_number, truck_plate, status)
+                    VALUES (?, 'CEISA_HOST_TIMEOUT', 'INSW-CONNECTOR', 'HTTP 504 Gateway Timeout setelah 3.000ms ke server CEISA — dialihkan ke Karantina DLQ.', 'GATEWAY_TIMEOUT_504', ?, ?, 'QUARANTINED')")
+                    ->execute([$evId, $sampleCn, $samplePl]);
+                $msg = "Simulasi Timeout 504 Server Eksternal: Gangguan koneksi ({$sampleCn}) tercatat di Karantina DLQ ({$evId}) untuk ditindaklanjuti SOP.";
             }
-            cidp_record_event($pdo, 'FAULT_SIM_' . $fault, '-', ['actor_role' => 'Simulator Jaringan', 'notes' => $msg]);
-            echo json_encode(['success' => true, 'message' => $msg]);
+            cidp_record_event($pdo, 'FAULT_SIM_' . $fault, $fault === 'TRAFFIC_SURGE' ? '-' : $sampleCn, ['actor_role' => 'Simulator Jaringan', 'notes' => $msg]);
+            echo json_encode(['success' => true, 'fault_type' => $fault, 'event_id' => $evId, 'message' => $msg]);
             break;
         }
 
         case 'manual_override_with_audit': {
+            cidp_enforce_api_capability('integration_ops', 'Input Manual Darurat Ber-Audit');
             // Bab 11 Exception #6: Gangguan integrasi -> Mode Input Manual dengan Jejak Audit Wajib!
             $cn      = strtoupper(trim($in['container_number'] ?? ''));
             $docKind = strtoupper(trim($in['manual_doc_type'] ?? 'SPPB_MANUAL')); // SPPB_MANUAL | DO_MANUAL | NPE_MANUAL
@@ -779,18 +1015,26 @@ try {
                 throw new Exception('ATURAN AUDIT DARURAT: Nomor Kontainer, Nomor Dokumen Fisik, Nama Petugas, dan Alasan Audit wajib diisi lengkap!');
             }
 
+            $chkExist = $pdo->prepare("SELECT id, status FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+            $chkExist->execute([$cn]);
+            $ctrRow = $chkExist->fetch(PDO::FETCH_ASSOC);
+            if (!$ctrRow) {
+                throw new Exception("Kontainer {$cn} tidak ditemukan di database terminal. Pastikan nomor kontainer sesuai dengan daftar kontainer aktif!");
+            }
+
             if ($docKind === 'DO_MANUAL') {
-                $pdo->prepare("UPDATE containers SET do_status = 'RELEASED', do_number = ?, do_valid_until = CURDATE() + INTERVAL 7 DAY WHERE container_number = ?")
-                    ->execute([$refNo, $cn]);
+                $pdo->prepare("UPDATE containers SET do_status = 'RELEASED', do_number = ?, do_valid_until = CURDATE() + INTERVAL 7 DAY WHERE id = ?")
+                    ->execute([$refNo, $ctrRow['id']]);
             } else {
-                $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED', sppb_npe_no = ? WHERE container_number = ?")
-                    ->execute([$refNo, $cn]);
+                $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED', sppb_npe_no = ? WHERE id = ?")
+                    ->execute([$refNo, $ctrRow['id']]);
             }
             $holdAfter = cidp_recompute_container_holds($pdo, $cn);
+            $lifeState = $holdAfter['lifecycle_state'] ?? ($ctrRow['status'] ?? '-');
 
             cidp_record_event($pdo, 'MANUAL_FALLBACK_AUDIT', $cn, [
                 'actor_role' => $officer . ' (Mode Darurat)',
-                'notes' => "[JEJAK AUDIT MANUAL] {$docKind} ({$refNo}) diinput manual oleh {$officer} saat gangguan integrasi. Alasan: {$reason}. State: {$holdAfter['lifecycle_state']}.",
+                'notes' => "[JEJAK AUDIT MANUAL] {$docKind} ({$refNo}) diinput manual oleh {$officer} saat gangguan integrasi. Alasan: {$reason}. State: {$lifeState}.",
             ]);
 
             cidp_invalidate_live_twin_cache();
@@ -802,20 +1046,9 @@ try {
         }
 
         case 'flush_offline_buffer': {
-            $cnt = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('BUFFERED','QUARANTINED')")->fetchColumn();
-            $pdo->exec("UPDATE integration_dlq SET status = 'RESOLVED', resolved_at = NOW(), resolution_action = 'AUTO_FLUSH_RECOVERY' WHERE status IN ('BUFFERED','QUARANTINED')");
-            $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('network_sim_mode', 'ONLINE', 'Mode simulasi latensi & gangguan server API') ON DUPLICATE KEY UPDATE setting_value = 'ONLINE'")->execute();
-            if (function_exists('cidp_set_bcp_state')) {
-                cidp_set_bcp_state(false, 'Server pulih & seluruh antrean Buffer/DLQ disinkronkan.');
-            }
-            cidp_record_event($pdo, 'BUFFER_FLUSH_RECOVERED', '-', [
-                'actor_role' => 'API Gateway',
-                'notes' => "Server kembali NORMAL ONLINE dan {$cnt} transaksi tertunda di Buffer/DLQ berhasil dipulihkan (0% Data Loss).",
-            ]);
-            echo json_encode([
-                'success' => true,
-                'message' => "Koneksi Server kembali NORMAL ONLINE! Sebanyak {$cnt} antrean di Edge Buffer / DLQ berhasil disinkronkan ulang.",
-            ]);
+            cidp_enforce_api_capability('integration_ops', 'Pulihkan & Flush Buffer Offline');
+            $flushRes = cidp_flush_bcp_buffer_all($pdo, 'API Gateway');
+            echo json_encode($flushRes);
             break;
         }
 
@@ -823,6 +1056,7 @@ try {
         // 0. RESET / SEED MODE (5 ALUR AKTIF vs PRE-GATE KOSONG)
         // =====================================================================
         case 'seed_5flows': {
+            cidp_enforce_api_capability('reset_data', 'Seed 5 Alur Operasional');
             $populate = !empty($in['populate']);
             $res = cidp_seed_intermodal_5flows($pdo, $populate);
             echo json_encode($res);
@@ -830,6 +1064,7 @@ try {
         }
 
         case 'seed_completed_baseline': {
+            cidp_enforce_api_capability('reset_data', 'Seed Baseline Selesai');
             $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('completed_ready_baseline_v1', '1', 'Baseline Dashboard lengkap & posisi operasi selesai siap input') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
             $res = cidp_seed_completed_dashboard_baseline($pdo);
             echo json_encode($res);
@@ -837,6 +1072,7 @@ try {
         }
 
         case 'seed_200_pregate': {
+            cidp_enforce_api_capability('reset_data', 'Reset 200 Pre-Advice Penuh');
             $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('clean_200_pregate_reset_v1', '1', 'Reset penuh & 200 Pre-Advice semua proses siap operasional') ON DUPLICATE KEY UPDATE setting_value = '1'")->execute();
             $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('completed_ready_baseline_v1', '0', 'Dinonaktifkan saat mode Reset 200 Pre-Advice') ON DUPLICATE KEY UPDATE setting_value = '0'")->execute();
             $res = cidp_seed_200_pregate_reset($pdo);
@@ -855,7 +1091,7 @@ try {
             $party = trim($in['shipper_consignee'] ?? 'PT Mitra Ekspor Impor');
             $size  = trim($in['size_type'] ?? '40FT HIGH CUBE');
             $cargo = strtolower(trim($in['cargo_type'] ?? 'dry'));
-            $plate = strtoupper(trim($in['truck_plate'] ?? 'B 9501 UIX'));
+            $plate = strtoupper(trim((string)($in['truck_plate'] ?? '')));
             $drv   = trim($in['driver_name'] ?? 'Pengemudi Terdaftar');
             $mode  = strtoupper(trim($in['arrival_mode'] ?? 'TRUCK'));
             $vessel= trim($in['vessel_voyage'] ?? 'MV Nusantara 101N');
@@ -865,6 +1101,34 @@ try {
 
             if (strlen($cn) < 8) {
                 throw new Exception('Nomor kontainer wajib diisi minimal 8 karakter alfanumerik (contoh: MAEU8812345).');
+            }
+
+            // Proteksi: tolak jika kontainer masih aktif di dalam terminal atau sudah memiliki preadvice terbuka
+            $stExCtr = $pdo->prepare("SELECT id, status, block FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+            $stExCtr->execute([$cn]);
+            $exCtr = $stExCtr->fetch(PDO::FETCH_ASSOC);
+            if ($exCtr && in_array($exCtr['status'], ['in_yard', 'in_transit', 'on_rail'], true)) {
+                throw new Exception("TIDAK DAPAT DAFTAR PRE-ADVICE: Kontainer {$cn} sudah aktif berada di dalam terminal (status: {$exCtr['status']}, Blok " . ($exCtr['block'] ?: '-') . ").");
+            }
+            $stExPa = $pdo->prepare("SELECT pre_gate_code, status FROM preadvice WHERE UPPER(container_number) = ? AND status IN ('SCHEDULED','HOLD_ANOMALY','ARRIVED') AND gate_out_completed_at IS NULL ORDER BY id DESC LIMIT 1");
+            $stExPa->execute([$cn]);
+            if ($exPa = $stExPa->fetch(PDO::FETCH_ASSOC)) {
+                throw new Exception("DUPLIKAT PRE-ADVICE: Kontainer {$cn} sudah terdaftar di antrean Pre-Advice aktif ({$exPa['pre_gate_code']} • status {$exPa['status']}).");
+            }
+
+            if ($plate === '') {
+                $chkPl = $pdo->prepare("SELECT COUNT(*) FROM preadvice WHERE UPPER(truck_plate) = ? AND status IN ('SCHEDULED','HOLD_ANOMALY','ARRIVED') AND gate_out_completed_at IS NULL");
+                for ($pi = 0; $pi < 12; $pi++) {
+                    $cand = sprintf('B %04d %s', random_int(9001, 9899), chr(random_int(65, 90)) . chr(random_int(65, 90)) . 'P');
+                    $chkPl->execute([$cand]);
+                    if ((int)$chkPl->fetchColumn() === 0) {
+                        $plate = $cand;
+                        break;
+                    }
+                }
+                if ($plate === '') {
+                    $plate = 'B ' . substr((string)time(), -4) . ' CID';
+                }
             }
 
             $isLclPuReg = ($cargo === 'lcl_pickup');
@@ -1097,12 +1361,14 @@ try {
                 break;
             }
 
-            // Ekstrak kode Pre-Gate (PG-...), Appointment (APT-...), atau nomor kontainer/plat dari payload barcode/QR
+            // Ekstrak kode Pre-Gate (PG-...), Appointment (APT-...), EIR (EIR-...), atau nomor kontainer/plat dari payload barcode/QR
             $token = $rawCode;
             if (preg_match('/(PG-[A-Z0-9-]+)/', $rawCode, $mPg)) {
                 $token = $mPg[1];
             } elseif (preg_match('/(APT-[A-Z0-9-]+)/', $rawCode, $mApt)) {
                 $token = $mApt[1];
+            } elseif (preg_match('/(EIR-[A-Z0-9-]+)/', $rawCode, $mEir)) {
+                $token = $mEir[1];
             } elseif (strpos($rawCode, '|') !== false) {
                 $parts = array_values(array_filter(array_map('trim', explode('|', $rawCode)), fn($v) => $v !== '' && $v !== 'CIDP'));
                 if (!empty($parts[0])) {
@@ -1110,30 +1376,129 @@ try {
                 }
             }
 
+            // Jika scan dilakukan pada Mode IN dengan lajur AUTO (user langsung scan keluar tanpa pindah toggle),
+            // otomatis arahkan ke Gate-Out ONLY jika truk tiket tersebut SUDAH berstatus fisik 'at_gate' (siklus yard/CFS selesai & siap keluar).
+            if ($scanMode === 'IN' && $reqLane === '') {
+                $tokNoSpAuto = str_replace(' ', '', $token);
+                $stAutoPa = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(pre_gate_code) = ? OR UPPER(container_number) = ? OR UPPER(truck_plate) = ? OR REPLACE(UPPER(truck_plate), ' ', '') = ? ORDER BY (UPPER(pre_gate_code) = ?) DESC, (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, cycle_no DESC, id DESC LIMIT 1");
+                $stAutoPa->execute([$token, $token, $token, $tokNoSpAuto, $token]);
+                $autoPa = $stAutoPa->fetch(PDO::FETCH_ASSOC) ?: null;
+                if ($autoPa && $autoPa['status'] === 'ARRIVED' && empty($autoPa['gate_out_completed_at'])) {
+                    $autoPlt = strtoupper(trim((string)($autoPa['truck_plate'] ?? '')));
+                    $autoCtr = strtoupper(trim((string)($autoPa['container_number'] ?? '')));
+                    $autoPltNs = str_replace(' ', '', $autoPlt);
+                    $stAutoTrk = $pdo->prepare("SELECT id, status FROM trucks
+                        WHERE status = 'at_gate'
+                          AND ((? <> '' AND (UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ?))
+                               OR (? <> '' AND UPPER(container_number) = ?))
+                        ORDER BY id DESC LIMIT 1");
+                    $stAutoTrk->execute([$autoPlt, $autoPlt, $autoPltNs, $autoCtr, $autoCtr]);
+                    if ($stAutoTrk->fetch(PDO::FETCH_ASSOC)) {
+                        $scanMode = 'OUT';
+                    }
+                } elseif (!$autoPa) {
+                    $stAutoTrkOnly = $pdo->prepare("SELECT id FROM trucks
+                        WHERE status = 'at_gate'
+                          AND (UPPER(container_number) = ? OR UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ?)
+                        ORDER BY id DESC LIMIT 1");
+                    $stAutoTrkOnly->execute([$token, $token, $tokNoSpAuto]);
+                    if ($stAutoTrkOnly->fetch(PDO::FETCH_ASSOC)) {
+                        $scanMode = 'OUT';
+                    }
+                }
+            }
+
             if ($scanMode === 'OUT') {
-                // Dukungan penuh scan keluar lewat Kode PG-..., APT-..., Nomor Kontainer, maupun Plat Truk
+                // Helper internal pencari truk aktif di terminal (STRICT: exclude 'scheduled' & 'gate_out', termasuk Drop-Off yang container_number=NULL)
+                $findActiveOutTruck = static function (PDO $pdo, string $pltRef, string $ctrRef): ?array {
+                    $pClean = strtoupper(trim($pltRef));
+                    $cClean = strtoupper(trim($ctrRef));
+                    if ($pClean !== '') {
+                        $pNs = str_replace(' ', '', $pClean);
+                        $st = $pdo->prepare("SELECT * FROM trucks
+                            WHERE status IN ('at_gate', 'in_yard', 'loading', 'queuing')
+                              AND (UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ?)
+                            ORDER BY FIELD(status, 'at_gate', 'in_yard', 'loading', 'queuing'), (gate_out_approved = 1) DESC, id DESC LIMIT 1");
+                        $st->execute([$pClean, $pNs]);
+                        if ($hit = $st->fetch(PDO::FETCH_ASSOC)) {
+                            return $hit;
+                        }
+                    }
+                    if ($cClean !== '') {
+                        $stC = $pdo->prepare("SELECT * FROM trucks
+                            WHERE status IN ('at_gate', 'in_yard', 'loading', 'queuing')
+                              AND UPPER(container_number) = ?
+                            ORDER BY FIELD(status, 'at_gate', 'in_yard', 'loading', 'queuing'), (gate_out_approved = 1) DESC, id DESC LIMIT 1");
+                        $stC->execute([$cClean]);
+                        if ($hit = $stC->fetch(PDO::FETCH_ASSOC)) {
+                            return $hit;
+                        }
+                        // Jika truk Drop-Off sudah Lift-Off (container_number = NULL), cocokkan lewat preadvice ARRIVED aktif / EIR IN / destination
+                        $stViaPa = $pdo->prepare("SELECT t.* FROM trucks t
+                            INNER JOIN preadvice p ON UPPER(p.truck_plate) = UPPER(t.license_plate)
+                            WHERE t.status IN ('at_gate', 'in_yard', 'loading', 'queuing')
+                              AND UPPER(p.container_number) = ?
+                              AND p.status = 'ARRIVED'
+                              AND p.gate_out_completed_at IS NULL
+                            ORDER BY FIELD(t.status, 'at_gate', 'in_yard', 'loading', 'queuing'), (t.gate_out_approved = 1) DESC, t.id DESC LIMIT 1");
+                        $stViaPa->execute([$cClean]);
+                        if ($hit = $stViaPa->fetch(PDO::FETCH_ASSOC)) {
+                            return $hit;
+                        }
+                        $stViaEir = $pdo->prepare("SELECT t.* FROM trucks t
+                            INNER JOIN gate_eir ge ON UPPER(ge.truck_plate) = UPPER(t.license_plate)
+                            WHERE t.status IN ('at_gate', 'in_yard', 'loading', 'queuing')
+                              AND ge.direction = 'IN'
+                              AND UPPER(ge.container_number) = ?
+                            ORDER BY FIELD(t.status, 'at_gate', 'in_yard', 'loading', 'queuing'), ge.id DESC, t.id DESC LIMIT 1");
+                        $stViaEir->execute([$cClean]);
+                        if ($hit = $stViaEir->fetch(PDO::FETCH_ASSOC)) {
+                            return $hit;
+                        }
+                        $stViaDest = $pdo->prepare("SELECT * FROM trucks
+                            WHERE status IN ('at_gate', 'in_yard', 'loading', 'queuing')
+                              AND UPPER(COALESCE(destination, '')) LIKE CONCAT('%', ?, '%')
+                            ORDER BY FIELD(status, 'at_gate', 'in_yard', 'loading', 'queuing'), id DESC LIMIT 1");
+                        $stViaDest->execute([$cClean]);
+                        if ($hit = $stViaDest->fetch(PDO::FETCH_ASSOC)) {
+                            return $hit;
+                        }
+                    }
+                    return null;
+                };
+
+                // Dukungan penuh scan keluar lewat Kode PG-..., APT-..., EIR-..., Nomor Kontainer, maupun Plat Truk
                 $paOut = null;
                 $aptOut = null;
+                $eirOutLookup = null;
                 if (strpos($token, 'APT-') === 0) {
                     $stApt = $pdo->prepare("SELECT * FROM truck_appointments WHERE UPPER(appointment_code) = ? ORDER BY id DESC LIMIT 1");
                     $stApt->execute([$token]);
                     $aptOut = $stApt->fetch(PDO::FETCH_ASSOC) ?: null;
+                } elseif (strpos($token, 'EIR-') === 0) {
+                    $stEirL = $pdo->prepare("SELECT * FROM gate_eir WHERE UPPER(eir_number) = ? ORDER BY id DESC LIMIT 1");
+                    $stEirL->execute([$token]);
+                    $eirOutLookup = $stEirL->fetch(PDO::FETCH_ASSOC) ?: null;
                 }
                 if (strpos($token, 'PG-') === 0) {
                     $stFindOut = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(pre_gate_code) = ? ORDER BY cycle_no DESC, id DESC LIMIT 1");
                     $stFindOut->execute([$token]);
                     $paOut = $stFindOut->fetch(PDO::FETCH_ASSOC) ?: null;
                 } else {
-                    $lookupCtr = $aptOut ? strtoupper(trim((string)($aptOut['container_number'] ?? $token))) : $token;
-                    $lookupPlt = $aptOut ? strtoupper(trim((string)($aptOut['truck_plate'] ?? $token))) : $token;
+                    $lookupCtr = $aptOut
+                        ? strtoupper(trim((string)($aptOut['container_number'] ?? $token)))
+                        : ($eirOutLookup ? strtoupper(trim((string)($eirOutLookup['container_number'] ?? $token))) : $token);
+                    $lookupPlt = $aptOut
+                        ? strtoupper(trim((string)($aptOut['truck_plate'] ?? $token)))
+                        : ($eirOutLookup ? strtoupper(trim((string)($eirOutLookup['truck_plate'] ?? $token))) : $token);
                     $lookupPltNoSp = str_replace(' ', '', $lookupPlt);
                     $stOutCtr = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(container_number) = ? OR UPPER(truck_plate) = ? OR REPLACE(UPPER(truck_plate), ' ', '') = ? ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, (status = 'ARRIVED') DESC, cycle_no DESC, id DESC LIMIT 1");
                     $stOutCtr->execute([$lookupCtr, $lookupPlt, $lookupPltNoSp]);
                     $paOut = $stOutCtr->fetch(PDO::FETCH_ASSOC) ?: null;
                 }
 
-                $outCtrRef = strtoupper(trim((string)($paOut['container_number'] ?? ($aptOut['container_number'] ?? ''))));
-                $outPltRef = strtoupper(trim((string)($paOut['truck_plate'] ?? ($aptOut['truck_plate'] ?? ''))));
+                $outCtrRef = strtoupper(trim((string)($paOut['container_number'] ?? ($aptOut['container_number'] ?? ($eirOutLookup['container_number'] ?? '')))));
+                $outPltRef = strtoupper(trim((string)($paOut['truck_plate'] ?? ($aptOut['truck_plate'] ?? ($eirOutLookup['truck_plate'] ?? '')))));
                 $tokNoSp   = str_replace(' ', '', $token);
                 if ($outCtrRef === '' && $outPltRef === '') {
                     $chkCtr = $pdo->prepare("SELECT container_number FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
@@ -1141,7 +1506,7 @@ try {
                     if ($cHit = $chkCtr->fetchColumn()) {
                         $outCtrRef = strtoupper((string)$cHit);
                     } else {
-                        $chkTrkAny = $pdo->prepare("SELECT license_plate, container_number FROM trucks WHERE UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ? ORDER BY id DESC LIMIT 1");
+                        $chkTrkAny = $pdo->prepare("SELECT license_plate, container_number FROM trucks WHERE UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ? ORDER BY (status IN ('at_gate','in_yard','loading','queuing')) DESC, id DESC LIMIT 1");
                         $chkTrkAny->execute([$token, $tokNoSp]);
                         if ($tHit = $chkTrkAny->fetch(PDO::FETCH_ASSOC)) {
                             $outPltRef = strtoupper(trim((string)($tHit['license_plate'] ?? '')));
@@ -1150,18 +1515,43 @@ try {
                     }
                 }
 
-                // Cek apakah truk aktif masih ada di terminal (termasuk truk pickup)
+                // Cek apakah truk aktif masih ada di terminal (jika scan non-PG & punya kontainer, utamakan truk aktif yg benar-benar sedang memegang proses kontainer tsb)
                 $activeOutTrk = null;
-                if ($outPltRef !== '') {
-                    $outPltNoSp = str_replace(' ', '', $outPltRef);
-                    $stAt = $pdo->prepare("SELECT * FROM trucks WHERE (UPPER(license_plate) = ? OR REPLACE(UPPER(license_plate), ' ', '') = ?) AND status <> 'gate_out' ORDER BY id DESC LIMIT 1");
-                    $stAt->execute([$outPltRef, $outPltNoSp]);
-                    $activeOutTrk = $stAt->fetch(PDO::FETCH_ASSOC) ?: null;
+                if (strpos($token, 'PG-') !== 0 && $outCtrRef !== '' && $token === $outCtrRef) {
+                    $activeOutTrk = $findActiveOutTruck($pdo, '', $outCtrRef);
+                    if (!$activeOutTrk && $outPltRef !== '') {
+                        $activeOutTrk = $findActiveOutTruck($pdo, $outPltRef, $outCtrRef);
+                    }
+                } else {
+                    $activeOutTrk = $findActiveOutTruck($pdo, $outPltRef, $outCtrRef);
                 }
-                if (!$activeOutTrk && $outCtrRef !== '') {
-                    $stAc = $pdo->prepare("SELECT * FROM trucks WHERE UPPER(container_number) = ? AND status <> 'gate_out' ORDER BY id DESC LIMIT 1");
-                    $stAc->execute([$outCtrRef]);
-                    $activeOutTrk = $stAc->fetch(PDO::FETCH_ASSOC) ?: null;
+
+                // Jika PG- lama (Siklus #1) sudah Gate-Out namun kontainer yang sama sudah masuk ulang pada Siklus #2+ (ARRIVED & gate_out_completed_at IS NULL),
+                // promosikan otomatis ke tiket Siklus aktif agar stiker PG- awal tetap valid saat Scan Gate-Out Siklus berulang!
+                if ($paOut && !empty($paOut['gate_out_completed_at']) && $outCtrRef !== '') {
+                    $stActiveCycPa = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(container_number) = ? AND status = 'ARRIVED' AND gate_out_completed_at IS NULL ORDER BY cycle_no DESC, id DESC LIMIT 1");
+                    $stActiveCycPa->execute([$outCtrRef]);
+                    $cycActPa = $stActiveCycPa->fetch(PDO::FETCH_ASSOC) ?: null;
+                    if ($cycActPa) {
+                        $paOut     = $cycActPa;
+                        $outPltRef = strtoupper(trim((string)($paOut['truck_plate'] ?? $outPltRef)));
+                        if (!$activeOutTrk) {
+                            $activeOutTrk = $findActiveOutTruck($pdo, $outPltRef, $outCtrRef);
+                        }
+                    }
+                }
+
+                // Selaraskan kembali $paOut ke tiket ARRIVED milik truk aktif yang sebenarnya jika $paOut sebelumnya mengarah ke tiket SCHEDULED lain
+                if ($activeOutTrk && $paOut && $paOut['status'] === 'SCHEDULED') {
+                    $actPltKey = strtoupper(trim((string)($activeOutTrk['license_plate'] ?? '')));
+                    $stFixPa = $pdo->prepare("SELECT * FROM preadvice WHERE status = 'ARRIVED' AND gate_out_completed_at IS NULL AND (UPPER(truck_plate) = ? OR (? <> '' AND UPPER(container_number) = ?)) ORDER BY (UPPER(truck_plate) = ?) DESC, cycle_no DESC, id DESC LIMIT 1");
+                    $stFixPa->execute([$actPltKey, $outCtrRef, $outCtrRef, $actPltKey]);
+                    if ($fixedPa = $stFixPa->fetch(PDO::FETCH_ASSOC)) {
+                        $paOut = $fixedPa;
+                        $outPltRef = strtoupper(trim((string)($paOut['truck_plate'] ?? $actPltKey)));
+                    } elseif (strtoupper(trim((string)($paOut['truck_plate'] ?? ''))) !== $actPltKey) {
+                        $paOut = null;
+                    }
                 }
 
                 if (!$paOut && !$aptOut && $outCtrRef === '' && $outPltRef === '') {
@@ -1243,11 +1633,23 @@ try {
                 }
 
                 // Tentukan mode keluar otomatis dari kondisi truk / muatan
+                $matchedPgId = 0;
+                $matchedPgCode = $aptOut['appointment_code'] ?? $token;
+                if ($paOut) {
+                    $paPltUp = strtoupper(trim((string)($paOut['truck_plate'] ?? '')));
+                    $actPltUp = $activeOutTrk ? strtoupper(trim((string)($activeOutTrk['license_plate'] ?? ''))) : '';
+                    if (!$activeOutTrk || $paPltUp === $actPltUp || ($paOut['status'] === 'ARRIVED' && empty($paOut['gate_out_completed_at']))) {
+                        $matchedPgId = (int)($paOut['id'] ?? 0);
+                        $matchedPgCode = (string)($paOut['pre_gate_code'] ?? $matchedPgCode);
+                    } else {
+                        $matchedPgCode = $actPltUp ?: $matchedPgCode;
+                    }
+                }
                 $outPayload = [
                     'gate_out_lane' => $reqLane,
                     'scan_source'   => $scanSrc,
-                    'pre_gate_id'   => (int)($paOut['id'] ?? 0),
-                    'pre_gate_code' => $paOut['pre_gate_code'] ?? ($aptOut['appointment_code'] ?? $token),
+                    'pre_gate_id'   => $matchedPgId,
+                    'pre_gate_code' => $matchedPgCode,
                 ];
                 if ($activeOutTrk) {
                     $isLclPuActive = (($activeOutTrk['mission_type'] ?? '') === 'lcl_pickup');
@@ -1284,8 +1686,10 @@ try {
                     $resOut = cidp_execute_gate_out_core($pdo, $outPayload, $lagSuffix);
                 } catch (Exception $outEx) {
                     $evalOut = cidp_evaluate_gate_out_clearance($pdo, [
+                        'truck_id'         => (int)($activeOutTrk['id'] ?? 0),
                         'truck_plate'      => $outPayload['truck_plate'] ?? '',
                         'container_number' => $outCtrRef ?: ($outPayload['container_number'] ?? ''),
+                        'exit_mode'        => $outPayload['exit_mode'] ?? 'AUTO',
                         'pre_gate_id'      => (int)($outPayload['pre_gate_id'] ?? 0),
                         'check_approval'   => true,
                     ]);
@@ -1480,6 +1884,8 @@ try {
                     'seal_number'           => $sealVal,
                     'vgm_weight_kg'         => $vgmVal,
                     'gate_lane'             => $reqLane,
+                    'job_type'              => $pa['job_type'] ?? 'drop_off',
+                    'driver_name'           => $pa['driver_name'] ?? 'Pengemudi Terdaftar',
                     'scan_source'           => $scanSrc,
                     'shipping_line'         => $pa['shipping_line'] ?? $pa['owner_company'] ?? 'Maersk Line',
                     'allow_preclaimed_lock' => true,
@@ -1504,88 +1910,7 @@ try {
         // 2B. GATE-IN TRUK PENJEMPUT (MASUK MEMBAWA CHASSIS KOSONG!)
         // =====================================================================
         case 'gate_in_pickup_chassis': {
-            $cn    = strtoupper(trim($in['container_number'] ?? ''));
-            $plate = strtoupper(trim($in['truck_plate'] ?? ''));
-            $drv   = trim($in['driver_name'] ?? 'Sopir Ekspedisi Penjemput');
-            if ($cn === '') {
-                throw new Exception('Pilih kontainer di Yard yang akan dijemput oleh Truk Chassis Kosong.');
-            }
-            if ($plate === '') {
-                $plate = sprintf('B %d BKS', rand(9501, 9989));
-            }
-
-            $st = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? AND status = 'in_yard' LIMIT 1");
-            $st->execute([$cn]);
-            $ctr = $st->fetch(PDO::FETCH_ASSOC);
-            if (!$ctr) {
-                throw new Exception("Kontainer {$cn} belum berada di dalam Yard.");
-            }
-            if ($ctr['flow_direction'] === 'EXPORT_FULL') {
-                throw new Exception("Kontainer Ekspor {$cn} tidak dijemput truk pabrik, melainkan dimuat ke Kereta/Manifest menuju Pelabuhan Laut!");
-            }
-
-            // Validasi syarat sebelum Truk Penjemput diizinkan masuk (Exception Bab 11 #5)
-            $holdEval = cidp_recompute_container_holds($pdo, $cn);
-            if ($ctr['load_status'] === 'FULL' && !empty($holdEval['holds'])) {
-                throw new Exception("DITOLAK MASUK GATE PENJEMPUT: Dokumen/pembayaran kontainer {$cn} belum lengkap (" . implode(', ', $holdEval['holds']) . ")! Truk chassis ditahan di luar agar tidak memenuhi lapangan.");
-            }
-            if ($ctr['load_status'] === 'EMPTY' && !in_array($ctr['lifecycle_state'], ['RESERVED', 'AVAILABLE'], true)) {
-                throw new Exception("DITOLAK MASUK GATE PENJEMPUT: Kontainer kosong {$cn} masih dalam tahap {$ctr['lifecycle_state']}!");
-            }
-            cidp_assert_no_unresolved_errors($pdo, $cn, 'GATE-IN CHASSIS PENJEMPUT', ['check_customs_hold' => true, 'check_customs_wo' => true]);
-
-            $exactSlot = sprintf('%s-B%02d-R%02d-T%02d', $ctr['block'] ?: 'A', (int)($ctr['bay'] ?: 1), (int)($ctr['row'] ?: 1), (int)($ctr['tier'] ?: 1));
-            $boxTypeDesc = ($ctr['load_status'] === 'EMPTY')
-                ? "Empty {$ctr['shipping_line']} ({$ctr['size_type']})"
-                : "Impor Isi ({$ctr['size_type']})";
-
-            $pdo->prepare("INSERT INTO trucks (license_plate, driver_name, company, job_type, mission_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time, gate_out_approved, gate_out_approved_by, gate_out_approved_at)
-                VALUES (?, ?, 'PT Armada Penjemput Resmi', 'pick_up', ?, ?, ?, ?, 12000, 12000, 'IN-04', 'in_yard', NOW(), 0, NULL, NULL)")
-                ->execute([
-                    $plate, $drv,
-                    $ctr['load_status'] === 'EMPTY' ? 'empty_release' : 'pick_import',
-                    $cn, $ctr['block'] ?: 'A',
-                    "Chassis Kosong -> {$exactSlot} | Ambil {$cn} ({$boxTypeDesc})",
-                ]);
-
-            $pdo->prepare("UPDATE truck_appointments SET status = 'CHECKED_IN', truck_plate = ?, checked_in_at = NOW() WHERE container_number = ? AND status = 'BOOKED'")
-                ->execute([$plate, $cn]);
-
-            // Auto-Charge & Auto-Paid Produk Odoo [SRV-GATE-IN] Jasa Gate-In Terminal saat chassis penjemput masuk Gate-In (non-blocking)
-            $gateInPuBill = cidp_charge_gate_in_auto_paid($pdo, $cn, [
-                'truck_plate'    => $plate,
-                'gate_lane'      => 'IN-04',
-                'billable_party' => $ctr['consignee_shipper'] ?: ("PT Armada Penjemput ({$plate})"),
-                'skip_odoo_sync' => true,
-            ]);
-
-            // Buat Work Order Lift-On dari Slot Blok ke atas Chassis Kosong Penjemput ini!
-            $chkWo = $pdo->prepare("SELECT wo_number FROM work_orders WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_TRUCK' AND status IN ('QUEUED','IN_PROGRESS') LIMIT 1");
-            $chkWo->execute([$cn]);
-            $woNo = $chkWo->fetchColumn();
-            if (!$woNo) {
-                $woNo = 'WO-PU-' . date('His') . '-' . rand(10, 99);
-                $fromSlot = $exactSlot;
-                $eqDef = ($ctr['block'] === 'EMPTY') ? 'RS-04' : 'RS-01';
-                $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, equipment_id, status, notes)
-                    VALUES (?, ?, 'LOAD_YARD_TO_TRUCK', 'HIGH', ?, 'GATE_OUT', ?, 'QUEUED', ?)")
-                    ->execute([$woNo, $cn, $fromSlot, $eqDef, "Lift-On {$boxTypeDesc} {$cn} dari {$exactSlot} ke Chassis Kosong {$plate}"]);
-            }
-
-            cidp_record_event($pdo, 'PICKUP_CHASSIS_GATE_IN', $cn, [
-                'to_block' => $ctr['block'], 'flow_type' => $ctr['flow_direction'], 'actor_role' => 'Petugas Gate',
-                'notes' => "Truk Penjemput {$plate} (Chassis Kosong) masuk IN-04 menuju {$exactSlot} untuk ambil {$boxTypeDesc} {$cn}. Gate-In Auto-Paid: {$gateInPuBill['invoice_number']}. WO Lift-On: {$woNo}.",
-            ]);
-
-            cidp_invalidate_live_twin_cache();
-            echo json_encode([
-                'success'          => true,
-                'wo_number'        => $woNo,
-                'pickup_slot'      => $exactSlot,
-                'gate_in_invoice'  => $gateInPuBill['invoice_number'],
-                'odoo_sync_queued' => true,
-                'message'          => "Truk Penjemput {$plate} masuk Gate-In (IN-04 -> {$exactSlot}) & palang terbuka! Tagihan Gate-In langsung LUNAS ({$gateInPuBill['invoice_number']}). Jalankan Work Order Lift-On ({$woNo}) di Alat Berat sebelum Gate-Out.{$lagSuffix}",
-            ]);
+            echo json_encode(cidp_execute_pickup_chassis_gate_in_core($pdo, $in, $lagSuffix));
             break;
         }
 
@@ -1620,7 +1945,7 @@ try {
             $woNoteExtra = '';
             $woBillAmt   = 0.0;
 
-            $cSizeSt = $pdo->prepare("SELECT size_type, consignee_shipper, owner_company, assigned_train_code, flow_direction, load_status, customs_status FROM containers WHERE container_number = ? LIMIT 1");
+            $cSizeSt = $pdo->prepare("SELECT size_type, cargo_type, block, bay, `row`, tier, consignee_shipper, owner_company, assigned_train_code, flow_direction, load_status, customs_status FROM containers WHERE container_number = ? LIMIT 1");
             $cSizeSt->execute([$cn]);
             $cSizeRow = $cSizeSt->fetch(PDO::FETCH_ASSOC) ?: [];
             $is20Wo   = stripos((string)($cSizeRow['size_type'] ?? ''), '20') !== false;
@@ -1650,8 +1975,7 @@ try {
                 // LOGIKA TRIGGER GATE-OUT: Setelah kontainer diturunkan (UNLOAD_TRUCK_TO_YARD),
                 // truk pengantar diarahkan ke antrean tunggu Gate-Out (status = 'at_gate') untuk konfirmasi Trigger Gate-Out!
                 if ($wo['wo_type'] === 'UNLOAD_TRUCK_TO_YARD') {
-                    $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
-                        ->execute(["Menunggu Trigger Gate-Out (Selesai Antar {$cn})", $cn]);
+                    cidp_advance_truck_after_yard_op($pdo, $cn, 'drop_off');
                     $woNoteExtra = ' Truk pengantar selesai bongkar & kini menunggu konfirmasi di Trigger Gate-Out (Chassis Kosong).';
                 }
 
@@ -1671,6 +1995,9 @@ try {
                         'source'           => "Auto Lift-Off {$eqId} -> Rampa Gudang CFS",
                     ]);
                     $woNoteExtra .= " Rampa {$cfsAuto['dock_ramp']} ({$cfsAuto['job_number']}) otomatis aktif.";
+                } elseif (strtoupper($blk) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+                    $bufTr = cidp_mark_block_d_rail_buffer($pdo, $cn);
+                    $woNoteExtra .= " Masuk Blok D (Buffer KA • {$bufTr}).";
                 }
                 if ($wo['wo_type'] === 'UNLOAD_RAIL_TO_YARD') {
                     if (($cSizeRow['load_status'] ?? 'FULL') === 'FULL' && ($cSizeRow['customs_status'] ?? '') !== 'SPPB_CLEARED' && function_exists('cidp_apply_ceisa_risk_decision')) {
@@ -1690,10 +2017,53 @@ try {
                     $woNoteExtra = " Bongkar dari {$srcTrain} oleh {$eqId} + Truk Internal ke {$blk}-B{$bay}-R{$row}-T{$tier} & Invoice {$invNoWo} (Rp " . number_format($railWoFee, 0, ',', '.') . ") terbit.";
                 }
             } elseif ($wo['wo_type'] === 'LOAD_YARD_TO_RAIL') {
+                if (($cSizeRow['load_status'] ?? 'FULL') === 'FULL' && !in_array(strtoupper((string)($cSizeRow['customs_status'] ?? '')), ['SPPB_CLEARED', 'NPE_ISSUED'], true)) {
+                    throw new Exception("DITOLAK — TIDAK DAPAT MUAT KA: Kontainer {$cn} belum berstatus NPE_ISSUED / SPPB_CLEARED Bea Cukai (" . ($cSizeRow['customs_status'] ?? 'PENDING') . ").");
+                }
                 cidp_assert_no_unresolved_errors($pdo, $cn, 'MUAT KE GERBONG KA', ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]);
-                $dstTrain = strtoupper(trim((string)($wo['train_code'] ?: ($cSizeRow['assigned_train_code'] ?? 'KA 2519'))));
-                $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = NULL, `row` = NULL, tier = NULL, departure_mode = 'RAIL', assigned_train_code = ? WHERE container_number = ?")
-                    ->execute([$dstTrain, $cn]);
+
+                cidp_ensure_rail_schedules($pdo);
+                $reqTrain = strtoupper(trim((string)($wo['train_code'] ?: ($cSizeRow['assigned_train_code'] ?? 'KA 2519'))));
+                $stActTr = $pdo->prepare("SELECT * FROM trains WHERE UPPER(COALESCE(direction,'OUTBOUND')) = 'OUTBOUND' AND LOWER(status) IN ('loading','arrived') ORDER BY (UPPER(train_code) = ?) DESC, (arrival_kind = 'EMPTY') DESC, id ASC LIMIT 1");
+                $stActTr->execute([$reqTrain]);
+                $actTr = $stActTr->fetch(PDO::FETCH_ASSOC);
+                if (!$actTr) {
+                    throw new Exception("Track-02 masih KOSONG — datangkan Kereta Kosong di halaman Kereta & Manifest atau Peta 3D terlebih dahulu sebelum memuat {$cn}!");
+                }
+                $dstTrain = strtoupper(trim((string)$actTr['train_code']));
+                $totWag = max(1, (int)($actTr['total_wagons'] ?? 8));
+
+                $usedWagons = [];
+                $stUsedW = $pdo->prepare("SELECT bay FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = ?");
+                $stUsedW->execute([$dstTrain]);
+                foreach ($stUsedW->fetchAll(PDO::FETCH_COLUMN) as $wb) {
+                    $wn = (int)preg_replace('/\D/', '', (string)$wb);
+                    if ($wn >= 1) $usedWagons[$wn] = true;
+                }
+                $wIdx = 0;
+                $foundFree = false;
+                for ($w = 1; $w <= $totWag; $w++) {
+                    if (empty($usedWagons[$w])) {
+                        $wIdx = $w - 1;
+                        $foundFree = true;
+                        break;
+                    }
+                }
+                if (!$foundFree) {
+                    throw new Exception("Seluruh gerbong {$dstTrain} ({$totWag} GD) sudah FULL! Berangkatkan kereta terlebih dahulu.");
+                }
+                $wagonCode = sprintf('G%02d', $wIdx + 1);
+                $oldBlkR  = strtoupper(trim((string)($cSizeRow['block'] ?? 'REEFER')));
+                $oldBayR  = max(1, (int)($cSizeRow['bay'] ?? 1));
+                $oldRowR  = max(1, (int)($cSizeRow['row'] ?? 1));
+                $oldTierR = max(1, (int)($cSizeRow['tier'] ?? 1));
+
+                $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = ?, `row` = '1', tier = '1', departure_mode = 'RAIL', assigned_train_code = ? WHERE container_number = ?")
+                    ->execute([$wagonCode, $dstTrain, $cn]);
+                if ($oldBlkR !== '' && !in_array($oldBlkR, ['YARD', 'GATE', 'OUTSIDE', 'RAIL', 'CFS'], true) && function_exists('cidp_restack_column_after_pickup')) {
+                    cidp_restack_column_after_pickup($pdo, $oldBlkR, $oldBayR, $oldRowR, $oldTierR);
+                }
+                $pdo->prepare("UPDATE trains SET status = 'loading' WHERE id = ?")->execute([$actTr['id']]);
                 cidp_sync_train_loads($pdo);
                 $invNoWo = cidp_accrue_smart_invoice($pdo, $cn, [
                     'billable_party' => $cSizeRow['consignee_shipper'] ?: ($cSizeRow['owner_company'] ?: 'Shipper Ekspor'),
@@ -1703,16 +2073,35 @@ try {
                     'amount'         => $railWoFee,
                 ]);
                 $woBillAmt   = $railWoFee;
-                $woNoteExtra = " Truk internal & {$eqId} selesai muat ke gerbong {$dstTrain} & Invoice {$invNoWo} (Rp " . number_format($railWoFee, 0, ',', '.') . ") otomatis terbit.";
+                $woNoteExtra = " Truk internal & {$eqId} selesai muat ke gerbong {$wagonCode} ({$dstTrain}) & Invoice {$invNoWo} (Rp " . number_format($railWoFee, 0, ',', '.') . ") otomatis terbit.";
             } elseif ($wo['wo_type'] === 'LOAD_YARD_TO_TRUCK') {
+                // Unplug otomatis soket Reefer 380V normal sebelum diangkat ke atas truk penjemput
+                try {
+                    $pdo->prepare("UPDATE reefer_telemetry SET status = 'UNPLUGGED' WHERE UPPER(container_number) = ? AND status IN ('NORMAL', 'PLUGGED')")->execute([$cn]);
+                } catch (Throwable $e) {}
                 cidp_assert_no_unresolved_errors($pdo, $cn, 'LIFT-ON KE TRUK PENJEMPUT', ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]);
-                $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = weight_tare + COALESCE((SELECT gross_weight_kg FROM containers WHERE container_number = ? LIMIT 1), 22000), destination = 'Menunggu Trigger Gate-Out (Bawa Kontainer)' WHERE container_number = ? AND job_type = 'pick_up' AND status <> 'gate_out'")
-                    ->execute([$cn, $cn]);
+
+                $oldBlk  = strtoupper(trim((string)($cSizeRow['block'] ?? 'A')));
+                $oldBay  = max(1, (int)($cSizeRow['bay'] ?? 1));
+                $oldRow  = max(1, (int)($cSizeRow['row'] ?? 1));
+                $oldTier = max(1, (int)($cSizeRow['tier'] ?? 1));
+
+                // Angkat kontainer dari slot lapangan ke atas sasis truk (block = 'GATE' agar hilang dari tumpukan 3D blok)
+                $pdo->prepare("UPDATE containers SET block = 'GATE', bay = NULL, `row` = NULL, tier = NULL, departure_mode = 'TRUCK' WHERE container_number = ?")
+                    ->execute([$cn]);
+                if (function_exists('cidp_restack_column_after_pickup')) {
+                    cidp_restack_column_after_pickup($pdo, $oldBlk, $oldBay, $oldRow, $oldTier);
+                }
+
+                $puOutLane = function_exists('cidp_pick_gate_lane')
+                    ? cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $cSizeRow['cargo_type'] ?? 'dry', 'block' => $oldBlk, 'job_type' => 'pick_up'])
+                    : 'OUT-01';
+                cidp_advance_truck_after_yard_op($pdo, $cn, 'pick_up', ['gate_out_lane' => $puOutLane]);
                 cidp_record_event($pdo, 'LIFT_ON_OUTBOUND', $cn, [
-                    'equipment_id' => $eqId, 'operator_name' => $opNm,
-                    'actor_role' => 'Operator Alat', 'notes' => "Work Order {$wo['wo_number']}: Kontainer {$cn} berhasil di-Lift-On dari Yard ke atas Chassis Truk Penjemput & menuju antrean Trigger Gate-Out.",
+                    'equipment_id' => $eqId, 'from_block' => $oldBlk, 'to_block' => 'GATE', 'operator_name' => $opNm,
+                    'actor_role' => 'Operator Alat', 'notes' => "Work Order {$wo['wo_number']}: Kontainer {$cn} berhasil di-Lift-On dari {$oldBlk}-B" . str_pad((string)$oldBay, 2, '0', STR_PAD_LEFT) . " ke atas Chassis Truk Penjemput & menuju antrean {$puOutLane}.",
                 ]);
-                $woNoteExtra = ' Kontainer sudah di atas Truk Penjemput & siap dikonfirmasi pada Trigger Gate-Out!';
+                $woNoteExtra = " Kontainer diangkat dari Blok {$oldBlk} ke atas Truk Penjemput & siap disetujui keluar di {$puOutLane}!";
             }
 
             $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE id = ?")
@@ -1731,7 +2120,7 @@ try {
             $woGpsY = ($isYardBlk && !in_array($eqId, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true))
                 ? round($woBase[1] + (($woRow - 1) % 4 - 1.5) * 33.58, 1)
                 : $woBase[1];
-            $pdo->prepare("UPDATE equipment SET status = 'active', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.2, last_updated = NOW() WHERE equipment_id = ?")
+            $pdo->prepare("UPDATE equipment SET status = 'idle', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.2, last_updated = NOW() WHERE equipment_id = ?")
                 ->execute([$opNm, $woBlk, $woGpsX, $woGpsY, $eqId]);
 
             cidp_record_event($pdo, 'WORK_ORDER_COMPLETED', $cn, [
@@ -1740,6 +2129,9 @@ try {
                 'notes' => "Work Order {$wo['wo_number']} ({$wo['wo_type']}) selesai oleh {$eqId} ({$opNm}).{$woNoteExtra}",
             ]);
 
+            if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+                cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+            }
             cidp_invalidate_live_twin_cache();
             echo json_encode([
                 'success' => true,
@@ -1749,11 +2141,12 @@ try {
         }
 
         // =====================================================================
-        // 3B. EKSEKUSI MASSAL WORK ORDER LIFT-OFF MASUK YARD (SOP TERINTEGRASI)
+        // 3B. EKSEKUSI MASSAL WORK ORDER LIFT-OFF & LIFT-ON (SOP TERINTEGRASI)
         // =====================================================================
         case 'execute_batch_work_orders': {
             cidp_enforce_api_capability('equipment_ops', 'Eksekusi Massal Work Order Alat Berat');
-            $limit = max(1, min(100, (int)($in['limit'] ?? 50)));
+            $limit  = max(1, min(100, (int)($in['limit'] ?? 50)));
+            $woMode = strtoupper(trim((string)($in['wo_mode'] ?? 'ALL')));
 
             // 1. Jika ada kontainer in_transit yang belum punya koordinat/WO (misal dari input manual lama), auto-alokasikan slot vertikal + WO
             $unslotted = $pdo->query("SELECT * FROM containers WHERE status = 'in_transit' AND (bay IS NULL OR bay = '' OR block IS NULL OR block = '' OR UPPER(block) = 'GATE') ORDER BY id ASC LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
@@ -1777,10 +2170,16 @@ try {
                 }
             }
 
-            // 2. Ambil seluruh Work Order Lift-Off (UNLOAD_TRUCK_TO_YARD & UNLOAD_RAIL_TO_YARD) yang sedang antre
-            $qWos = $pdo->query("SELECT * FROM work_orders WHERE status IN ('QUEUED','IN_PROGRESS') AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') ORDER BY FIELD(priority, 'URGENT_CLOSING', 'RED_LANE', 'HIGH', 'NORMAL'), id ASC LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
+            $typeFilterSql = $woMode === 'LIFTON'
+                ? "wo_type IN ('LOAD_YARD_TO_TRUCK')"
+                : ($woMode === 'LIFTOFF'
+                    ? "wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD')"
+                    : "wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD','LOAD_YARD_TO_TRUCK')");
+
+            // 2. Ambil seluruh Work Order Lift-Off & Lift-On Truk yang sedang antre
+            $qWos = $pdo->query("SELECT * FROM work_orders WHERE status IN ('QUEUED','IN_PROGRESS') AND {$typeFilterSql} ORDER BY FIELD(wo_type, 'LOAD_YARD_TO_TRUCK', 'UNLOAD_TRUCK_TO_YARD', 'UNLOAD_RAIL_TO_YARD'), FIELD(priority, 'URGENT_CLOSING', 'RED_LANE', 'HIGH', 'NORMAL'), id ASC LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
             if (empty($qWos)) {
-                echo json_encode(['success' => false, 'message' => 'Tidak ada Work Order Lift-Off (Masuk Yard) yang sedang menunggu eksekusi.']);
+                echo json_encode(['success' => false, 'message' => 'Tidak ada Work Order Lift-Off / Lift-On yang sedang menunggu eksekusi.']);
                 break;
             }
 
@@ -1800,6 +2199,48 @@ try {
                 $cSt->execute([$cn]);
                 $cRow = $cSt->fetch(PDO::FETCH_ASSOC);
                 if (!$cRow) continue;
+
+                if ($wo['wo_type'] === 'LOAD_YARD_TO_TRUCK') {
+                    try {
+                        $pdo->prepare("UPDATE reefer_telemetry SET status = 'UNPLUGGED' WHERE UPPER(container_number) = ? AND status IN ('NORMAL', 'PLUGGED')")->execute([$cn]);
+                    } catch (Throwable $e) {}
+                    if (!empty(cidp_get_unresolved_container_errors($pdo, $cn, ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]))) {
+                        continue;
+                    }
+                    $fromBlk  = strtoupper(trim((string)($cRow['block'] ?: 'A')));
+                    $fromBay  = max(1, (int)($cRow['bay'] ?: 1));
+                    $fromRow  = max(1, (int)($cRow['row'] ?: 1));
+                    $fromTier = max(1, (int)($cRow['tier'] ?: 1));
+                    $bRuleLo  = cidp_resolve_block_operator($pdo, $fromBlk, !empty($wo['equipment_id']) ? (string)$wo['equipment_id'] : null, !empty($wo['operator_name']) ? (string)$wo['operator_name'] : null);
+                    $eqIdLo   = $bRuleLo['equipment_id'];
+                    $opNmLo   = $bRuleLo['operator_name'];
+
+                    $pdo->prepare("UPDATE containers SET block = 'GATE', bay = NULL, `row` = NULL, tier = NULL, departure_mode = 'TRUCK' WHERE container_number = ?")
+                        ->execute([$cn]);
+                    if (function_exists('cidp_restack_column_after_pickup')) {
+                        cidp_restack_column_after_pickup($pdo, $fromBlk, $fromBay, $fromRow, $fromTier);
+                    }
+                    $puOutLn = cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $cRow['cargo_type'] ?? 'dry', 'block' => $fromBlk, 'job_type' => 'pick_up']);
+                    cidp_advance_truck_after_yard_op($pdo, $cn, 'pick_up', [
+                        'gate_out_lane' => $puOutLn,
+                        'box_weight_kg' => (float)($cRow['gross_weight_kg'] ?: 22000),
+                    ]);
+                    $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE id = ?")
+                        ->execute([$eqIdLo, $opNmLo, (int)$wo['id']]);
+                    $woBaseLo = $woCenterMap[$fromBlk] ?? [490.0, 250.0];
+                    $pdo->prepare("UPDATE equipment SET status = 'idle', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.1, last_updated = NOW() WHERE equipment_id = ?")
+                        ->execute([$opNmLo, $fromBlk, $woBaseLo[0], $woBaseLo[1], $eqIdLo]);
+                    cidp_record_event($pdo, 'LIFT_ON_OUTBOUND', $cn, [
+                        'equipment_id'  => $eqIdLo,
+                        'from_block'    => $fromBlk,
+                        'to_block'      => 'GATE',
+                        'operator_name' => $opNmLo,
+                        'actor_role'    => 'Operator Alat',
+                        'notes'         => "Batch Lift-On WO {$wo['wo_number']} oleh {$eqIdLo} ({$opNmLo}): {$cn} diangkat ke Truk Penjemput -> antre {$puOutLn}.",
+                    ]);
+                    $doneSlots[] = "{$cn} ↗ Truk ({$puOutLn})";
+                    continue;
+                }
 
                 $toBlk = strtoupper(trim((string)($wo['to_block'] ?: ($cRow['block'] ?: 'A'))));
                 $toBay = max(1, (int)($wo['to_bay'] ?: ($cRow['bay'] ?: 1)));
@@ -1850,13 +2291,14 @@ try {
                         'job_type'         => 'STRIPPING',
                         'source'           => "Batch Lift-Off {$eqId} -> Gudang CFS",
                     ]);
+                } elseif ($toBlk === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+                    cidp_mark_block_d_rail_buffer($pdo, $cn);
                 }
 
                 if ($wo['wo_type'] === 'UNLOAD_TRUCK_TO_YARD') {
                     // Truk pengantar lanjut antre di Gate-Out dengan lajur keluar terdistribusi tetap (OUT-01..04)
                     $batchOutLane = cidp_pick_gate_lane($pdo, 'OUT', ['empty_chassis_out' => true, 'job_type' => 'drop_off']);
-                    $pdo->prepare("UPDATE trucks SET status = 'at_gate', gate_out_lane = COALESCE(NULLIF(gate_out_lane,''), ?), weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
-                        ->execute([$batchOutLane, "Menunggu Trigger Gate-Out (Selesai Antar {$cn})", $cn]);
+                    cidp_advance_truck_after_yard_op($pdo, $cn, 'drop_off', ['gate_out_lane' => $batchOutLane]);
                 } elseif ($wo['wo_type'] === 'UNLOAD_RAIL_TO_YARD') {
                     $railTouched = true;
                 }
@@ -1870,7 +2312,7 @@ try {
                 $woGpsY = ($isYBlk && !in_array($eqId, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true))
                     ? round($woBase[1] + (($toRow - 1) % 4 - 1.5) * 33.58, 1)
                     : $woBase[1];
-                $pdo->prepare("UPDATE equipment SET status = 'active', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.1, last_updated = NOW() WHERE equipment_id = ?")
+                $pdo->prepare("UPDATE equipment SET status = 'idle', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.1, last_updated = NOW() WHERE equipment_id = ?")
                     ->execute([$opNm, $toBlk, $woGpsX, $woGpsY, $eqId]);
 
                 $stackFee = 325000.0;
@@ -1894,13 +2336,16 @@ try {
             if ($railTouched && function_exists('cidp_sync_train_loads')) {
                 cidp_sync_train_loads($pdo);
             }
+            if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+                cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+            }
             cidp_invalidate_live_twin_cache();
             $cntDone = count($doneSlots);
             echo json_encode([
                 'success'        => true,
                 'executed_count' => $cntDone,
                 'slots'          => $doneSlots,
-                'message'        => "Batch Lift-Off selesai! {$cntDone} kontainer berhasil ditumpuk vertikal ke Lapangan Yard & tersinkron ke Digital Twin 3D (" . implode(', ', array_slice($doneSlots, 0, 5)) . ($cntDone > 5 ? ', ...' : '') . ").{$lagSuffix}",
+                'message'        => "Eksekusi massal Work Order selesai! {$cntDone} kontainer berhasil diproses & tersinkron ke Digital Twin 3D (" . implode(', ', array_slice($doneSlots, 0, 5)) . ($cntDone > 5 ? ', ...' : '') . ").{$lagSuffix}",
             ]);
             break;
         }
@@ -1969,6 +2414,9 @@ try {
                     ->execute([$cn, $docType, $ctr['customs_doc_no'] ?: ($docType . '-' . rand(1000, 9999)), $ctr['booking_bl_number'], $ctr['consignee_shipper'] ?: $ctr['owner_company'], $lhpSummary, $clrType, $clrNo]);
 
                 $holdAfter = cidp_recompute_container_holds($pdo, $cn);
+                if (function_exists('cidp_ensure_rail_load_work_order')) {
+                    cidp_ensure_rail_load_work_order($pdo, $cn, ['sync_active_train' => true]);
+                }
                 cidp_record_event($pdo, 'BEHANDLE_LHP_APPROVED', $cn, [
                     'flow_type' => $ctr['flow_direction'], 'actor_role' => 'Pemeriksa Fisik PFPB Bea Cukai',
                     'notes' => "Laporan Hasil Pemeriksaan ({$lhpNo}) disetujui -> {$clrType} {$clrNo} terbit untuk {$cn}. Status: {$holdAfter['lifecycle_state']}.",
@@ -1994,6 +2442,9 @@ try {
                 }
 
                 $holdAfter = cidp_recompute_container_holds($pdo, $cn);
+                if (function_exists('cidp_ensure_rail_load_work_order')) {
+                    cidp_ensure_rail_load_work_order($pdo, $cn, ['sync_active_train' => true]);
+                }
                 cidp_record_event($pdo, $clrType . '_ISSUED', $cn, [
                     'flow_type' => $ctr['flow_direction'], 'actor_role' => 'Bea Cukai',
                     'notes' => "Dokumen {$clrType} ({$clrNo}) resmi diterbitkan untuk {$cn}. Status Lifecycle: {$holdAfter['lifecycle_state']}.",
@@ -2329,12 +2780,14 @@ try {
                 throw new Exception("{$trainCode} adalah jadwal INBOUND dari pelabuhan. Pilih jadwal OUTBOUND untuk Kereta Datang Kosong.");
             }
 
-            // Kembalikan kereta keluar lain yang masih kosong di jalur Track-02 ke status scheduled
-            $pdo->prepare("UPDATE trains SET status = 'scheduled', arrival_kind = 'NONE' WHERE direction = 'OUTBOUND' AND train_code <> ? AND loaded_wagons = 0 AND status IN ('loading','arrived')")
+            // Kembalikan kereta keluar lain yang sedang kosong di Track-02 ke status scheduled
+            $pdo->prepare("UPDATE trains SET status = 'scheduled', arrival_kind = 'NONE', loaded_wagons = 0, arrival_time = NULL, departure_time = NULL, sched_time = NULL WHERE direction = 'OUTBOUND' AND train_code <> ? AND loaded_wagons = 0 AND status IN ('loading','arrived')")
                 ->execute([$trainCode]);
 
-            $pdo->prepare("UPDATE trains SET status = 'loading', arrival_kind = 'EMPTY', total_wagons = ?, arrival_time = NOW(), departure_time = NULL WHERE id = ?")
-                ->execute([$wagonsCap, $tr['id']]);
+            $arrClock = date('H:i:s') . ' WIB';
+            $schedArrTxt = "Tiba {$arrClock}";
+            $pdo->prepare("UPDATE trains SET status = 'loading', arrival_kind = 'EMPTY', loaded_wagons = 0, total_wagons = ?, sched_time = ?, arrival_time = NOW(), departure_time = NULL WHERE id = ?")
+                ->execute([$wagonsCap, $schedArrTxt, $tr['id']]);
             cidp_sync_train_loads($pdo);
 
             $stYardAssigned = $pdo->prepare("SELECT COUNT(*) FROM containers WHERE assigned_train_code = ? AND status = 'in_yard'");
@@ -2344,16 +2797,17 @@ try {
             cidp_record_event($pdo, 'RAIL_ARRIVED_EMPTY', '-', [
                 'equipment_id' => 'TRK-02', 'flow_type' => 'RAIL_EMPTY_ARRIVAL',
                 'actor_role' => 'Dispatcher Siding KA',
-                'notes' => "[{$trainCode}] Rangkaian Kereta Datang KOSONG tiba di Track-02 ({$wagonsCap} gerbong siap muat • {$yardAssigned} kontainer lapangan sudah terjadwal ke {$trainCode}).",
+                'notes' => "[{$trainCode}] Rangkaian Kereta Datang KOSONG tiba di Track-02 pukul {$arrClock} ({$wagonsCap} gerbong siap muat • {$yardAssigned} kontainer lapangan terjadwal ke {$trainCode}).",
             ]);
             cidp_invalidate_live_twin_cache();
 
             echo json_encode([
                 'success'             => true,
                 'train_code'          => $trainCode,
+                'action_time'         => $arrClock,
                 'total_wagons'        => $wagonsCap,
                 'assigned_yard_count' => $yardAssigned,
-                'message'             => "{$trainCode} tiba sebagai Kereta Datang Kosong ({$wagonsCap} Gerbong Siap Muat) di Track-02! Ada {$yardAssigned} kontainer di lapangan yang dialokasikan ke {$trainCode} — silakan perintahkan operator untuk muat ke kereta.",
+                'message'             => "{$trainCode} tiba di Track-02 pukul {$arrClock} sebagai Kereta Datang Kosong ({$wagonsCap} Gerbong Siap Muat)! Ada {$yardAssigned} kontainer siap dialokasikan.",
             ]);
             break;
         }
@@ -2374,66 +2828,98 @@ try {
                 throw new Exception("{$trainCode} adalah jadwal OUTBOUND ke pelabuhan. Pilih jadwal INBOUND (mis. KA 2518 / KA 2520) untuk Kereta Datang Bawa Barang.");
             }
 
+            // Jika ada kereta INBOUND lain yang kosong di Track-01, kembalikan ke standby scheduled
+            $pdo->prepare("UPDATE trains SET status = 'scheduled', arrival_kind = 'NONE', loaded_wagons = 0, arrival_time = NULL, departure_time = NULL, sched_time = NULL WHERE direction = 'INBOUND' AND train_code <> ? AND loaded_wagons = 0 AND status IN ('arrived','unloading')")
+                ->execute([$trainCode]);
+
             $stExp = $pdo->prepare("SELECT * FROM containers
                 WHERE status = 'expected' AND arrival_mode = 'RAIL'
-                ORDER BY (COALESCE(assigned_train_code,'') = ?) DESC, id ASC
+                ORDER BY (UPPER(COALESCE(assigned_train_code,'')) = ?) DESC, id ASC
                 LIMIT {$batchSize}");
             $stExp->execute([$trainCode]);
             $incomingRows = $stExp->fetchAll(PDO::FETCH_ASSOC);
 
-            // Jika stok pre-advice RAIL expected habis, buat manifest batch impor RAIL baru otomatis agar simulasi tetap berjalan mulus
+            // Jika stok pre-advice RAIL expected habis, buat manifest batch impor RAIL beragam tipe/blok otomatis
             if (empty($incomingRows)) {
-                $linesAuto = [['Maersk Line','MAEU'],['MSC Mediterranean','MSCU'],['CMA CGM','CMAU'],['Ocean Network Express','ONEU']];
-                $partiesAuto = ['PT Astra Komponen Cikarang','PT Polychem Industri Bekasi','PT Unilever Cikarang','PT Denso Cikarang'];
-                $spawnCnt = min(4, $batchSize);
+                $linesAuto   = [['Maersk Line','MAEU'],['MSC Mediterranean','MSCU'],['CMA CGM','CMAU'],['Ocean Network Express','ONEU'],['Evergreen Line','EGLV'],['Hapag-Lloyd','HLXU']];
+                $partiesAuto = ['PT Astra Komponen Cikarang','PT Polychem Industri Bekasi','PT Unilever Cikarang','PT Denso Cikarang','PT Honda Prospect Motor','PT Panasonic Manufacturing'];
+                $profiles    = [
+                    ['45G1', '40FT HIGH CUBE',        'dry',    'IMPORT_FULL', 'FULL',  'PENDING', 'PIB'],
+                    ['22G1', '20FT STANDARD',         'dry',    'IMPORT_FULL', 'FULL',  'PENDING', 'PIB'],
+                    ['45G1', '40FT HIGH CUBE',        'dry',    'IMPORT_FULL', 'FULL',  'PENDING', 'PIB'],
+                    ['45R1', '40FT HIGH CUBE REEFER', 'reefer', 'IMPORT_FULL', 'FULL',  'PENDING', 'PIB'],
+                    ['22G1', '20FT STANDARD',         'dry',    'IMPORT_FULL', 'FULL',  'PENDING', 'PIB'],
+                    ['45G1', '40FT EMPTY',            'empty',  'EMPTY_RETURN','EMPTY', 'SPPB_CLEARED', 'PIB'],
+                ];
+                $spawnCnt = min(6, $batchSize);
                 $insAutoC = $pdo->prepare("INSERT INTO containers
                     (container_number, iso_code, size_type, cargo_type, owner_company, shipping_line, flow_direction, load_status, lifecycle_state, booking_bl_number, consignee_shipper, seal_number, gross_weight_kg, customs_status, customs_doc_type, do_status, block, status, arrival_mode, departure_mode, assigned_train_code)
-                    VALUES (?, ?, ?, ?, ?, ?, 'IMPORT_FULL', 'FULL', 'EXPECTED', ?, ?, ?, ?, 'PENDING', 'PIB', 'PENDING', 'OUTSIDE', 'expected', 'RAIL', 'TRUCK', ?)");
+                    VALUES (?, ?, ?, ?, ?, ?, ?, ?, 'EXPECTED', ?, ?, ?, ?, ?, ?, 'PENDING', 'OUTSIDE', 'expected', 'RAIL', 'TRUCK', ?)");
                 $incomingRows = [];
                 for ($s = 0; $s < $spawnCnt; $s++) {
-                    $lnA = $linesAuto[$s % count($linesAuto)];
+                    $lnA   = $linesAuto[$s % count($linesAuto)];
+                    $prof  = $profiles[$s % count($profiles)];
                     $cnNew = $lnA[1] . rand(7100000, 7999999);
-                    $isR = ($s === 3);
-                    $isoN = $isR ? '45R1' : '45G1';
-                    $szN  = $isR ? '40FT HIGH CUBE REEFER' : '40FT HIGH CUBE';
-                    $crgN = $isR ? 'reefer' : 'dry';
-                    $wtN  = 24500 + $s * 700;
-                    $insAutoC->execute([$cnNew, $isoN, $szN, $crgN, $lnA[0], $lnA[0], 'BL-RAIL-' . date('His') . '-' . ($s + 1), $partiesAuto[$s], 'SL-RL-' . rand(10000, 99999), $wtN, $trainCode]);
-                    $incomingRows[] = ['container_number' => $cnNew, 'size_type' => $szN, 'cargo_type' => $crgN, 'booking_bl_number' => 'BL-RAIL-' . ($s + 1)];
+                    $wtN   = ($prof[4] === 'EMPTY') ? 3850 : (21500 + $s * 950);
+                    $blN   = 'BL-RAIL-' . date('His') . '-' . ($s + 1);
+                    $insAutoC->execute([
+                        $cnNew, $prof[0], $prof[1], $prof[2], $lnA[0], $lnA[0],
+                        $prof[3], $prof[4], $blN, $partiesAuto[$s % count($partiesAuto)],
+                        'SL-RL-' . rand(10000, 99999), $wtN, $prof[5], $prof[6], $trainCode
+                    ]);
+                    $incomingRows[] = [
+                        'container_number'  => $cnNew,
+                        'iso_code'          => $prof[0],
+                        'size_type'         => $prof[1],
+                        'cargo_type'        => $prof[2],
+                        'flow_direction'    => $prof[3],
+                        'load_status'       => $prof[4],
+                        'customs_status'    => $prof[5],
+                        'customs_doc_type'  => $prof[6],
+                        'booking_bl_number' => $blN,
+                    ];
                 }
             }
 
             $arrivedCns = [];
+            $claimedTargets = [];
+            $targetSummary = [];
             foreach ($incomingRows as $idxR => $ir) {
                 $cn = (string)$ir['container_number'];
                 $wagonNo = 'G' . str_pad((string)($idxR + 1), 2, '0', STR_PAD_LEFT);
+                $recTgt = cidp_resolve_rail_inbound_target($pdo, $ir, $claimedTargets);
                 $pdo->prepare("UPDATE containers SET status = 'on_rail', block = 'RAIL', bay = ?, `row` = '1', tier = '1', lifecycle_state = 'ON_RAIL_INBOUND', arrival_mode = 'RAIL', assigned_train_code = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
                     ->execute([$wagonNo, $trainCode, $cn]);
                 try {
-                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, assigned_train_code = ?, action_recorded_at = NOW() WHERE container_number = ?")
-                        ->execute([$trainCode, $cn]);
+                    $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, assigned_train_code = ?, target_block = ?, action_recorded_at = NOW() WHERE container_number = ?")
+                        ->execute([$trainCode, $recTgt['block'], $cn]);
                 } catch (Throwable $e) {}
                 $arrivedCns[] = $cn;
+                $targetSummary[] = "{$cn} -> {$recTgt['code']}";
             }
 
             $totalOnTr = max($tr['total_wagons'] ?: 8, count($arrivedCns));
-            $pdo->prepare("UPDATE trains SET status = 'arrived', arrival_kind = 'LOADED', total_wagons = ?, arrival_time = NOW(), departure_time = NULL WHERE id = ?")
-                ->execute([$totalOnTr, $tr['id']]);
+            $arrClockIn = date('H:i:s') . ' WIB';
+            $schedArrIn = "Tiba {$arrClockIn}";
+            $pdo->prepare("UPDATE trains SET status = 'arrived', arrival_kind = 'LOADED', total_wagons = ?, sched_time = ?, arrival_time = NOW(), departure_time = NULL WHERE id = ?")
+                ->execute([$totalOnTr, $schedArrIn, $tr['id']]);
             cidp_sync_train_loads($pdo);
 
             cidp_record_event($pdo, 'RAIL_ARRIVED_LOADED', $arrivedCns[0] ?? '-', [
                 'equipment_id' => 'TRK-01', 'flow_type' => 'RAIL_LOADED_ARRIVAL',
                 'actor_role' => 'Dispatcher Siding KA',
-                'notes' => "[{$trainCode}] Kereta Datang BAWA BARANG tiba di Track-01 membawa " . count($arrivedCns) . " kontainer di atas gerbong (" . implode(', ', $arrivedCns) . "). Siap diperintahkan bongkar ke Yard.",
+                'notes' => "[{$trainCode}] Kereta Datang BAWA BARANG tiba di Track-01 pukul {$arrClockIn} membawa " . count($arrivedCns) . " kontainer (" . implode(', ', $targetSummary) . "). Siap dibongkar otomatis ke Yard.",
             ]);
             cidp_invalidate_live_twin_cache();
 
             echo json_encode([
-                'success'    => true,
-                'train_code' => $trainCode,
-                'count'      => count($arrivedCns),
-                'containers' => $arrivedCns,
-                'message'    => "{$trainCode} tiba di Track-01 membawa " . count($arrivedCns) . " kontainer di atas gerbong! Klik 'Perintahkan Operator Bongkar ke Yard' untuk menurunkannya ke Yard.",
+                'success'     => true,
+                'train_code'  => $trainCode,
+                'action_time' => $arrClockIn,
+                'count'       => count($arrivedCns),
+                'containers'  => $arrivedCns,
+                'targets'     => $targetSummary,
+                'message'     => "{$trainCode} tiba di Track-01 pukul {$arrClockIn} membawa " . count($arrivedCns) . " kontainer dengan slot tujuan otomatis!",
             ]);
             break;
         }
@@ -2505,20 +2991,67 @@ try {
             $skipped = [];
 
             if ($orderMode === 'LOAD') {
+                if (strtoupper((string)($tr['direction'] ?? 'OUTBOUND')) !== 'OUTBOUND') {
+                    throw new Exception("{$trainCode} bukan kereta OUTBOUND (Track-02).");
+                }
                 if (!in_array(strtolower((string)$tr['status']), ['loading', 'arrived'], true)) {
-                    throw new Exception("Kereta {$trainCode} belum tiba di rel Siding! Klik 'Kereta Datang Kosong' untuk jadwal {$trainCode} terlebih dahulu.");
+                    throw new Exception("Track-02 KOSONG — {$trainCode} belum tiba di rel! Klik 'Datangkan Kereta Kosong' terlebih dahulu.");
                 }
-                $freeCap = max(0, (int)$tr['total_wagons'] - (int)$tr['loaded_wagons']);
+                cidp_sync_train_loads($pdo);
+                $stTrR = $pdo->prepare("SELECT * FROM trains WHERE id = ? LIMIT 1");
+                $stTrR->execute([$tr['id']]);
+                $tr = $stTrR->fetch(PDO::FETCH_ASSOC) ?: $tr;
+                $totWagons = max(1, (int)$tr['total_wagons']);
+                $freeCap = max(0, $totWagons - (int)$tr['loaded_wagons']);
                 if ($freeCap <= 0) {
-                    throw new Exception("Seluruh gerbong {$trainCode} ({$tr['total_wagons']} GD) sudah FULL! Silakan klik 'Berangkatkan Kereta'.");
+                    throw new Exception("Seluruh gerbong {$trainCode} ({$totWagons} GD) sudah FULL! Silakan klik 'Berangkatkan Kereta'.");
                 }
+
+                // Peta nomor gerbong yang sudah terpakai (G01..Gxx)
+                $usedWagons = [];
+                $stUsedW = $pdo->prepare("SELECT bay FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = ?");
+                $stUsedW->execute([$trainCode]);
+                foreach ($stUsedW->fetchAll(PDO::FETCH_COLUMN) as $wb) {
+                    $wn = (int)preg_replace('/\D/', '', (string)$wb);
+                    if ($wn >= 1) $usedWagons[$wn] = true;
+                }
+                $nextFreeWagonIdx = function () use (&$usedWagons, $totWagons): int {
+                    for ($w = 1; $w <= $totWagons; $w++) {
+                        if (empty($usedWagons[$w])) {
+                            $usedWagons[$w] = true;
+                            return $w - 1;
+                        }
+                    }
+                    return count($usedWagons);
+                };
+
                 if (empty($targets)) {
-                    $stQ = $pdo->prepare("SELECT container_number FROM containers WHERE status = 'in_yard' AND assigned_train_code = ? ORDER BY (customs_status IN ('SPPB_CLEARED','NPE_ISSUED')) DESC, COALESCE(vessel_closing_time,'2099-12-31') ASC LIMIT 30");
-                    $stQ->execute([$trainCode]);
+                    $stQ = $pdo->prepare("SELECT container_number FROM containers
+                        WHERE status = 'in_yard'
+                          AND UPPER(COALESCE(block,'')) NOT IN ('GATE','OUTSIDE','RAIL','CFS','')
+                          AND (
+                              UPPER(COALESCE(block,'')) = 'D'
+                              OR UPPER(COALESCE(assigned_train_code,'')) = ?
+                              OR UPPER(COALESCE(departure_mode,'')) = 'RAIL'
+                              OR UPPER(COALESCE(flow_direction,'')) IN ('EXPORT_FULL','REPOSITION','EMPTY_RETURN')
+                              OR UPPER(COALESCE(load_status,'')) = 'EMPTY'
+                          )
+                          AND (load_status = 'EMPTY' OR UPPER(COALESCE(customs_status,'')) IN ('SPPB_CLEARED','NPE_ISSUED'))
+                          AND UPPER(COALESCE(customs_status,'')) NOT IN ('RED_LANE_CHECK','INSPECTION','RED_LINE','DOC_HOLD','VGM_HOLD')
+                        ORDER BY
+                          (UPPER(COALESCE(block,'')) = 'D') DESC,
+                          (UPPER(COALESCE(departure_mode,'')) = 'RAIL') DESC,
+                          (UPPER(COALESCE(assigned_train_code,'')) = ?) DESC,
+                          (UPPER(COALESCE(customs_status,'')) IN ('SPPB_CLEARED','NPE_ISSUED')) DESC,
+                          COALESCE(vessel_closing_time,'2099-12-31 23:59:59') ASC,
+                          COALESCE(gate_in_time,'2099-12-31 23:59:59') ASC,
+                          id ASC
+                        LIMIT {$freeCap}");
+                    $stQ->execute([$trainCode, $trainCode]);
                     $targets = $stQ->fetchAll(PDO::FETCH_COLUMN);
                 }
                 if (empty($targets)) {
-                    throw new Exception("Belum ada kontainer di lapangan (in_yard) yang dialokasikan ke {$trainCode}. Masukkan kontainer ke Yard atau atur jadwal keretanya lebih dulu.");
+                    throw new Exception("Belum ada kontainer Ekspor / Empty di lapangan (NPE_ISSUED / SPPB_CLEARED / Empty bebas Hold) yang siap dimuat ke {$trainCode}.");
                 }
 
                 foreach ($targets as $cnRaw) {
@@ -2545,9 +3078,14 @@ try {
                         continue;
                     }
 
-                    $fromCode = !empty($cRow['block'])
-                        ? sprintf('%s-B%02d-R%02d-T%02d', $cRow['block'], (int)($cRow['bay'] ?: 1), (int)($cRow['row'] ?: 1), (int)($cRow['tier'] ?: 1))
+                    $fromBlock   = strtoupper(trim((string)($cRow['block'] ?: 'YARD')));
+                    $fromBayNum  = max(1, (int)($cRow['bay'] ?: 1));
+                    $fromRowNum  = max(1, (int)($cRow['row'] ?: 1));
+                    $fromTierNum = max(1, (int)($cRow['tier'] ?: 1));
+                    $fromCode    = !empty($cRow['block'])
+                        ? sprintf('%s-B%02d-R%02d-T%02d', $fromBlock, $fromBayNum, $fromRowNum, $fromTierNum)
                         : 'YARD';
+                    $fromRule    = cidp_resolve_block_operator($pdo, ($fromBlock !== 'YARD' && $fromBlock !== '') ? $fromBlock : 'B');
 
                     $pdo->prepare("UPDATE containers SET assigned_train_code = ?, departure_mode = 'RAIL' WHERE container_number = ?")->execute([$trainCode, $cn]);
 
@@ -2568,8 +3106,14 @@ try {
                     if ($execNow) {
                         $is20 = stripos((string)($cRow['size_type'] ?? ''), '20') !== false;
                         $fee  = $is20 ? 275000.0 : 375000.0;
-                        $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = NULL, `row` = NULL, tier = NULL, assigned_train_code = ?, departure_mode = 'RAIL' WHERE container_number = ?")
-                            ->execute([$trainCode, $cn]);
+                        $wIdx = $nextFreeWagonIdx();
+                        $wagonCode = sprintf('G%02d', $wIdx + 1);
+
+                        $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = ?, `row` = '1', tier = '1', assigned_train_code = ?, departure_mode = 'RAIL' WHERE container_number = ?")
+                            ->execute([$wagonCode, $trainCode, $cn]);
+                        if ($fromBlock !== '' && !in_array($fromBlock, ['YARD', 'GATE', 'OUTSIDE', 'RAIL', 'CFS'], true)) {
+                            cidp_restack_column_after_pickup($pdo, $fromBlock, $fromBayNum, $fromRowNum, $fromTierNum);
+                        }
                         $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = NOW() WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_RAIL' AND status <> 'COMPLETED'")
                             ->execute([$cn]);
                         $invNo = cidp_accrue_smart_invoice($pdo, $cn, [
@@ -2580,13 +3124,33 @@ try {
                             'amount'         => $fee,
                         ]);
                         cidp_record_event($pdo, 'RAIL_LOADING', $cn, [
-                            'equipment_id' => $railRule['equipment_id'], 'from_block' => $cRow['block'] ?: 'YARD', 'to_block' => 'RAIL',
-                            'operator_name' => $railRule['operator_name'], 'actor_role' => 'Operator Siding KA', 'billable_amount' => $fee,
-                            'notes' => "[{$trainCode}] Operator memuat {$cn} dari {$fromCode} ke atas gerbong {$trainCode} (WO {$woNo}) • Faktur {$invNo}.",
+                            'equipment_id'    => $railRule['equipment_id'],
+                            'from_block'      => $fromBlock,
+                            'to_block'        => 'RAIL',
+                            'operator_name'   => $railRule['operator_name'],
+                            'actor_role'      => 'Operator Siding KA',
+                            'billable_amount' => $fee,
+                            'notes'           => "[{$trainCode}] Operator memuat {$cn} dari {$fromCode} via {$fromRule['equipment_id']} + CDP-TT-01 ke {$wagonCode} ({$trainCode}) • Faktur {$invNo}.",
+                            'meta'            => [
+                                'mode'       => 'LOAD',
+                                'train_code' => $trainCode,
+                                'wagon_code' => $wagonCode,
+                                'wagon_idx'  => $wIdx,
+                                'from_block' => $fromBlock,
+                                'from_bay'   => $fromBayNum,
+                                'from_row'   => $fromRowNum,
+                                'from_tier'  => $fromTierNum,
+                                'from_code'  => $fromCode,
+                                'src_eq'     => $fromRule['equipment_id'],
+                                'rail_eq'    => $railRule['equipment_id'],
+                                'truck_id'   => 'CDP-TT-01',
+                                'size_type'  => (string)($cRow['size_type'] ?? '40FT HIGH CUBE'),
+                                'cargo_type' => (string)($cRow['cargo_type'] ?? 'dry'),
+                            ],
                         ]);
                     } else {
                         cidp_record_event($pdo, 'WO_RAIL_LOAD_ORDERED', $cn, [
-                            'equipment_id' => $railRule['equipment_id'], 'from_block' => $cRow['block'] ?: 'YARD', 'to_block' => 'RAIL',
+                            'equipment_id' => $railRule['equipment_id'], 'from_block' => $fromBlock, 'to_block' => 'RAIL',
                             'operator_name' => $railRule['operator_name'], 'actor_role' => 'Dispatcher Siding KA',
                             'notes' => "[{$trainCode}] Perintah WO Muat Kereta {$woNo} dikirim ke Operator {$railRule['equipment_id']} ({$railRule['operator_name']}) untuk memindahkan {$cn} ke {$trainCode}.",
                         ]);
@@ -2594,7 +3158,13 @@ try {
                     $ordered[] = "{$cn} ({$woNo})";
                 }
             } else {
-                // UNLOAD: Bongkar dari kereta datang ke Yard
+                // UNLOAD: Bongkar dari kereta datang Track-01 ke Yard
+                if (strtoupper((string)($tr['direction'] ?? 'INBOUND')) !== 'INBOUND') {
+                    throw new Exception("{$trainCode} bukan kereta INBOUND (Track-01).");
+                }
+                if (!in_array(strtolower((string)$tr['status']), ['arrived', 'unloading'], true)) {
+                    throw new Exception("Track-01 KOSONG — kereta {$trainCode} belum tiba! Klik 'Datangkan Kereta Bawa Barang' terlebih dahulu.");
+                }
                 if (empty($targets)) {
                     $stU = $pdo->prepare("SELECT container_number FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = ? ORDER BY id ASC LIMIT 30");
                     $stU->execute([$trainCode]);
@@ -2603,7 +3173,8 @@ try {
                 if (empty($targets)) {
                     throw new Exception("Tidak ada kontainer di atas gerbong {$trainCode} yang perlu dibongkar ke Yard.");
                 }
-                foreach ($targets as $cnRaw) {
+                $claimedUnloadKeys = [];
+                foreach ($targets as $seqIdx => $cnRaw) {
                     $cn = strtoupper(trim((string)$cnRaw));
                     if ($cn === '') continue;
                     $stC = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
@@ -2613,7 +3184,12 @@ try {
                         $skipped[] = "{$cn}: bukan berstatus on_rail";
                         continue;
                     }
-                    $rec = cidp_recommend_yard_slot($pdo, $cRow, 'D');
+                    $wagonStr = strtoupper(trim((string)($cRow['bay'] ?? '')));
+                    $wIdxNum  = (int)preg_replace('/\D/', '', $wagonStr);
+                    $wIdx     = ($wIdxNum >= 1) ? ($wIdxNum - 1) : (int)$seqIdx;
+                    $wagonCode = $wagonStr !== '' ? $wagonStr : sprintf('G%02d', $wIdx + 1);
+
+                    $rec   = cidp_resolve_rail_inbound_target($pdo, $cRow, $claimedUnloadKeys);
                     $yRule = cidp_resolve_block_operator($pdo, (string)$rec['block']);
 
                     $chkWo = $pdo->prepare("SELECT id, wo_number FROM work_orders WHERE container_number = ? AND wo_type = 'UNLOAD_RAIL_TO_YARD' AND status IN ('QUEUED','IN_PROGRESS') LIMIT 1");
@@ -2621,20 +3197,20 @@ try {
                     $exWo = $chkWo->fetch(PDO::FETCH_ASSOC);
                     if ($exWo) {
                         $woNo = $exWo['wo_number'];
-                        $pdo->prepare("UPDATE work_orders SET to_block = ?, to_bay = ?, to_row = ?, to_tier = ?, train_code = ?, notes = ? WHERE id = ?")
-                            ->execute([$rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $trainCode, "Bongkar dari {$trainCode} ke slot Yard {$rec['code']}", $exWo['id']]);
+                        $pdo->prepare("UPDATE work_orders SET to_block = ?, to_bay = ?, to_row = ?, to_tier = ?, equipment_id = ?, operator_name = ?, train_code = ?, notes = ? WHERE id = ?")
+                            ->execute([$rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $yRule['equipment_id'], $yRule['operator_name'], $trainCode, "Bongkar dari {$trainCode} ({$wagonCode}) ke slot Yard {$rec['code']}", $exWo['id']]);
                     } else {
                         $woNo = 'WO-RU-' . substr(md5($cn . microtime(true)), 0, 5) . '-' . rand(10, 99);
                         $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, train_code, status, notes)
                             VALUES (?, ?, 'UNLOAD_RAIL_TO_YARD', 'HIGH', ?, ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
-                            ->execute([$woNo, $cn, $trainCode, $rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $yRule['equipment_id'], $yRule['operator_name'], $trainCode, "Bongkar {$cn} dari gerbong {$trainCode} menuju Yard {$rec['code']}"]);
+                            ->execute([$woNo, $cn, "{$trainCode} ({$wagonCode})", $rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $yRule['equipment_id'], $yRule['operator_name'], $trainCode, "Bongkar {$cn} dari gerbong {$trainCode} ({$wagonCode}) menuju Yard {$rec['code']}"]);
                     }
 
                     if ($execNow) {
                         $is20 = stripos((string)($cRow['size_type'] ?? ''), '20') !== false;
                         $fee  = $is20 ? 275000.0 : 375000.0;
-                        $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
-                            ->execute([$rec['block'], yard_format_coord((int)$rec['bay']), yard_format_coord((int)$rec['row']), yard_format_coord((int)$rec['tier']), $cn]);
+                        $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, lifecycle_state = 'STACKED_IN_YARD', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+                            ->execute([$rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $cn]);
                         $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = NOW() WHERE container_number = ? AND wo_type = 'UNLOAD_RAIL_TO_YARD' AND status <> 'COMPLETED'")
                             ->execute([$cn]);
                         if (($cRow['load_status'] ?? 'FULL') === 'FULL' && ($cRow['customs_status'] ?? '') !== 'SPPB_CLEARED' && function_exists('cidp_apply_ceisa_risk_decision')) {
@@ -2649,9 +3225,29 @@ try {
                             'amount'         => $fee,
                         ]);
                         cidp_record_event($pdo, 'RAIL_UNLOADING', $cn, [
-                            'equipment_id' => $yRule['equipment_id'], 'from_block' => 'RAIL', 'to_block' => $rec['block'],
-                            'operator_name' => $yRule['operator_name'], 'actor_role' => 'Operator Siding KA', 'billable_amount' => $fee,
-                            'notes' => "[{$trainCode}] Operator membongkar {$cn} dari {$trainCode} ke Yard {$rec['code']} (WO {$woNo}) • Faktur {$invNo}.",
+                            'equipment_id'    => $yRule['equipment_id'],
+                            'from_block'      => 'RAIL',
+                            'to_block'        => $rec['block'],
+                            'operator_name'   => $yRule['operator_name'],
+                            'actor_role'      => 'Operator Siding KA',
+                            'billable_amount' => $fee,
+                            'notes'           => "[{$trainCode}] Operator membongkar {$cn} dari {$wagonCode} -> {$railRule['equipment_id']} -> CDP-TT-02 -> {$yRule['equipment_id']} ke Yard {$rec['code']} (WO {$woNo}) • Faktur {$invNo}.",
+                            'meta'            => [
+                                'mode'       => 'UNLOAD',
+                                'train_code' => $trainCode,
+                                'wagon_code' => $wagonCode,
+                                'wagon_idx'  => $wIdx,
+                                'to_block'   => $rec['block'],
+                                'to_bay'     => $rec['bay_num'],
+                                'to_row'     => $rec['row_num'],
+                                'to_tier'    => $rec['tier_num'],
+                                'to_code'    => $rec['code'],
+                                'dest_eq'    => $yRule['equipment_id'],
+                                'rail_eq'    => $railRule['equipment_id'],
+                                'truck_id'   => 'CDP-TT-02',
+                                'size_type'  => (string)($cRow['size_type'] ?? '40FT HIGH CUBE'),
+                                'cargo_type' => (string)($cRow['cargo_type'] ?? 'dry'),
+                            ],
                         ]);
                     } else {
                         cidp_record_event($pdo, 'WO_RAIL_UNLOAD_ORDERED', $cn, [
@@ -2669,6 +3265,15 @@ try {
             }
 
             cidp_sync_train_loads($pdo);
+            if ($orderMode === 'UNLOAD' && $execNow) {
+                $stRemU = $pdo->prepare("SELECT COUNT(*) FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = ?");
+                $stRemU->execute([$trainCode]);
+                if ((int)$stRemU->fetchColumn() === 0) {
+                    $pdo->prepare("UPDATE trains SET arrival_kind = 'EMPTY' WHERE id = ?")->execute([$tr['id']]);
+                } else {
+                    $pdo->prepare("UPDATE trains SET status = 'unloading' WHERE id = ?")->execute([$tr['id']]);
+                }
+            }
             cidp_invalidate_live_twin_cache();
             $actionWord = $execNow ? ($orderMode === 'LOAD' ? 'dimuat ke gerbong' : 'dibongkar ke Yard') : ($orderMode === 'LOAD' ? 'diperintahkan Work Order muat ke gerbong' : 'diperintahkan Work Order bongkar ke Yard');
             $skipNote = !empty($skipped) ? ' (Dilewati: ' . implode('; ', array_slice($skipped, 0, 3)) . ')' : '';
@@ -2696,31 +3301,64 @@ try {
                 throw new Exception("Rangkaian kereta {$trainCode} tidak ditemukan.");
             }
             $tDir = strtoupper((string)($tr['direction'] ?? 'OUTBOUND'));
+            $tStNow = strtolower(trim((string)($tr['status'] ?? 'scheduled')));
+            if ($tDir === 'INBOUND' && !in_array($tStNow, ['arrived', 'unloading'], true)) {
+                throw new Exception("Track-01 KOSONG — kereta {$trainCode} tidak sedang berada di rel.");
+            }
+            if ($tDir === 'OUTBOUND' && !in_array($tStNow, ['loading', 'arrived'], true)) {
+                throw new Exception("Track-02 KOSONG — kereta {$trainCode} tidak sedang berada di rel.");
+            }
 
             $stOn = $pdo->prepare("SELECT * FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = ? ORDER BY id ASC");
             $stOn->execute([$trainCode]);
             $onRailCtrs = $stOn->fetchAll(PDO::FETCH_ASSOC);
 
+            $depClock = date('H:i:s') . ' WIB';
+            $arrPrefix = !empty($tr['arrival_time']) ? ('Tiba ' . date('H:i:s', strtotime((string)$tr['arrival_time'])) . ' • ') : '';
+            $schedDepTxt = $arrPrefix . "Brgkt {$depClock}";
+
             if ($tDir === 'INBOUND') {
                 if (!empty($onRailCtrs)) {
                     throw new Exception("Masih ada " . count($onRailCtrs) . " kontainer di atas gerbong {$trainCode}! Perintahkan operator membongkar ke Yard terlebih dahulu sebelum memberangkatkan rangkaian kosong.");
                 }
-                $pdo->prepare("UPDATE trains SET status = 'departed', loaded_wagons = 0, departure_time = NOW() WHERE id = ?")->execute([$tr['id']]);
+                $pdo->beginTransaction();
+                $pdo->prepare("UPDATE trains SET status = 'departed', loaded_wagons = 0, arrival_kind = 'NONE', sched_time = ?, departure_time = NOW() WHERE id = ?")->execute([$schedDepTxt, $tr['id']]);
                 cidp_record_event($pdo, 'RAIL_EMPTY_DEPARTED', '-', [
                     'equipment_id' => 'TRK-01', 'flow_type' => 'RAIL_EMPTY_RETURN',
                     'actor_role' => 'Operator Kereta & Transport',
-                    'notes' => "[{$trainCode}] Rangkaian kosong selesai bongkar & diberangkatkan kembali dari Track-01 menuju Pelabuhan.",
+                    'notes' => "[{$trainCode}] Rangkaian kosong selesai bongkar & diberangkatkan kembali dari Track-01 pukul {$depClock} menuju Pelabuhan.",
                 ]);
+                $pdo->commit();
                 cidp_invalidate_live_twin_cache();
                 echo json_encode([
-                    'success'    => true,
-                    'train_code' => $trainCode,
-                    'message'    => "Rangkaian {$trainCode} (Kosong selesai bongkar) berhasil diberangkatkan keluar dari Track-01!",
+                    'success'     => true,
+                    'train_code'  => $trainCode,
+                    'action_time' => $depClock,
+                    'message'     => "Rangkaian {$trainCode} (Kosong selesai bongkar) diberangkatkan dari Track-01 pukul {$depClock}!",
                 ]);
                 break;
             }
 
             if (empty($onRailCtrs)) {
+                if (!empty($in['allow_empty_return'])) {
+                    $pdo->beginTransaction();
+                    $pdo->prepare("UPDATE trains SET status = 'departed', loaded_wagons = 0, arrival_kind = 'NONE', sched_time = ?, departure_time = NOW() WHERE id = ?")->execute([$schedDepTxt, $tr['id']]);
+                    cidp_record_event($pdo, 'RAIL_EMPTY_DEPARTED', '-', [
+                        'equipment_id' => 'TRK-02', 'flow_type' => 'RAIL_EMPTY_RETURN',
+                        'actor_role' => 'Operator Kereta & Transport',
+                        'notes' => "[{$trainCode}] Rangkaian kosong diberangkatkan keluar dari Track-02 pukul {$depClock}.",
+                    ]);
+                    $pdo->commit();
+                    cidp_invalidate_live_twin_cache();
+                    echo json_encode([
+                        'success'     => true,
+                        'train_code'  => $trainCode,
+                        'action_time' => $depClock,
+                        'loaded'      => 0,
+                        'message'     => "Rangkaian {$trainCode} (kosong) diberangkatkan keluar dari Track-02 pukul {$depClock}!",
+                    ]);
+                    break;
+                }
                 throw new Exception("Gerbong {$trainCode} masih KOSONG (0 kontainer)! Perintahkan operator untuk memuat kontainer dari Yard terlebih dahulu sebelum memberangkatkan kereta.");
             }
             $totWag = max(1, (int)($tr['total_wagons'] ?? 8));
@@ -2742,7 +3380,10 @@ try {
                 cidp_assert_no_unresolved_errors($pdo, $cnChk, 'BERANGKAT KERETA', ['check_customs_hold' => true, 'check_customs_wo' => true, 'require_reefer_unplugged' => true]);
             }
 
+            // Eksekusi keberangkatan kereta secara atomik agar stream/SSE tidak pernah membaca kontainer hilang sebelum status kereta ikut menjadi 'departed'
             $mnfNo = 'MNF-RAIL-' . date('His');
+            $queuedOdooInvs = [];
+            $pdo->beginTransaction();
             foreach ($onRailCtrs as $cRow) {
                 $cn = (string)$cRow['container_number'];
                 $pdo->prepare("UPDATE containers SET status = 'departed', lifecycle_state = 'DEPARTED', departure_mode = 'RAIL' WHERE container_number = ?")
@@ -2754,13 +3395,17 @@ try {
                 $chkHaul = $pdo->prepare("SELECT COUNT(*) FROM billing_invoices WHERE container_number = ? AND invoice_category IN ('RAIL_HAULAGE','EXPORT_INTERMODAL_CYCLE')");
                 $chkHaul->execute([$cn]);
                 if ((int)$chkHaul->fetchColumn() === 0) {
-                    cidp_accrue_smart_invoice($pdo, $cn, [
+                    $invCreated = cidp_accrue_smart_invoice($pdo, $cn, [
                         'billable_party' => $cRow['consignee_shipper'] ?: ($cRow['owner_company'] ?: 'Shipper Ekspor'),
                         'category'       => 'RAIL_HAULAGE',
                         'service_type'   => "Angkutan Kereta Intermodal ({$trainCode})",
                         'column'         => 'lolo_amount',
                         'amount'         => $railHaulFee,
+                        'skip_odoo_sync' => true,
                     ]);
+                    if ($invCreated !== '') {
+                        $queuedOdooInvs[] = $invCreated;
+                    }
                 }
             }
 
@@ -2768,21 +3413,31 @@ try {
                 VALUES (?, 'RAIL', 'DRYPORT_TO_PORT', ?, 'CIDP Cikarang Dry Port', 'Pelabuhan Tanjung Priok (Pasoso)', NOW(), NOW() + INTERVAL 3 HOUR, ?, ?, 'IN_TRANSIT_TO_PORT', NOW())")
                 ->execute([$mnfNo, "{$trainCode} (" . count($cList) . "/{$totWag} GD)", count($cList), implode(', ', $cList)]);
 
-            $pdo->prepare("UPDATE trains SET status = 'departed', loaded_wagons = ?, departure_time = NOW() WHERE id = ?")
-                ->execute([count($cList), $tr['id']]);
+            $pdo->prepare("UPDATE trains SET status = 'departed', loaded_wagons = 0, arrival_kind = 'NONE', sched_time = ?, departure_time = NOW() WHERE id = ?")
+                ->execute([$schedDepTxt, $tr['id']]);
             cidp_record_event($pdo, 'MANIFEST_DEPARTED_TO_PORT', $cList[0], [
                 'equipment_id' => 'TRK-02', 'flow_type' => 'EXPORT_FULL',
                 'actor_role' => 'Operator Kereta & Transport',
-                'notes' => "[{$trainCode}] Kereta Api BERANGKAT ke Pelabuhan Tanjung Priok membawa " . count($cList) . " kontainer (Manifest {$mnfNo}: " . implode(', ', $cList) . ").",
+                'notes' => "[{$trainCode}] Kereta Api BERANGKAT ke Pelabuhan Tanjung Priok pukul {$depClock} membawa " . count($cList) . " kontainer (Manifest {$mnfNo}: " . implode(', ', $cList) . ").",
             ]);
+            $pdo->commit();
             cidp_invalidate_live_twin_cache();
+
+            if (!empty($queuedOdooInvs) && function_exists('cidp_odoo_push_invoice')) {
+                foreach ($queuedOdooInvs as $invPush) {
+                    try {
+                        cidp_odoo_push_invoice($pdo, $invPush);
+                    } catch (Throwable $ignoreOdoo) {}
+                }
+            }
 
             echo json_encode([
                 'success'         => true,
                 'train_code'      => $trainCode,
+                'action_time'     => $depClock,
                 'manifest_number' => $mnfNo,
                 'loaded'          => count($cList),
-                'message'         => "Kereta {$trainCode} resmi BERANGKAT ke Pelabuhan Tanjung Priok membawa " . count($cList) . " kontainer (Manifest {$mnfNo})!",
+                'message'         => "Kereta {$trainCode} BERANGKAT ke Pelabuhan Tanjung Priok pukul {$depClock} membawa " . count($cList) . " kontainer (Manifest {$mnfNo})!",
             ]);
             break;
         }
@@ -3006,10 +3661,50 @@ try {
                 'truck_id'          => (int)$evalAppr['truck_id'],
                 'license_plate'     => $plateShow,
                 'container_number'  => $ctrEvent,
+                'gate_out_lane'     => $apprOutLane,
                 'gate_out_approved' => true,
                 'approved_by'       => $approver,
                 'approved_at'       => date('Y-m-d H:i:s'),
-                'message'           => "Persetujuan Gate-Out DISETUJUI untuk armada {$plateShow} (oleh {$approver}). Armada siap scan/keluar Gate-Out!{$lagSuffix}",
+                'message'           => "Persetujuan Gate-Out DISETUJUI untuk armada {$plateShow} di lajur {$apprOutLane} (oleh {$approver}). Armada siap rilis/scan keluar!{$lagSuffix}",
+            ]);
+            break;
+        }
+
+        // =====================================================================
+        // 6B. SNAPSHOT RINGAN GATE (SYNC TANPA RELOAD HALAMAN)
+        // =====================================================================
+        case 'gate_live_snapshot': {
+            $autoPuRes = function_exists('cidp_auto_replenish_yard_pickup_preadvice')
+                ? cidp_auto_replenish_yard_pickup_preadvice($pdo, 50)
+                : ['max_quota' => 50];
+            $readyInCnt  = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status = 'SCHEDULED' AND COALESCE(gate_scan_locked, 0) = 0 AND COALESCE(arrival_mode, 'TRUCK') = 'TRUCK'")->fetchColumn();
+            $lockedCnt   = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status = 'ARRIVED' OR COALESCE(gate_scan_locked, 0) = 1")->fetchColumn();
+
+            $autoPickupList = $pdo->query("SELECT p.pre_gate_code, p.truck_plate, p.driver_name, p.company, p.container_number, p.load_status, p.cargo_type, p.flow_direction, p.size_type, p.target_block, p.cycle_no,
+                    c.block, c.bay, c.`row`, c.tier, c.gate_in_time,
+                    TIMESTAMPDIFF(MINUTE, COALESCE(c.gate_in_time, p.created_at), NOW()) AS dwell_mins
+                FROM preadvice p
+                INNER JOIN containers c ON UPPER(c.container_number) = UPPER(p.container_number)
+                WHERE p.job_type = 'pick_up'
+                  AND COALESCE(p.cargo_type, '') <> 'lcl'
+                  AND p.status = 'SCHEDULED'
+                  AND COALESCE(p.gate_scan_locked, 0) = 0
+                  AND c.status = 'in_yard'
+                ORDER BY COALESCE(c.gate_in_time, c.created_at, '2020-01-01 00:00:00') ASC, p.id ASC
+                LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
+            foreach ($autoPickupList as &$apRow) {
+                $apRow['slot_code'] = sprintf('%s-B%02d-R%02d-T%02d', $apRow['block'] ?: ($apRow['target_block'] ?: 'A'), (int)($apRow['bay'] ?: 1), (int)($apRow['row'] ?: 1), (int)($apRow['tier'] ?: 1));
+                $dm = max(0, (int)($apRow['dwell_mins'] ?? 0));
+                $apRow['dwell_label'] = $dm >= 1440 ? (floor($dm / 1440) . 'h ' . floor(($dm % 1440) / 60) . 'j') : ($dm >= 60 ? (floor($dm / 60) . 'j ' . ($dm % 60) . 'm') : ($dm . ' mnt'));
+            }
+            unset($apRow);
+
+            echo json_encode([
+                'success'             => true,
+                'ready_in_count'      => $readyInCnt,
+                'locked_count'        => $lockedCnt,
+                'auto_pickup_quota'   => (int)($autoPuRes['max_quota'] ?? 50),
+                'auto_pickup_tickets' => $autoPickupList,
             ]);
             break;
         }
@@ -3057,6 +3752,147 @@ try {
             echo json_encode([
                 'success' => true,
                 'message' => "Pembayaran faktur untuk kontainer {$cn} lunas! Blokir BILLING_UNPAID otomatis dilepas.",
+            ]);
+            break;
+        }
+
+        // =====================================================================
+        // 7B. KENDALI SMART GPS E-SEAL JT701 (BUKA SEGEL / KUNCI / TAMPER / RESEAL)
+        // =====================================================================
+        case 'eseal_control': {
+            cidp_enforce_api_capability('customs_release', 'Kendali Smart GPS E-Seal JT701');
+            $cn      = strtoupper(trim((string)($in['container_number'] ?? '')));
+            $cmd     = strtoupper(trim((string)($in['command'] ?? ($in['wire_status'] ?? 'UNLOCK'))));
+            $reqSeal = trim((string)($in['seal_id'] ?? ''));
+
+            if ($cn === '') {
+                http_response_code(422);
+                echo json_encode(['success' => false, 'message' => 'Nomor kontainer wajib diisi untuk kontrol Smart E-Seal.']);
+                break;
+            }
+            $stC = $pdo->prepare("SELECT * FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+            $stC->execute([$cn]);
+            $ctr = $stC->fetch(PDO::FETCH_ASSOC);
+            if (!$ctr) {
+                http_response_code(404);
+                echo json_encode(['success' => false, 'message' => "Kontainer {$cn} tidak ditemukan di sistem."]);
+                break;
+            }
+
+            $rawSeal = trim((string)($ctr['seal_number'] ?? ''));
+            $baseSeal = preg_replace('/^(TAMPER|UNLOCKED)-/i', '', $reqSeal !== '' ? $reqSeal : $rawSeal);
+            if ($baseSeal === '') {
+                $baseSeal = 'JT701-ID-' . str_pad((string)$ctr['id'], 4, '0', STR_PAD_LEFT);
+            }
+            $curCustoms = strtoupper(trim((string)($ctr['customs_status'] ?? 'PENDING')));
+            $isTampered = (stripos($rawSeal, 'TAMPER') === 0);
+
+            if ($cmd === 'TAMPER' || $cmd === 'BROKEN_TAMPERED') {
+                $newSeal = 'TAMPER-' . $baseSeal;
+                $pdo->prepare("UPDATE containers SET seal_number = ?, customs_status = 'RED_LANE_CHECK', customs_lane = 'RED' WHERE id = ?")
+                    ->execute([$newSeal, (int)$ctr['id']]);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $cn);
+                }
+                cidp_record_event($pdo, 'ESEAL_TAMPER_ALARM', $cn, [
+                    'equipment_id' => $baseSeal,
+                    'actor_role'   => 'Smart E-Seal JT701 (Koridor PLP)',
+                    'notes'        => "ALARM KAWAT PUTUS {$baseSeal}: Segel elektronik terputus / keluar geofence -> Kontainer {$cn} otomatis dikunci ke JALUR MERAH (RED_LANE_CHECK) & gate-out ditahan!",
+                ]);
+                cidp_invalidate_live_twin_cache();
+                echo json_encode([
+                    'success'       => true,
+                    'container_number' => $cn,
+                    'seal_id'       => $baseSeal,
+                    'e_seal_status' => 'TAMPER_ALARM',
+                    'message'       => "ALARM E-SEAL AKTIF ({$baseSeal}): Kawat {$cn} terdeteksi putus! Sistem otomatis mengunci ke Jalur Merah (RED_LANE_CHECK) dan menyalakan notifikasi Bea Cukai.",
+                ]);
+                break;
+            }
+
+            if ($cmd === 'RESET_RESEAL' || $cmd === 'RESEAL') {
+                $nextCustoms = ($curCustoms === 'RED_LANE_CHECK') ? 'AWAITING_CLEARANCE' : $curCustoms;
+                $pdo->prepare("UPDATE containers SET seal_number = ?, customs_status = ? WHERE id = ?")
+                    ->execute([$baseSeal, $nextCustoms, (int)$ctr['id']]);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $cn);
+                }
+                cidp_record_event($pdo, 'ESEAL_OK', $cn, [
+                    'equipment_id' => $baseSeal,
+                    'actor_role'   => 'Petugas P2 Bea Cukai',
+                    'notes'        => "BAP PENGGANTIAN SEGEL {$baseSeal}: Kawat putus {$cn} telah diperiksa & dipasang segel pengganti utuh (LOCKED_GPS). Alarm merah dicabut.",
+                ]);
+                cidp_invalidate_live_twin_cache();
+                echo json_encode([
+                    'success'       => true,
+                    'container_number' => $cn,
+                    'seal_id'       => $baseSeal,
+                    'e_seal_status' => 'LOCKED_GPS',
+                    'message'       => "Segel {$baseSeal} pada {$cn} telah diperiksa & dipasang ulang (LOCKED_GPS). Alarm TAMPER dicabut dan siap diproses pabean!",
+                ]);
+                break;
+            }
+
+            if ($cmd === 'UNLOCK' || $cmd === 'UNLOCKED') {
+                if ($isTampered) {
+                    http_response_code(422);
+                    echo json_encode([
+                        'success'    => false,
+                        'error_code' => 'ESEAL_TAMPER_HOLD',
+                        'message'    => "DITOLAK: Smart E-Seal {$baseSeal} ({$cn}) berstatus TAMPER ALARM! Klik 'Pasang Segel Ulang' dan periksa fisik terlebih dahulu.",
+                    ]);
+                    break;
+                }
+                if (($ctr['load_status'] ?? 'FULL') === 'FULL' && !in_array($curCustoms, ['SPPB_CLEARED', 'NPE_ISSUED'], true)) {
+                    http_response_code(422);
+                    echo json_encode([
+                        'success'    => false,
+                        'error_code' => 'ESEAL_SPPB_REQUIRED',
+                        'message'    => "SEGEL BEA CUKAI TERKUNCI: E-Seal {$baseSeal} pada {$cn} belum boleh dibuka karena status pabean masih {$curCustoms} (wajib SPPB/NPE terlebih dahulu!).",
+                    ]);
+                    break;
+                }
+                $newSeal = 'UNLOCKED-' . $baseSeal;
+                $pdo->prepare("UPDATE containers SET seal_number = ? WHERE id = ?")->execute([$newSeal, (int)$ctr['id']]);
+                cidp_record_event($pdo, 'ESEAL_UNLOCKED', $cn, [
+                    'equipment_id' => $baseSeal,
+                    'actor_role'   => 'Petugas Bea Cukai / PLP',
+                    'notes'        => "REMOTE UNLOCK SAH ({$baseSeal}): Dokumen {$curCustoms} terverifikasi & unit {$cn} berada dalam Geofence CIDP. Segel elektronik dibuka (UNLOCKED).",
+                ]);
+                cidp_invalidate_live_twin_cache();
+                echo json_encode([
+                    'success'       => true,
+                    'container_number' => $cn,
+                    'seal_id'       => $baseSeal,
+                    'e_seal_status' => 'UNLOCKED',
+                    'message'       => "Smart E-Seal {$baseSeal} ({$cn}) berhasil dibuka secara sah (UNLOCKED) karena {$curCustoms} terverifikasi di Geofence CIDP!",
+                ]);
+                break;
+            }
+
+            // Default: LOCK / LOCKED_GPS
+            if ($isTampered) {
+                http_response_code(422);
+                echo json_encode([
+                    'success'    => false,
+                    'error_code' => 'ESEAL_TAMPER_HOLD',
+                    'message'    => "Segel {$baseSeal} masih dalam kondisi TAMPER ALARM — gunakan tombol 'Pasang Segel Ulang' terlebih dahulu.",
+                ]);
+                break;
+            }
+            $pdo->prepare("UPDATE containers SET seal_number = ? WHERE id = ?")->execute([$baseSeal, (int)$ctr['id']]);
+            cidp_record_event($pdo, 'ESEAL_LOCKED', $cn, [
+                'equipment_id' => $baseSeal,
+                'actor_role'   => 'Petugas Bea Cukai / PLP',
+                'notes'        => "KUNCI GPS AKTIF ({$baseSeal}): Segel elektronik {$cn} dikunci ulang (LOCKED_GPS) untuk pengawasan koridor PLP / transit pabean.",
+            ]);
+            cidp_invalidate_live_twin_cache();
+            echo json_encode([
+                'success'       => true,
+                'container_number' => $cn,
+                'seal_id'       => $baseSeal,
+                'e_seal_status' => 'LOCKED_GPS',
+                'message'       => "Smart E-Seal {$baseSeal} ({$cn}) dikunci ulang (LOCKED_GPS) & dilindungi pengawasan Geofence.",
             ]);
             break;
         }
@@ -3122,8 +3958,19 @@ try {
             $railOpNm = $railRule['operator_name'];
 
             if ($dirUsed === 'load') {
-                $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', departure_mode = 'RAIL' WHERE container_number = ?")
-                    ->execute([$cn]);
+                $fromBlock   = strtoupper(trim((string)($chosen['block'] ?: 'YARD')));
+                $fromBayNum  = max(1, (int)($chosen['bay'] ?: 1));
+                $fromRowNum  = max(1, (int)($chosen['row'] ?: 1));
+                $fromTierNum = max(1, (int)($chosen['tier'] ?: 1));
+                $fromRule    = cidp_resolve_block_operator($pdo, ($fromBlock !== 'YARD' && $fromBlock !== '') ? $fromBlock : 'B');
+                $wIdxStep    = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = 'KA 2519'")->fetchColumn();
+                $wagonCodeS  = sprintf('G%02d', $wIdxStep + 1);
+
+                $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = ?, `row` = '1', tier = '1', departure_mode = 'RAIL', assigned_train_code = COALESCE(NULLIF(assigned_train_code,''), 'KA 2519') WHERE container_number = ?")
+                    ->execute([$wagonCodeS, $cn]);
+                if ($fromBlock !== '' && !in_array($fromBlock, ['YARD', 'GATE', 'OUTSIDE', 'RAIL', 'CFS'], true)) {
+                    cidp_restack_column_after_pickup($pdo, $fromBlock, $fromBayNum, $fromRowNum, $fromTierNum);
+                }
                 $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_RAIL' AND status <> 'COMPLETED'")
                     ->execute([$railEqId, $railOpNm, $cn]);
                 $invNo = cidp_accrue_smart_invoice($pdo, $cn, [
@@ -3135,21 +3982,39 @@ try {
                 ]);
                 cidp_sync_train_loads($pdo);
                 cidp_record_event($pdo, 'RAIL_LOADING', $cn, [
-                    'equipment_id' => $railEqId, 'from_block' => (string)($chosen['block'] ?: 'YARD'), 'to_block' => 'RAIL',
+                    'equipment_id' => $railEqId, 'from_block' => $fromBlock, 'to_block' => 'RAIL',
                     'operator_name' => "{$railOpNm} ({$railEqId})", 'actor_role' => 'Operator Siding KA', 'billable_amount' => $fee,
-                    'notes' => "Truk internal CDP-TT-01 antre di apron & {$railEqId} ({$railOpNm}) memuat {$cn} ke gerbong KA 2519. Invoice {$invNo} (Rp " . number_format($fee, 0, ',', '.') . ") diterbitkan.",
+                    'notes' => "Truk internal CDP-TT-01 antre di apron & {$railEqId} ({$railOpNm}) memuat {$cn} ke gerbong {$wagonCodeS} KA 2519. Invoice {$invNo} (Rp " . number_format($fee, 0, ',', '.') . ") diterbitkan.",
+                    'meta' => [
+                        'mode'       => 'LOAD',
+                        'train_code' => (string)($chosen['assigned_train_code'] ?: 'KA 2519'),
+                        'wagon_code' => $wagonCodeS,
+                        'wagon_idx'  => $wIdxStep,
+                        'from_block' => $fromBlock,
+                        'from_bay'   => $fromBayNum,
+                        'from_row'   => $fromRowNum,
+                        'from_tier'  => $fromTierNum,
+                        'src_eq'     => $fromRule['equipment_id'],
+                        'rail_eq'    => $railEqId,
+                        'truck_id'   => 'CDP-TT-01',
+                        'size_type'  => (string)($chosen['size_type'] ?? '40FT HIGH CUBE'),
+                        'cargo_type' => (string)($chosen['cargo_type'] ?? 'dry'),
+                    ],
                 ]);
-                $resMsg = "Muat KA 2519 selesai: {$cn} naik ke gerbong datar via CDP-TT-01 & {$railEqId} ({$railOpNm}). Tagihan {$invNo} otomatis tercatat di Billing!";
-                $slotCode = 'KA 2519 (RAIL)';
+                $resMsg = "Muat KA 2519 selesai: {$cn} naik ke gerbong datar {$wagonCodeS} via CDP-TT-01 & {$railEqId} ({$railOpNm}). Tagihan {$invNo} otomatis tercatat di Billing!";
+                $slotCode = "KA 2519 ({$wagonCodeS})";
                 $trCode = 'KA 2519';
             } else {
-                $rec = cidp_recommend_yard_slot($pdo, $chosen, 'D');
+                $claimedStep = [];
+                $rec = cidp_resolve_rail_inbound_target($pdo, $chosen, $claimedStep);
                 $yardRule = cidp_resolve_block_operator($pdo, (string)$rec['block']);
                 $rBlkMap = ['A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0], 'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0], 'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0]];
                 $rBc = $rBlkMap[(string)$rec['block']] ?? [490.0, 470.0];
                 $rGx = round($rBc[0] + (((int)$rec['bay'] - 1) % 3 - 1) * 51.18, 1);
                 $rGy = in_array($yardRule['equipment_id'], ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true) ? $rBc[1] : round($rBc[1] + (((int)$rec['row'] - 1) % 4 - 1.5) * 33.58, 1);
-                $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+                $wStrS = strtoupper(trim((string)($chosen['bay'] ?? 'G01')));
+                $wIdxS = max(0, (int)preg_replace('/\D/', '', $wStrS) - 1);
+                $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, lifecycle_state = 'STACKED_IN_YARD', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
                     ->execute([$rec['block'], $rec['bay'], $rec['row'], $rec['tier'], $cn]);
                 $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
                     ->execute([$yardRule['operator_name'], $rec['block'], $rGx, $rGy, $yardRule['equipment_id']]);
@@ -3170,7 +4035,23 @@ try {
                 cidp_record_event($pdo, 'RAIL_UNLOADING', $cn, [
                     'equipment_id' => $railEqId, 'from_block' => 'RAIL', 'to_block' => $rec['block'],
                     'operator_name' => "{$yardRule['operator_name']} ({$yardRule['equipment_id']})", 'actor_role' => 'Operator Siding KA', 'billable_amount' => $fee,
-                    'notes' => "{$railEqId} ({$railOpNm}) membongkar {$cn} dari KA 2518 ke CDP-TT-02 -> diterima {$yardRule['equipment_id']} ({$yardRule['operator_name']}) di {$rec['code']}. Invoice {$invNo} (Rp " . number_format($fee, 0, ',', '.') . ") terbit.",
+                    'notes' => "{$railEqId} ({$railOpNm}) membongkar {$cn} dari KA 2518 ({$wStrS}) ke CDP-TT-02 -> diterima {$yardRule['equipment_id']} ({$yardRule['operator_name']}) di {$rec['code']}. Invoice {$invNo} (Rp " . number_format($fee, 0, ',', '.') . ") terbit.",
+                    'meta' => [
+                        'mode'       => 'UNLOAD',
+                        'train_code' => (string)($chosen['assigned_train_code'] ?: 'KA 2518'),
+                        'wagon_code' => $wStrS ?: 'G01',
+                        'wagon_idx'  => $wIdxS,
+                        'to_block'   => $rec['block'],
+                        'to_bay'     => $rec['bay_num'],
+                        'to_row'     => $rec['row_num'],
+                        'to_tier'    => $rec['tier_num'],
+                        'to_code'    => $rec['code'],
+                        'dest_eq'    => $yardRule['equipment_id'],
+                        'rail_eq'    => $railEqId,
+                        'truck_id'   => 'CDP-TT-02',
+                        'size_type'  => (string)($chosen['size_type'] ?? '40FT HIGH CUBE'),
+                        'cargo_type' => (string)($chosen['cargo_type'] ?? 'dry'),
+                    ],
                 ]);
                 $resMsg = "Bongkar KA 2518 selesai: {$cn} ditempatkan di {$rec['code']} oleh {$yardRule['equipment_id']} ({$yardRule['operator_name']}). Tagihan {$invNo} terbit!";
                 $slotCode = $rec['code'];
@@ -3226,6 +4107,11 @@ try {
             throw new Exception("Aksi API tidak dikenali: {$action}");
     }
 } catch (Throwable $e) {
+    if (isset($pdo) && $pdo instanceof PDO && $pdo->inTransaction()) {
+        try {
+            $pdo->rollBack();
+        } catch (Throwable $ignoreRb) {}
+    }
     http_response_code(422);
     echo json_encode([
         'success' => false,

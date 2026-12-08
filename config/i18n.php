@@ -32,7 +32,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'cluster_spatial'   => 'Peta & 3D',
         'cluster_tms'       => '1. Booking, Gate & Rel',
         'cluster_yms'       => '2. Yard, Alat & Empty',
-        'cluster_wms'       => '3. CFS LCL & Scan QR',
+        'cluster_wms'       => '3. Gudang LCL (CFS)',
         'cluster_finance'   => '4. Dokumen BC, D/O & Billing',
         'cluster_system'    => 'Sistem',
 
@@ -54,7 +54,6 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_cfs'         => 'Gudang CFS (LCL)',
         'menu_customs'     => 'Bea Cukai & D/O',
         'menu_billing'     => 'Billing & Tarif',
-        'menu_scanner'     => 'Scan QR / Box',
         'menu_settings'    => 'Pengaturan',
 
         // Header & Global Shell
@@ -188,7 +187,7 @@ $GLOBALS['cidp_lang_dict'] = [
         'cluster_spatial'   => 'Map & 3D',
         'cluster_tms'       => '1. Booking, Gate & Rail',
         'cluster_yms'       => '2. Yard, MHE & Empty',
-        'cluster_wms'       => '3. CFS & Scanner',
+        'cluster_wms'       => '3. CFS Warehouse (LCL)',
         'cluster_finance'   => '4. Customs, D/O & Billing',
         'cluster_system'    => 'System',
 
@@ -210,7 +209,6 @@ $GLOBALS['cidp_lang_dict'] = [
         'menu_cfs'         => 'CFS Warehouse',
         'menu_customs'     => 'Customs & D/O',
         'menu_billing'     => 'Billing & Tariffs',
-        'menu_scanner'     => 'QR Scanner',
         'menu_settings'    => 'Settings',
 
         // Header & Global Shell
@@ -391,8 +389,7 @@ function get_localized_menu_clusters($lang = null): array {
             'reefer'      => ['icon' => 'fa-snowflake', 'label' => __('menu_reefer'), 'zone' => 'YMS']
         ],
         __('cluster_wms') => [
-            'cfs'     => ['icon' => 'fa-warehouse', 'label' => __('menu_cfs'), 'zone' => 'WMS'],
-            'scanner' => ['icon' => 'fa-qrcode', 'label' => __('menu_scanner'), 'zone' => 'WMS']
+            'cfs'     => ['icon' => 'fa-warehouse', 'label' => __('menu_cfs'), 'zone' => 'WMS']
         ],
         __('cluster_finance') => [
             'customs'  => ['icon' => 'fa-shield-halved', 'label' => __('menu_customs'), 'zone' => 'ERP'],

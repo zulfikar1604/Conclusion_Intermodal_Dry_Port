@@ -75,14 +75,42 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
         linear-gradient(to bottom, rgba(148, 163, 184, 0.14) 1px, transparent 1px);
     background-size: 16px 16px;
 }
+body.cidp-twin-embed #twinPageRoot > :not(#twinMainSplitGrid),
+body.cidp-twin-embed #twinRightPlanCol,
+body.cidp-twin-embed #twinLeft3DCol > div:not(:first-child):not(#webglTwinContainer) {
+    display: none !important;
+}
+body.cidp-twin-embed #twinPageRoot {
+    height: 100dvh !important;
+    margin: 0 !important;
+    padding: 0 !important;
+    overflow: hidden !important;
+}
+body.cidp-twin-embed #twinMainSplitGrid {
+    display: block !important;
+    height: 100dvh !important;
+    margin: 0 !important;
+}
+body.cidp-twin-embed #twinLeft3DCol {
+    height: 100dvh !important;
+    min-height: 100dvh !important;
+    border-radius: 0 !important;
+    border: 0 !important;
+    padding: 6px 8px !important;
+}
+body.cidp-twin-embed #webglTwinContainer {
+    height: auto !important;
+    min-height: 0 !important;
+    flex: 1 1 0% !important;
+}
 </style>
 
-<div class="space-y-4 font-sans text-slate-800 animate-fadeIn">
+<div id="twinPageRoot" class="space-y-4 font-sans text-slate-800 animate-fadeIn">
     
     <!-- =================================================================== -->
     <!-- 1. TOP HEADER BAR: STATUS ENGINE, KONEKSI REAL-TIME, QUICK TRIGGER -->
     <!-- =================================================================== -->
-    <div class="bg-white/95 backdrop-blur-md rounded-2xl p-4 sm:p-5 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
+    <div id="twinTopHeaderBar" class="bg-white/95 backdrop-blur-md rounded-2xl p-4 sm:p-5 shadow-xs border border-slate-200/90 relative overflow-hidden flex flex-col xl:flex-row items-start xl:items-center justify-between gap-4">
         <!-- Subtle Vector Batik Watermark -->
         <div class="absolute -right-6 -top-6 w-36 h-36 pointer-events-none opacity-[0.06] z-0" aria-hidden="true">
             <svg width="100%" height="100%" viewBox="0 0 100 100" fill="none" stroke="#004b87" stroke-width="1.6">
@@ -364,20 +392,60 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
                 </div>
 
                 <!-- Bar Kontrol Siklus Bongkar/Muat KA -> Truk Internal & Tagih Invoice -->
-                <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 bg-slate-50/80 -mx-1 px-2 py-1.5 rounded-xl text-[10.5px]">
+                <div class="flex flex-wrap items-center justify-between gap-2 pt-1.5 border-t border-slate-100 bg-slate-50/80 px-2.5 py-2 rounded-xl text-[10.5px]">
                     <div class="flex items-center gap-2 min-w-0">
                         <span class="w-2 h-2 rounded-full bg-amber-500 shrink-0" id="twinRailStatusDot"></span>
-                        <span class="font-bold text-slate-700">Operasi KA Siding:</span>
+                        <span class="font-bold text-slate-700 shrink-0">Operasi KA Siding:</span>
                         <span id="twinRailBatchStatus" class="font-mono font-extrabold text-[#004b87] truncate">Menyiapkan antrean gerbong...</span>
                     </div>
-                    <div class="flex items-center gap-1.5 shrink-0">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <button type="button" id="btnTwinArriveLoaded" onclick="twinDispatchRailAction('rail_arrive_loaded', this)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs" title="Datangkan Kereta Impor (KA 2518) dari Koridor Priok ke Track-01 CIDP">
+                            <i class="fa-solid fa-train-subway text-[10px]"></i><span>Datangkan KA Barang</span>
+                        </button>
+                        <button type="button" id="btnTwinArriveEmpty" onclick="twinDispatchRailAction('rail_arrive_empty', this)" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs" title="Datangkan Kereta Kosong (KA 2519) ke Track-02 CIDP">
+                            <i class="fa-solid fa-trailer text-[10px]"></i><span>Datangkan KA Kosong</span>
+                        </button>
+                        <button type="button" id="btnTwinDepartTrain" onclick="twinDispatchRailAction('rail_depart_train', this)" disabled class="px-2.5 py-1 rounded-lg bg-slate-200 text-slate-400 font-bold flex items-center gap-1 cursor-not-allowed" title="Berangkatkan Kereta dari Track Siding menuju Pelabuhan Priok">
+                            <i class="fa-solid fa-paper-plane text-[10px]"></i><span>Berangkatkan KA</span>
+                        </button>
                         <button type="button" onclick="replayTwinRailBatch()" class="px-2.5 py-1 rounded-lg bg-white hover:bg-slate-100 text-slate-700 border border-slate-300 font-bold cursor-pointer flex items-center gap-1" title="Putar Ulang Siklus Bongkar/Muat Gerbong 3D">
                             <i class="fa-solid fa-rotate-right text-[10px]"></i><span>Ulangi Siklus KA</span>
                         </button>
-                        <button type="button" onclick="executeTwinRealRailStep(this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs" title="Eksekusi Nyata 1 Kontainer ke/dari KA & Terbitkan Invoice Billing">
+                        <button type="button" onclick="executeTwinRealRailStep(this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs" title="Eksekusi Nyata 1 Kontainer ke/dari KA &amp; Terbitkan Invoice Billing">
                             <i class="fa-solid fa-file-invoice-dollar text-[10px]"></i><span>Simpan Bongkar/Muat KA + Tagih Invoice</span>
                         </button>
                     </div>
+                </div>
+            </div>
+
+            <!-- AI CO-PILOT 3D QUICK COMMAND BAR (DIRECT IN-TWIN CONTROL) -->
+            <div id="twinAiQuickCommandBar" class="mt-2.5 rounded-xl bg-gradient-to-r from-[#002f5e] via-[#003b73] to-[#015596] p-2.5 text-white border border-[#0170b9]/40 shadow-xs space-y-2">
+                <div class="flex flex-wrap items-center gap-2">
+                    <div class="flex items-center gap-1.5 text-[11px] font-extrabold tracking-wide shrink-0">
+                        <span class="w-6 h-6 rounded-lg bg-gradient-to-br from-[#ea580c] to-amber-500 flex items-center justify-center shadow-xs">
+                            <i class="fa-solid fa-robot text-[10px]"></i>
+                        </span>
+                        <span>AI Co-Pilot 3D</span>
+                    </div>
+                    <div class="flex-1 min-w-[200px] flex items-center gap-1.5 bg-white/95 rounded-lg px-2.5 py-1 border border-white/40">
+                        <input id="twinAiPromptInput" type="text" placeholder="Suruh AI bergerak di 3D (mis: Auto-slot yard, Muat ke KA 2519, Rebalance gate)..."
+                            class="flex-1 bg-transparent text-slate-900 placeholder:text-slate-400 text-[11px] font-medium focus:outline-none">
+                        <button type="button" id="twinAiRunBtn" onclick="aiTwinQuickExecute()"
+                            class="px-2.5 py-1 rounded-md bg-gradient-to-r from-[#ea580c] to-amber-500 hover:opacity-95 text-white text-[10.5px] font-extrabold cursor-pointer shrink-0 flex items-center gap-1 transition">
+                            <i class="fa-solid fa-play text-[9px]"></i>
+                            <span>Eksekusi 3D</span>
+                        </button>
+                    </div>
+                </div>
+                <div class="flex flex-wrap items-center justify-between gap-2 text-[10px]">
+                    <div class="flex flex-wrap items-center gap-1">
+                        <button type="button" onclick="aiTwinQuickExecute('Jalankan operasional SOP end-to-end 1 kontainer dari Gate-In sampai selesai Gate-Out')" class="px-2 py-0.5 rounded-full bg-emerald-500/25 hover:bg-emerald-500/40 text-emerald-100 font-bold cursor-pointer transition border border-emerald-400/30">SOP End-to-End</button>
+                        <button type="button" onclick="aiTwinQuickExecute('Jalankan operasional SOP paralel 3 truk melalui Gate-In dan eksekusi Work Order Alat serentak')" class="px-2 py-0.5 rounded-full bg-cyan-500/25 hover:bg-cyan-500/40 text-cyan-100 font-bold cursor-pointer transition border border-cyan-400/30">SOP Paralel (3 Unit)</button>
+                        <button type="button" onclick="aiTwinQuickExecute('Muat kontainer SPPB_CLEARED ke kereta KA 2519')" class="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white/90 font-semibold cursor-pointer transition">Muat KA 2519</button>
+                        <button type="button" onclick="aiTwinQuickExecute('Rebalance antrean gate plaza')" class="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white/90 font-semibold cursor-pointer transition">Rebalance Gate</button>
+                        <button type="button" onclick="aiTwinQuickExecute('Selamatkan semua reefer alarm dan siagakan RS-03')" class="px-2 py-0.5 rounded-full bg-white/10 hover:bg-white/20 text-white/90 font-semibold cursor-pointer transition">Rescue Reefer</button>
+                    </div>
+                    <span id="twinAiStatusLine" class="hidden text-[10px] font-mono text-amber-200 truncate max-w-md"></span>
                 </div>
             </div>
 
@@ -504,7 +572,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     <!-- =================================================================== -->
     <!-- 2B. PANEL SINKRONISASI 3 ALIRAN (GATE/MHE, CFS/CEISA, & FINANSIAL)  -->
     <!-- =================================================================== -->
-    <div class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
+    <div id="twinLowerThreeGrid" class="grid grid-cols-1 lg:grid-cols-12 gap-4 items-stretch">
 
         <!-- KARTU 1: SCANNER GERBANG & TELEMETRI CAN-BUS MHE -->
         <div class="lg:col-span-4 bg-white rounded-2xl p-4 shadow-xs border border-slate-200/90 flex flex-col justify-between gap-3">
@@ -709,7 +777,7 @@ $twin_gate_lanes = array_values(cidp_gate_lane_catalog());
     <!-- =================================================================== -->
     <!-- 3. BOTTOM FULL-WIDTH: LIVE HARDWARE BUS & EVENT LOG STREAM TICKER   -->
     <!-- =================================================================== -->
-    <div class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/90 relative overflow-hidden">
+    <div id="twinBottomEventLog" class="bg-white rounded-2xl p-4 shadow-xs border border-slate-200/90 relative overflow-hidden">
         <div class="flex items-center justify-between mb-2">
             <div class="text-xs font-bold text-slate-900 uppercase tracking-wider flex items-center gap-2">
                 <i class="fa-solid fa-network-wired text-orange-600"></i>
@@ -830,9 +898,45 @@ let twinRailWagonsGroup = null;
 let twinTrain1Group = null;
 let twinTrain2Group = null;
 const twinTrainAnimState = {
-    t1: { x: -158, targetX: -88, lastStatus: '', lastCount: -1, lastSig: '', wheels: [], wagons: [] },
-    t2: { x: -88,  targetX: -88, lastStatus: '', lastCount: -1, lastSig: '', wheels: [], wagons: [] }
+    t1: { x: -340, targetX: -340, entryX: -340, exitX: 182, parkX: -88, lastStatus: '', lastCount: -1, lastSig: '', lastTrainCode: '', departedSettled: false, lastContainers: [], wheels: [], wagons: [], carSegments: [] },
+    t2: { x: -340, targetX: -340, entryX: -340, exitX: 182, parkX: -88, lastStatus: '', lastCount: -1, lastSig: '', lastTrainCode: '', departedSettled: false, lastContainers: [], wheels: [], wagons: [], carSegments: [] }
 };
+const CIDP_RAIL_TRANS_STORE_KEY = 'cidp_rail_anim_seen_v1';
+function getSeenRailTransitionsMap() {
+    try {
+        const raw = sessionStorage.getItem(CIDP_RAIL_TRANS_STORE_KEY);
+        const parsed = raw ? JSON.parse(raw) : {};
+        return (parsed && typeof parsed === 'object') ? parsed : {};
+    } catch (_) {
+        return {};
+    }
+}
+function hasSeenRailTransition(key) {
+    if (!key) return false;
+    const m = getSeenRailTransitionsMap();
+    return Boolean(m[key]);
+}
+function markSeenRailTransition(key) {
+    if (!key) return;
+    try {
+        const m = getSeenRailTransitionsMap();
+        m[key] = Date.now();
+        sessionStorage.setItem(CIDP_RAIL_TRANS_STORE_KEY, JSON.stringify(m));
+    } catch (_) {}
+}
+function applyTrainPortalClipping(animSlot) {
+    if (!animSlot || !Array.isArray(animSlot.carSegments)) return;
+    for (let i = 0; i < animSlot.carSegments.length; i++) {
+        const seg = animSlot.carSegments[i];
+        if (seg && seg.obj) {
+            const relX = animSlot.x + seg.localX;
+            seg.obj.visible = (relX >= -168.5 && relX <= 168.5);
+        }
+    }
+}
+const seenRailTransferIds = new Set();
+const hiddenLandingContainers = new Set();
+const activeRailTransferContainers = new Set();
 let twinEnvMeshes = { ground: null, grid: null, pads: [] };
 let containerCorrugationTex = null;
 let containerDoorTex = null;
@@ -1758,17 +1862,28 @@ function buildTwin3DTerminalEnvironment() {
         railGroup.add(railBar);
     });
 
-    // Portal Rel Masuk/Keluar di ujung Barat & Timur agar kereta keluar/masuk dari koridor rel
-    const portalMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.5, roughness: 0.6 });
+    // Portal Terowongan Rel Masuk/Keluar di ujung Barat (-166) & Timur (+166) agar kereta muncul/menghilang mulus dari terowongan
+    const portalMat = new THREE.MeshStandardMaterial({ color: 0x334155, metalness: 0.45, roughness: 0.65 });
+    const tunnelDarkMat = new THREE.MeshStandardMaterial({ color: 0x090d16, roughness: 0.98 });
     [-166, 166].forEach(px => {
-        [-5.2, 0, 5.2].forEach(pz => {
-            const pillar = new THREE.Mesh(new THREE.BoxGeometry(1.1, 6.2, 0.8), portalMat);
-            pillar.position.set(px, 3.1, pz);
-            railGroup.add(pillar);
+        const isWest = px < 0;
+        const hoodCenterX = isWest ? (px + 2.5) : (px - 2.5);
+        // Dinding & Atap Terowongan Portal Koridor Priok - CIDP
+        [-5.4, 5.4].forEach(pz => {
+            const sideWall = new THREE.Mesh(new THREE.BoxGeometry(12, 6.8, 0.9), portalMat);
+            sideWall.position.set(hoodCenterX, 3.4, pz);
+            railGroup.add(sideWall);
         });
-        const beam = new THREE.Mesh(new THREE.BoxGeometry(1.3, 0.9, 11.6), portalMat);
-        beam.position.set(px, 6.4, 0);
-        railGroup.add(beam);
+        const roof = new THREE.Mesh(new THREE.BoxGeometry(12.2, 1.1, 11.8), portalMat);
+        roof.position.set(hoodCenterX, 7.1, 0);
+        railGroup.add(roof);
+        const portalMask = new THREE.Mesh(new THREE.PlaneGeometry(10.0, 6.2), tunnelDarkMat);
+        portalMask.position.set(isWest ? (px - 3.3) : (px + 3.3), 3.3, 0);
+        portalMask.rotation.y = isWest ? (Math.PI / 2) : (-Math.PI / 2);
+        railGroup.add(portalMask);
+        const headerStripe = new THREE.Mesh(new THREE.BoxGeometry(0.45, 0.55, 11.8), new THREE.MeshStandardMaterial({ color: 0xea580c }));
+        headerStripe.position.set(isWest ? (px + 8.6) : (px - 8.6), 7.2, 0);
+        railGroup.add(headerStripe);
     });
     twinScene.add(railGroup);
 
@@ -2590,29 +2705,37 @@ function render3DBlockSlots(slots) {
         'C': { x: 270, y: 470 },
         'D': { x: 490, y: 470 },
         'REEFER': { x: 770, y: 250 },
-        'E': { x: 755, y: 465 },
-        'DG': { x: 805, y: 485 },
+        'E': { x: 770, y: 470 },
+        'DG': { x: 770, y: 470 },
         'EMPTY': { x: 1005, y: 250 }
     };
 
-    // Track occupied ground-level (colIdx, rowIdx) cells & 3D stack cells per block so boxes never clip/overlap
+    // Track occupied ground-level (colIdx, rowIdx) cells & 3D stack cells per pad so boxes never clip or float in mid-air
     const occupiedGroundFootprints = new Set();
     const used3DCells = new Set();
 
-    // Sort deterministic (block -> bay -> row -> tier) so Bay 1..3 claim exact coordinates first
+    // Sort deterministic by visual pad -> bay -> row -> tier so Tier 1 always lands on the concrete pad before Tier 2+ stacks above it
     const orderedSlots = [...(slots || [])].sort((a, b) => {
-        const ba = String(a.block || 'A').localeCompare(String(b.block || 'A'));
-        if (ba !== 0) return ba;
+        const blkA = String(a.block || 'A').toUpperCase();
+        const blkB = String(b.block || 'A').toUpperCase();
+        const padA = blkA === 'DG' ? 'E' : blkA;
+        const padB = blkB === 'DG' ? 'E' : blkB;
+        const padDiff = padA.localeCompare(padB);
+        if (padDiff !== 0) return padDiff;
         const bayD = (parseInt(a.bay || '1', 10) || 1) - (parseInt(b.bay || '1', 10) || 1);
         if (bayD !== 0) return bayD;
         const rowD = (parseInt(a.row || '1', 10) || 1) - (parseInt(b.row || '1', 10) || 1);
         if (rowD !== 0) return rowD;
-        return (parseInt(a.tier || '1', 10) || 1) - (parseInt(b.tier || '1', 10) || 1);
+        const tierD = (parseInt(a.tier || '1', 10) || 1) - (parseInt(b.tier || '1', 10) || 1);
+        if (tierD !== 0) return tierD;
+        return blkA.localeCompare(blkB);
     });
 
     orderedSlots.forEach((slot) => {
         const blkKey = slot.block ? slot.block.toUpperCase() : 'A';
         if (blkKey === 'CFS') return; // Ditangani oleh renderCfsWarehouseState di dock Rampa D1-D5
+        const cnUpper = String(slot.container_number || '').toUpperCase();
+        if (cnUpper && hiddenLandingContainers.has(cnUpper)) return; // Menunggu animasi truk/crane mendarat ke slot yard!
 
         const centerSvg = blockCentersSVG[blkKey] || blockCentersSVG['A'];
         const center3D = svgTo3D(centerSvg.x, centerSvg.y);
@@ -2629,6 +2752,10 @@ function render3DBlockSlots(slots) {
         let renderTier = tier;
         while (used3DCells.has(`${padBlk}_${colIdx}_${rowIdx}_${renderTier}`) && renderTier < 8) {
             renderTier++;
+        }
+        // Hukum gravitasi 3D: pastikan selalu menempel di pad dasar (Tier 1) atau tepat di atas kontainer di bawahnya (tidak melayang)
+        while (renderTier > 1 && !used3DCells.has(`${padBlk}_${colIdx}_${rowIdx}_${renderTier - 1}`)) {
+            renderTier--;
         }
         used3DCells.add(`${padBlk}_${colIdx}_${rowIdx}_${renderTier}`);
 
@@ -2749,11 +2876,11 @@ function render3DTransitAndRail(physical) {
     const wheelGeo = new THREE.CylinderGeometry(0.32, 0.32, 0.22, 12);
     wheelGeo.rotateX(Math.PI / 2);
     const wheelMat = new THREE.MeshStandardMaterial({ color: 0x64748b, metalness: 0.85, roughness: 0.25 });
-    const addBogieWheels = (parentGrp, wheelsArr, centerX) => {
+    const addBogieWheels = (parentGrp, wheelsArr, relCenterX) => {
         [-1.3, 1.3].forEach(ox => {
             [-1.0, 1.0].forEach(oz => {
                 const w = new THREE.Mesh(wheelGeo, wheelMat);
-                w.position.set(centerX + ox, 0.87, oz); // 0.87 - 0.32 = 0.55 tepat di atas rel!
+                w.position.set(relCenterX + ox, 0.87, oz); // 0.87 - 0.32 = 0.55 tepat di atas rel!
                 parentGrp.add(w);
                 wheelsArr.push(w);
             });
@@ -2764,40 +2891,137 @@ function render3DTransitAndRail(physical) {
         if (!targetGroup) return false;
         const st = String(trainMeta?.status || 'scheduled').toLowerCase();
         const tCode = String(trainMeta?.train_code || (isOutbound ? 'KA 2519' : 'KA 2518'));
+        const isActiveOnTrack = (st === 'loading' || st === 'arrived' || st === 'unloading');
+        const depFallbackList = Array.isArray(trainMeta?.departing_containers) ? trainMeta.departing_containers : [];
+        const effectiveList = (st === 'departed' && containersList.length === 0)
+            ? ((Array.isArray(animSlot.lastContainers) && animSlot.lastContainers.length > 0) ? animSlot.lastContainers : depFallbackList)
+            : containersList;
         const reqCap = parseInt(trainMeta?.total_wagons || '8', 10) || 8;
-        const wagonCount = Math.max(4, Math.min(12, Math.max(reqCap, containersList.length)));
-        const sig = `${tCode}|${st}|${wagonCount}|${containersList.map(c => c.container_number || '').join(',')}`;
+        const wagonCount = Math.max(4, Math.min(12, Math.max(reqCap, effectiveList.length)));
+        const sig = `${tCode}|${st}|${wagonCount}|${effectiveList.map(c => c.container_number || '').join(',')}`;
 
-        // Posisi kereta: scheduled (-158 belum tiba), arrived/loading/unloading (-88 parkir di siding), departed (+172 jalan keluar ke Priok)
-        const nextTargetX = (st === 'departed') ? 172 : (st === 'scheduled' ? -158 : -88);
-        if (animSlot.lastStatus && animSlot.lastStatus !== st) {
-            if (st === 'departed') {
-                animSlot.targetX = 172;
-            } else if (st === 'scheduled') {
-                animSlot.x = -158;
-                animSlot.targetX = -158;
-            } else {
-                if (animSlot.lastStatus === 'scheduled' || animSlot.lastStatus === 'departed' || animSlot.x < -120 || animSlot.x > 100) {
-                    animSlot.x = -158;
-                }
-                animSlot.targetX = -88;
-            }
-        } else {
-            animSlot.targetX = nextTargetX;
-            if (!animSlot.lastStatus && st === 'departed') {
-                animSlot.x = 172;
-            } else if (!animSlot.lastStatus && st === 'scheduled') {
-                animSlot.x = -158;
+        if (st === 'departed' && typeof twinRailBatch !== 'undefined' && Array.isArray(twinRailBatch.jobs) && twinRailBatch.jobs.length > 0) {
+            const slotId = isOutbound ? 't2' : 't1';
+            if (twinRailBatch.jobs.some(j => j.trainSlot === slotId)) {
+                twinRailBatch.completed = true;
+                twinRailBatch.jobs = twinRailBatch.jobs.filter(j => j.trainSlot !== slotId);
             }
         }
-        const offLeft = (st === 'scheduled' && animSlot.x <= -156.5);
-        const offRight = (st === 'departed' && animSlot.x >= 170.5);
-        targetGroup.visible = !(offLeft || offRight);
+
+        const tailOffset = 17.5 + (wagonCount - 1) * 18.0 + 9.0;
+        const entryX = -(166 + tailOffset);
+        const parkX = -88;
+        const exitX = 180;
+        animSlot.entryX = entryX;
+        animSlot.parkX = parkX;
+        animSlot.exitX = exitX;
+
+        const serverEpoch = Number(trainMeta?.sql_server_epoch || (currentTwinState?.system?.server_epoch) || Math.floor(Date.now() / 1000));
+        const arrEp = Number(trainMeta?.arrival_epoch || 0);
+        const depEp = Number(trainMeta?.departure_epoch || 0);
+        const arrTransKey = `${tCode.toUpperCase()}|ARR|${arrEp}`;
+        const depTransKey = `${tCode.toUpperCase()}|DEP|${depEp}`;
+        const arrIsFresh = arrEp > 0 && (serverEpoch - arrEp) >= -10 && (serverEpoch - arrEp) <= 180;
+        const depIsFresh = depEp > 0 && (serverEpoch - depEp) >= -10 && (serverEpoch - depEp) <= 180;
+
+        let justTriggeredMotion = false;
+        let motionToastKind = '';
+
+        // Posisi kereta strict event-driven: keluar penuh dari Terowongan Barat (entryX) -> -88 -> keluar Terowongan Timur (exitX)
+        if (animSlot.lastStatus && (animSlot.lastStatus !== st || animSlot.lastTrainCode !== tCode)) {
+            if (st === 'departed') {
+                if (['loading', 'arrived', 'unloading'].includes(animSlot.lastStatus)) {
+                    animSlot.departedSettled = false;
+                    animSlot.targetX = exitX;
+                    if (animSlot.x < parkX) animSlot.x = parkX;
+                    markSeenRailTransition(depTransKey);
+                    justTriggeredMotion = true;
+                    motionToastKind = 'DEPART';
+                } else {
+                    animSlot.x = exitX;
+                    animSlot.targetX = exitX;
+                    animSlot.departedSettled = true;
+                }
+            } else if (st === 'scheduled') {
+                animSlot.x = entryX;
+                animSlot.targetX = entryX;
+                animSlot.departedSettled = false;
+            } else {
+                animSlot.departedSettled = false;
+                if (animSlot.lastStatus === 'scheduled' || animSlot.lastStatus === 'departed' || animSlot.lastTrainCode !== tCode || animSlot.x < entryX + 2 || animSlot.x > 120) {
+                    animSlot.x = entryX;
+                    justTriggeredMotion = true;
+                    motionToastKind = 'ARRIVE';
+                }
+                animSlot.targetX = parkX;
+                markSeenRailTransition(arrTransKey);
+            }
+        } else {
+            if (st === 'departed') {
+                animSlot.targetX = exitX;
+                if (!animSlot.lastStatus) {
+                    if (depIsFresh && !hasSeenRailTransition(depTransKey)) {
+                        markSeenRailTransition(depTransKey);
+                        animSlot.x = parkX;
+                        animSlot.departedSettled = false;
+                        justTriggeredMotion = true;
+                        motionToastKind = 'DEPART';
+                    } else {
+                        animSlot.x = exitX;
+                        animSlot.departedSettled = true;
+                    }
+                } else if (animSlot.x >= exitX - 2.0) {
+                    animSlot.departedSettled = true;
+                }
+            } else if (st === 'scheduled') {
+                animSlot.x = entryX;
+                animSlot.targetX = entryX;
+                animSlot.departedSettled = false;
+            } else {
+                animSlot.departedSettled = false;
+                animSlot.targetX = parkX;
+                if (!animSlot.lastStatus) {
+                    if (arrIsFresh && !hasSeenRailTransition(arrTransKey)) {
+                        markSeenRailTransition(arrTransKey);
+                        animSlot.x = entryX;
+                        justTriggeredMotion = true;
+                        motionToastKind = 'ARRIVE';
+                    } else {
+                        animSlot.x = parkX;
+                    }
+                }
+            }
+        }
+
+        const offLeft  = (st === 'scheduled' || (!isActiveOnTrack && st !== 'departed') || animSlot.x <= entryX + 2.0);
+        const offRight = (st === 'departed' && (animSlot.departedSettled || animSlot.x >= exitX - 2.0));
+        targetGroup.visible = isActiveOnTrack || (st === 'departed' && !offRight);
+        if (offLeft && !isActiveOnTrack) targetGroup.visible = false;
+
+        const railBaseX = (typeof window.twinRailOriginX === 'number') ? window.twinRailOriginX : 0;
+        targetGroup.position.x = railBaseX + animSlot.x;
+
+        if (justTriggeredMotion && motionToastKind) {
+            setTimeout(() => {
+                if (typeof spawnTwinFloatingToast === 'function') {
+                    spawnTwinFloatingToast(
+                        motionToastKind === 'ARRIVE' ? 'KERETA MEMASUKI REL CIDP' : 'KERETA BERANGKAT KELUAR',
+                        motionToastKind === 'ARRIVE'
+                            ? `${tCode} bergerak keluar dari Terowongan Barat menuju ${isOutbound ? 'Track-02' : 'Track-01'}.`
+                            : `${tCode} melaju meninggalkan rel CIDP menuju Pelabuhan Tanjung Priok.`,
+                        'cyan'
+                    );
+                }
+                if (typeof setTwin3DCamera === 'function') setTwin3DCamera('rail');
+            }, 220);
+        }
 
         // Jangan hancurkan mesh gerbong jika komposisi DB belum berubah agar animasi bongkar/muat mulus
         if (animSlot.lastSig === sig && targetGroup.children.length > 0) {
             animSlot.lastStatus = st;
-            animSlot.lastCount = containersList.length;
+            animSlot.lastTrainCode = tCode;
+            animSlot.lastCount = effectiveList.length;
+            applyTrainPortalClipping(animSlot);
             return false;
         }
 
@@ -2806,17 +3030,20 @@ function render3DTransitAndRail(physical) {
         }
         animSlot.wheels = [];
         animSlot.wagons = [];
+        animSlot.carSegments = [];
 
         const locoColor = isOutbound ? 0x0170b9 : 0xea580c;
 
-        // Sasis + Roda Lokomotif CC 206 menapak di rel
+        // Sasis + Roda Lokomotif CC 206 menapak di rel (dalam grup segmen x=0 untuk clipping terowongan)
+        const locoGroup = new THREE.Group();
+        locoGroup.position.set(0, 0, 0);
         const locoChassis = new THREE.Mesh(
             new THREE.BoxGeometry(15.8, 0.35, 3.05),
             new THREE.MeshStandardMaterial({ color: 0x1e293b, roughness: 0.7 })
         );
         locoChassis.position.set(0, 1.32, 0);
-        addBogieWheels(targetGroup, animSlot.wheels, -4.5);
-        addBogieWheels(targetGroup, animSlot.wheels, 4.5);
+        addBogieWheels(locoGroup, animSlot.wheels, -4.5);
+        addBogieWheels(locoGroup, animSlot.wheels, 4.5);
 
         const locoBody = new THREE.Mesh(
             new THREE.BoxGeometry(15.5, 3.4, 3.05),
@@ -2827,7 +3054,7 @@ function render3DTransitAndRail(physical) {
         locoBody.userData = {
             zoneType: 'RAIL',
             zoneId: 'RAIL',
-            zoneLabel: `Lokomotif CC 206 (${tCode} • ${st.toUpperCase()} • ${containersList.length} Kontainer On-Rail)`
+            zoneLabel: `Lokomotif CC 206 (${tCode} • ${st.toUpperCase()} • ${effectiveList.length} Kontainer On-Rail)`
         };
         twinDynamicSlotMeshes.push(locoBody);
 
@@ -2847,42 +3074,54 @@ function render3DTransitAndRail(physical) {
             new THREE.MeshStandardMaterial({ color: 0xfef08a, emissive: 0xfacc15, emissiveIntensity: 1.4 })
         );
         headlight.position.set(isOutbound ? 7.8 : -7.8, 3.4, 0);
-        targetGroup.add(locoChassis, locoBody, locoStripe, locoCab, headlight);
+        locoGroup.add(locoChassis, locoBody, locoStripe, locoCab, headlight);
+        targetGroup.add(locoGroup);
+        animSlot.carSegments.push({ localX: 0, obj: locoGroup });
 
-        // 6+ Gerbong Datar PPCW dengan slot kontainer hidup (visible saat terisi / dimuat)
+        // Gerbong Datar PPCW Diperpanjang ke 16.8m (Proporsional 40ft / 2x20ft) dengan pitch 18.0m
         for (let idx = 0; idx < wagonCount; idx++) {
-            const wx = 15.5 + idx * 15.2;
-            const rc = containersList[idx] || null;
-            addBogieWheels(targetGroup, animSlot.wheels, wx - 4.4);
-            addBogieWheels(targetGroup, animSlot.wheels, wx + 4.4);
+            const wx = 17.5 + idx * 18.0;
+            const rc = effectiveList.find(c => {
+                const wb = String(c.bay || '').toUpperCase();
+                return wb === `G${String(idx + 1).padStart(2, '0')}`;
+            }) || effectiveList[idx] || null;
+
+            const wagonSeg = new THREE.Group();
+            wagonSeg.position.set(wx, 0, 0);
+            addBogieWheels(wagonSeg, animSlot.wheels, -5.4);
+            addBogieWheels(wagonSeg, animSlot.wheels, 5.4);
 
             const flatcar = new THREE.Mesh(
-                new THREE.BoxGeometry(13.8, 0.48, 2.85),
-                new THREE.MeshStandardMaterial({ color: rc ? 0x475569 : 0x334155, roughness: 0.7 })
+                new THREE.BoxGeometry(16.8, 0.56, 2.95),
+                new THREE.MeshStandardMaterial({ color: rc ? 0x64748b : 0x94a3b8, roughness: 0.55, metalness: 0.35 })
             );
-            flatcar.position.set(wx, 1.38, 0);
-            flatcar.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: `${tCode} • Gerbong #0${idx + 1} (${rc ? rc.container_number : 'KOSONG'})` };
+            flatcar.position.set(0, 1.38, 0);
+            flatcar.userData = { zoneType: 'RAIL', zoneId: 'RAIL', zoneLabel: `${tCode} • Gerbong G${String(idx + 1).padStart(2, '0')} (${rc ? rc.container_number : 'KOSONG'})` };
             twinDynamicSlotMeshes.push(flatcar);
-            targetGroup.add(flatcar);
+            wagonSeg.add(flatcar);
 
+            const is20Box = rc && /20/i.test(String(rc.size_type || ''));
+            const boxLen = is20Box ? 6.1 : 12.2;
             const box = createTwin3DContainerBox(
-                12.0, 2.55, 2.45,
+                boxLen, 2.55, 2.45,
                 rc ? getFlowColorHex(rc.role_flow || 'stored', rc.type, 'RAIL') : getFlowColorHex('load_out', 'dry', 'RAIL'),
-                rc ? (rc.customs === 'SPPB_CLEARED') : true,
+                rc ? (rc.customs === 'SPPB_CLEARED' || rc.customs === 'NPE_ISSUED') : true,
                 rc ? (rc.type === 'reefer') : false,
                 rc ? (rc.role_flow === 'hold') : false
             );
-            box.position.set(wx, 2.90, 0);
+            box.position.set(0, 2.90, 0);
             box.visible = Boolean(rc);
             box.children.forEach(ch => {
                 ch.userData = {
-                    slotData: rc || { container_number: `EXP-G0${idx + 1}`, block: 'RAIL', bay: `GD-0${idx + 1}`, row: 1, tier: 1, size_type: '40FT HIGH CUBE' },
+                    slotData: rc || { container_number: `EXP-G${String(idx + 1).padStart(2, '0')}`, block: 'RAIL', bay: `GD-${String(idx + 1).padStart(2, '0')}`, row: 1, tier: 1, size_type: '40FT HIGH CUBE' },
                     zoneType: 'RAIL',
                     zoneId: 'RAIL'
                 };
                 twinDynamicSlotMeshes.push(ch);
             });
-            targetGroup.add(box);
+            wagonSeg.add(box);
+            targetGroup.add(wagonSeg);
+            animSlot.carSegments.push({ localX: wx, obj: wagonSeg });
 
             animSlot.wagons.push({
                 idx,
@@ -2895,23 +3134,40 @@ function render3DTransitAndRail(physical) {
         }
 
         animSlot.lastStatus = st;
-        animSlot.lastCount = containersList.length;
+        animSlot.lastTrainCode = tCode;
+        animSlot.lastCount = effectiveList.length;
+        animSlot.lastContainers = (isActiveOnTrack || st === 'departed') ? [...effectiveList] : [];
         animSlot.lastSig = sig;
+        applyTrainPortalClipping(animSlot);
         return true;
     };
 
     const allTrains = physical.trains || [];
     const inboundList  = allTrains.filter(t => String(t.direction || '').toUpperCase() === 'INBOUND' || /2518|2520/.test(String(t.train_code || '')));
     const outboundList = allTrains.filter(t => !inboundList.includes(t));
-    const trIn = inboundList.find(t => ['arrived', 'unloading'].includes(String(t.status || '').toLowerCase()) && Number(t.loaded_wagons || 0) > 0)
-        || inboundList.find(t => ['arrived', 'unloading'].includes(String(t.status || '').toLowerCase()))
-        || inboundList[0]
-        || { train_code: 'KA 2518', direction: 'INBOUND', total_wagons: 8, status: 'scheduled' };
-    const trOut = outboundList.find(t => String(t.status || '').toLowerCase() === 'loading' && (String(t.arrival_kind || '') === 'EMPTY' || Number(t.loaded_wagons || 0) > 0))
-        || outboundList.find(t => ['loading', 'arrived'].includes(String(t.status || '').toLowerCase()))
-        || outboundList.find(t => String(t.status || '').toLowerCase() === 'departed')
-        || outboundList[0]
-        || { train_code: 'KA 2519', direction: 'OUTBOUND', total_wagons: 8, status: 'scheduled' };
+    const pickActiveOrTransitioning = (list, animSlot, activeStatuses, fallbackCode) => {
+        if (animSlot && animSlot.lastTrainCode && !animSlot.departedSettled && ['loading', 'arrived', 'unloading', 'departed'].includes(String(animSlot.lastStatus || ''))) {
+            const departingSame = list.find(t => String(t.train_code || '').toUpperCase() === String(animSlot.lastTrainCode || '').toUpperCase() && String(t.status || '').toLowerCase() === 'departed');
+            const stillRollingOut = (String(animSlot.lastStatus || '') !== 'departed') || (Number(animSlot.x || 0) < (Number(animSlot.exitX || 180) - 2.0));
+            if (departingSame && stillRollingOut) return departingSame;
+        }
+        const active = list.find(t => activeStatuses.includes(String(t.status || '').toLowerCase()) && Number(t.loaded_wagons || 0) > 0)
+            || list.find(t => activeStatuses.includes(String(t.status || '').toLowerCase()));
+        if (active) return active;
+        const freshDeparted = list.find(t => {
+            if (String(t.status || '').toLowerCase() !== 'departed') return false;
+            const depEp = Number(t.departure_epoch || 0);
+            const srvEp = Number(t.sql_server_epoch || (currentTwinState?.system?.server_epoch) || Math.floor(Date.now() / 1000));
+            const k = `${String(t.train_code || '').toUpperCase()}|DEP|${depEp}`;
+            return depEp > 0 && (srvEp - depEp) >= -10 && (srvEp - depEp) <= 180 && !hasSeenRailTransition(k);
+        });
+        if (freshDeparted) return freshDeparted;
+        return list.find(t => String(t.status || '').toLowerCase() === 'scheduled')
+            || list[0]
+            || { train_code: fallbackCode, direction: activeStatuses.includes('loading') ? 'OUTBOUND' : 'INBOUND', total_wagons: 8, status: 'scheduled' };
+    };
+    const trIn  = pickActiveOrTransitioning(inboundList,  twinTrainAnimState.t1, ['arrived', 'unloading'], 'KA 2518');
+    const trOut = pickActiveOrTransitioning(outboundList, twinTrainAnimState.t2, ['loading', 'arrived'],   'KA 2519');
     const trInCode  = String(trIn.train_code || 'KA 2518').toUpperCase();
     const trOutCode = String(trOut.train_code || 'KA 2519').toUpperCase();
     const allOnRail = physical.on_rail_containers || [];
@@ -2928,10 +3184,10 @@ function render3DTransitAndRail(physical) {
         return !inOnRail.includes(c) && (tc === '' || tc === trOutCode);
     });
 
-    const c1Changed = buildTrainConsist3D(twinTrain1Group, twinTrainAnimState.t1, trIn, inOnRail, false);
-    const c2Changed = buildTrainConsist3D(twinTrain2Group, twinTrainAnimState.t2, trOut, outOnRail, true);
-    if ((c1Changed || c2Changed) && typeof rebuildTwinRailBatchQueue === 'function') {
-        rebuildTwinRailBatchQueue(false);
+    buildTrainConsist3D(twinTrain1Group, twinTrainAnimState.t1, trIn, inOnRail, false);
+    buildTrainConsist3D(twinTrain2Group, twinTrainAnimState.t2, trOut, outOnRail, true);
+    if (typeof updateTwinRailIdleStatusUI === 'function') {
+        updateTwinRailIdleStatusUI();
     }
 }
 
@@ -3141,13 +3397,28 @@ function bindTwinCrossTabSyncListeners() {
     try {
         if (typeof BroadcastChannel !== 'undefined') {
             window._twinSyncChannel = new BroadcastChannel('cidp_twin_sync');
-            window._twinSyncChannel.onmessage = function() {
+            window._twinSyncChannel.onmessage = function(ev) {
+                if (ev && ev.data && ev.data.type === 'CIDP_AI_OP_EXECUTED') {
+                    if (typeof window.replayAiTwinMotion === 'function') {
+                        window.replayAiTwinMotion(ev.data.payload || ev.data);
+                    } else if (!document.hidden) {
+                        triggerTwinImmediateSync(true);
+                    }
+                    return;
+                }
                 if (!document.hidden) triggerTwinImmediateSync(true);
             };
         }
     } catch (e) {}
     window.addEventListener('storage', function(ev) {
         if (ev.key === 'cidp_twin_sync_pulse' && !document.hidden) {
+            try {
+                const parsed = ev.newValue ? JSON.parse(ev.newValue) : null;
+                if (parsed && parsed.type === 'CIDP_AI_OP_EXECUTED' && typeof window.replayAiTwinMotion === 'function') {
+                    window.replayAiTwinMotion(parsed.payload || parsed);
+                    return;
+                }
+            } catch (e) {}
             triggerTwinImmediateSync(true);
         }
     });
@@ -3235,8 +3506,8 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
         'C': { x: 270, y: 470, eq: 'rs04' },
         'D': { x: 490, y: 470, eq: 'rtg05' },
         'REEFER': { x: 770, y: 250, eq: 'rs03' },
-        'E': { x: 770, y: 470, eq: 'fl02' },
-        'DG': { x: 790, y: 475, eq: 'rs03' },
+        'E': { x: 770, y: 470, eq: 'rs02' },
+        'DG': { x: 770, y: 470, eq: 'rs02' },
         'EMPTY': { x: 1005, y: 250, eq: 'rs03' }
     };
 
@@ -3264,7 +3535,7 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
                 const bayNum = Math.max(1, parseInt(c.bay || '1', 10) || 1);
                 const rowNum = Math.max(1, parseInt(c.row || '1', 10) || 1);
                 const tierNum = Math.max(1, parseInt(c.tier || '1', 10) || 1);
-                if (typeof enqueueTwinYardRtgJob === 'function' && ['A', 'B', 'C', 'D'].includes(blk)) {
+                if (!activeRailTransferContainers.has(cn) && typeof enqueueTwinYardRtgJob === 'function' && ['A', 'B', 'C', 'D'].includes(blk)) {
                     const prevData = (prevLiveSnapshotMap && prevLiveSnapshotMap.containers && prevLiveSnapshotMap.containers[cn])
                         ? prevLiveSnapshotMap.containers[cn].data : null;
                     const sameBlockMove = prevData && String(prevData.block || '').toUpperCase() === blk
@@ -3280,7 +3551,7 @@ function detectAndAnimateLiveDiffs(state, isInitial) {
                         tier: tierNum,
                         containerNo: cn
                     });
-                } else {
+                } else if (!activeRailTransferContainers.has(cn)) {
                     const p3d = svgTo3D(bm.x, bm.y);
                     spawn3DPulseRing(p3d.x, p3d.z, 0x10b981);
                     if (bm.eq && window.twinMotionController) {
@@ -3406,6 +3677,10 @@ function applyTwinStateUpdate(state, isInitial = false) {
     currentTwinState = state;
     if (state.system && state.system.db_signature) {
         lastKnownDbSignature = state.system.db_signature;
+    }
+
+    if (typeof processRecentRailTransfers === 'function') {
+        processRecentRailTransfers(state, isInitial);
     }
 
     const liveDiffs = detectAndAnimateLiveDiffs(state, isInitial);
@@ -4243,38 +4518,85 @@ function clearTwinRailYardDrops() {
     }
 }
 
-function allocateTwinUnloadBlockDSlot(usedSet) {
-    const center3D = svgTo3D(490, 470); // Blok D (Buffer Siding KA)
+const TWIN_BLOCK_SPATIAL_META = {
+    A:      { centerX: 270,  centerY: 250, apronY: 315.75, eqId: 'RTG-02', eqKey: 'rtg02', spineX: 380, via: null },
+    B:      { centerX: 490,  centerY: 250, apronY: 315.75, eqId: 'RTG-03', eqKey: 'rtg03', spineX: 600, via: null },
+    C:      { centerX: 270,  centerY: 470, apronY: 404.25, eqId: 'RTG-04', eqKey: 'rtg04', spineX: 380, via: null },
+    D:      { centerX: 490,  centerY: 470, apronY: 404.25, eqId: 'RTG-05', eqKey: 'rtg05', spineX: 600, via: null },
+    REEFER: { centerX: 770,  centerY: 250, apronY: 148.0,  eqId: 'RS-03',  eqKey: 'rs03',  spineX: 600, via: 120.0 },
+    E:      { centerX: 770,  centerY: 470, apronY: 392.0,  eqId: 'RS-03',  eqKey: 'rs03',  spineX: 600, via: 380.0 },
+    DG:     { centerX: 770,  centerY: 470, apronY: 392.0,  eqId: 'RS-03',  eqKey: 'rs03',  spineX: 600, via: 380.0 },
+    EMPTY:  { centerX: 1005, centerY: 250, apronY: 148.0,  eqId: 'RS-03',  eqKey: 'rs03',  spineX: 600, via: 120.0 }
+};
+
+function computeTwinBlockWorldSlot(block, bay, row, tier) {
+    const blk = String(block || 'D').toUpperCase();
+    const meta = TWIN_BLOCK_SPATIAL_META[blk] || TWIN_BLOCK_SPATIAL_META.D;
+    const bNum = Math.max(1, parseInt(bay || '1', 10) || 1);
+    const rNum = Math.max(1, parseInt(row || '1', 10) || 1);
+    const tNum = Math.max(1, Math.min(4, parseInt(tier || '1', 10) || 1));
+    const colIdx = (bNum - 1) % 3;
+    const rowIdx = (rNum - 1) % 4;
+    const offsetX = (colIdx - 1) * 14.5;
+    const offsetZ = (rowIdx - 1.5) * 9.5;
+    const c3d = svgTo3D(meta.centerX, meta.centerY);
+    const baySvgX = meta.centerX + offsetX * (1200 / 340);
+    return {
+        block: blk,
+        bay: bNum,
+        row: rNum,
+        tier: tNum,
+        meta,
+        baySvgX,
+        worldX: c3d.x + offsetX,
+        worldY: 1.48 + (tNum - 1) * 2.68,
+        worldZ: c3d.z + offsetZ,
+        code: `${blk}-B0${bNum}-R0${rNum}-T0${tNum}`
+    };
+}
+
+function buildRailToBlockPath(targetRailX, blkCode, bayNum, reverseForLoad = false) {
+    const blk = String(blkCode || 'D').toUpperCase();
+    const meta = TWIN_BLOCK_SPATIAL_META[blk] || TWIN_BLOCK_SPATIAL_META.D;
+    const apronY = 597.5;
+    const bIdx = (Math.max(1, parseInt(bayNum || '1', 10) || 1) - 1) % 3;
+    const baySvgX = meta.centerX + (bIdx - 1) * 14.5 * (1200 / 340);
+    const pts = [
+        { x: targetRailX, y: apronY },
+        { x: meta.spineX, y: apronY }
+    ];
+    if (meta.via !== null) {
+        pts.push({ x: meta.spineX, y: meta.via });
+        pts.push({ x: baySvgX, y: meta.via });
+        pts.push({ x: baySvgX, y: meta.apronY });
+    } else {
+        pts.push({ x: meta.spineX, y: meta.apronY });
+        pts.push({ x: baySvgX, y: meta.apronY });
+    }
+    return reverseForLoad ? pts.slice().reverse() : pts;
+}
+
+function allocateTwinUnloadSlot(usedSet, preferredBlock = 'D') {
+    const blk = String(preferredBlock || 'D').toUpperCase();
+    const bays = (blk === 'E' || blk === 'DG' || blk === 'EMPTY') ? 3 : 3;
     for (let tier = 1; tier <= 3; tier++) {
         for (let row = 4; row >= 1; row--) {
-            for (let bay = 1; bay <= 3; bay++) {
-                const key = `D_${bay}_${row}_${tier}`;
+            for (let bay = 1; bay <= bays; bay++) {
+                const key = `${blk}_${bay}_${row}_${tier}`;
                 if (!usedSet.has(key)) {
                     usedSet.add(key);
-                    const colIdx = (bay - 1) % 3;
-                    const rowIdx = (row - 1) % 4;
-                    return {
-                        block: 'D', bay, row, tier,
-                        worldX: center3D.x + (colIdx - 1) * 14.5,
-                        worldY: 1.48 + (tier - 1) * 2.68,
-                        worldZ: center3D.z + (rowIdx - 1.5) * 9.5,
-                        code: `D-B0${bay}-R0${row}-T0${tier}`
-                    };
+                    return computeTwinBlockWorldSlot(blk, bay, row, tier);
                 }
             }
         }
     }
-    return {
-        block: 'D', bay: 1, row: 4, tier: 1,
-        worldX: center3D.x - 14.5, worldY: 1.48, worldZ: center3D.z + 1.5 * 9.5,
-        code: 'D-B01-R04-T01'
-    };
+    return computeTwinBlockWorldSlot(blk, 1, 1, 1);
 }
 
 function getTwinWagonSvgX(animSlot, wagonIdx) {
     const baseX = (typeof window.twinRailOriginX === 'number') ? window.twinRailOriginX : 0;
-    const consistX = animSlot ? animSlot.targetX : -88;
-    const worldX = baseX + consistX + 15.5 + wagonIdx * 15.2;
+    const consistX = (animSlot && typeof animSlot.targetX === 'number' && animSlot.targetX > -200) ? animSlot.targetX : -88;
+    const worldX = baseX + consistX + 17.5 + wagonIdx * 18.0;
     return 600 + worldX * (1200 / 340);
 }
 
@@ -4289,54 +4611,240 @@ function updateTwinRailBarUI(text, dotColor = 'amber') {
     }
 }
 
-function rebuildTwinRailBatchQueue(forceReplay = false) {
+function updateTwinRailIdleStatusUI() {
     const t1 = twinTrainAnimState.t1;
     const t2 = twinTrainAnimState.t2;
-    const batchSig = `${t1 ? t1.lastSig : ''}|${t2 ? t2.lastSig : ''}`;
-    if (!forceReplay && twinRailBatch.sig === batchSig) return;
+    const t1Act = t1 && ['arrived', 'unloading'].includes(String(t1.lastStatus || ''));
+    const t2Act = t2 && ['loading', 'arrived'].includes(String(t2.lastStatus || ''));
+
+    const btnDep = document.getElementById('btnTwinDepartTrain');
+    if (btnDep) {
+        const canDep = Boolean(t1Act || t2Act);
+        btnDep.disabled = !canDep;
+        btnDep.className = canDep
+            ? 'px-2.5 py-1 rounded-lg bg-slate-800 hover:bg-slate-900 text-white font-extrabold cursor-pointer flex items-center gap-1 shadow-2xs'
+            : 'px-2.5 py-1 rounded-lg bg-slate-200 text-slate-400 font-bold flex items-center gap-1 cursor-not-allowed';
+    }
+
+    if (Array.isArray(twinRailBatch.jobs) && twinRailBatch.jobs.length > 0 && !twinRailBatch.completed) return;
+    if (!t1Act && !t2Act) {
+        updateTwinRailBarUI('Rel Track-01 & Track-02 KOSONG (Standby — Belum Ada Kereta)', 'slate');
+        return;
+    }
+    const parts = [];
+    if (t1Act) parts.push(`Track-01 ${t1.lastTrainCode || 'KA 2518'}: ${t1.lastCount || 0} box`);
+    if (t2Act) parts.push(`Track-02 ${t2.lastTrainCode || 'KA 2519'}: ${t2.lastCount || 0} box`);
+    updateTwinRailBarUI(parts.join(' • ') + ' • Siap Eksekusi / Berangkatkan', 'amber');
+}
+
+function createTempYardDropBoxMesh(slotObj, containerNo, isReefer = false) {
+    if (!twinRailYardDropGroup || typeof createTwin3DContainerBox !== 'function') return null;
+    const colorHex = getFlowColorHex('unload_in', isReefer ? 'reefer' : 'dry', slotObj.block);
+    const mesh = createTwin3DContainerBox(12.2, 2.55, 2.5, colorHex, false, isReefer, false);
+    mesh.position.set(slotObj.worldX, slotObj.worldY, slotObj.worldZ);
+    mesh.visible = false;
+    mesh.children.forEach(ch => {
+        ch.userData = {
+            slotData: { container_number: containerNo, block: slotObj.block, bay: slotObj.bay, row: slotObj.row, tier: slotObj.tier, size_type: '40FT HIGH CUBE', owner: 'Hasil Bongkar KA', customs: 'PENDING', billing: 'PENDING', role_flow: 'unload_in' },
+            zoneType: 'YARD_BLOCK',
+            zoneId: slotObj.block
+        };
+        twinDynamicSlotMeshes.push(ch);
+    });
+    twinRailYardDropGroup.add(mesh);
+    return mesh;
+}
+
+function triggerBlockCraneJobForRail(blkCode, mode, slotObj, containerNo, opts = {}) {
+    const blk = String(blkCode || 'D').toUpperCase();
+    if (TWIN_BLOCK_TO_RTG_KEY[blk] && typeof enqueueTwinYardRtgJob === 'function') {
+        enqueueTwinYardRtgJob({
+            block: blk,
+            mode,
+            bay: slotObj.bay,
+            row: slotObj.row,
+            tier: slotObj.tier,
+            containerNo,
+            colorHex: opts.colorHex || 0xf97316,
+            durationSec: opts.durationSec || 5.0,
+            waitTruckRatio: opts.waitTruckRatio || 0,
+            onPicked: opts.onPicked,
+            onLanded: opts.onLanded,
+            immediate: true
+        });
+        return;
+    }
+    const spMeta = TWIN_BLOCK_SPATIAL_META[blk] || TWIN_BLOCK_SPATIAL_META.REEFER;
+    const eqKey = spMeta.eqKey || 'rs03';
+    if (window.twinMotionController && typeof window.twinMotionController.triggerEquipmentWorkCycle === 'function') {
+        window.twinMotionController.triggerEquipmentWorkCycle(eqKey, {
+            targetSvg: { x: slotObj.baySvgX, y: spMeta.apronY },
+            lookAtSvg: { x: slotObj.baySvgX, y: spMeta.centerY },
+            tier: slotObj.tier,
+            hasBox: mode === 'DROP_STACK',
+            pulseWorld: { x: slotObj.worldX, z: slotObj.worldZ },
+            pulseColor: opts.colorHex || 0x10b981,
+            labelId: spMeta.eqId || 'RS-03',
+            statusLabel: mode === 'PICK_OUT' ? `AMBIL ${slotObj.code}` : `STACK ${slotObj.code}`,
+            doneLabel: `SELESAI ${slotObj.code}`
+        });
+    }
+    const pickDelay = opts.pickDelayMs || 1400;
+    const landDelay = opts.landDelayMs || 3400;
+    if (opts.onPicked) setTimeout(() => { try { opts.onPicked(); } catch (e) {} }, pickDelay);
+    if (opts.onLanded) setTimeout(() => { try { opts.onLanded(); } catch (e) {} }, landDelay);
+}
+
+function processRecentRailTransfers(state, isInitial = false) {
+    const events = (state && state.physical && Array.isArray(state.physical.recent_rail_transfers))
+        ? state.physical.recent_rail_transfers : [];
+    if (isInitial) {
+        events.forEach(ev => { if (ev && ev.id) seenRailTransferIds.add(String(ev.id)); });
+        return;
+    }
+    const newEvents = events
+        .filter(ev => ev && ev.id && !seenRailTransferIds.has(String(ev.id)) && (Number(ev.age_sec || 0) <= 180))
+        .slice()
+        .reverse(); // kronologis lama -> baru
+    if (!newEvents.length) return;
+
+    const jobsToAppend = [];
+    newEvents.forEach(ev => {
+        seenRailTransferIds.add(String(ev.id));
+        const meta = (ev.meta && typeof ev.meta === 'object') ? ev.meta : {};
+        const cn = String(ev.container_number || '').toUpperCase();
+        const isLoad = (String(ev.event_type || '').toUpperCase() === 'RAIL_LOADING' || String(meta.mode || '').toUpperCase() === 'LOAD');
+        const wIdx = Math.max(0, parseInt(meta.wagon_idx !== undefined ? meta.wagon_idx : '0', 10) || 0);
+        const trCode = String(meta.train_code || (isLoad ? 'KA 2519' : 'KA 2518'));
+
+        if (isLoad) {
+            const fromBlk = String(meta.from_block || ev.from_block || 'B').toUpperCase();
+            const fromBay = Math.max(1, parseInt(meta.from_bay || '1', 10) || 1);
+            const fromRow = Math.max(1, parseInt(meta.from_row || '1', 10) || 1);
+            const fromTier = Math.max(1, parseInt(meta.from_tier || '1', 10) || 1);
+            const sourceSlot = computeTwinBlockWorldSlot(fromBlk, fromBay, fromRow, fromTier);
+            if (cn) activeRailTransferContainers.add(cn);
+            jobsToAppend.push({
+                id: String(ev.id),
+                mode: 'load',
+                liveDbEvent: true,
+                trainSlot: 't2',
+                trainCode: trCode,
+                wagonIdx: wIdx,
+                wagonNo: wIdx + 1,
+                containerNo: cn,
+                targetSvgX: getTwinWagonSvgX(twinTrainAnimState.t2, wIdx),
+                sourceSlot
+            });
+        } else {
+            const toBlk = String(meta.to_block || ev.to_block || 'D').toUpperCase();
+            const toBay = Math.max(1, parseInt(meta.to_bay || '1', 10) || 1);
+            const toRow = Math.max(1, parseInt(meta.to_row || '1', 10) || 1);
+            const toTier = Math.max(1, parseInt(meta.to_tier || '1', 10) || 1);
+            const dropSlot = computeTwinBlockWorldSlot(toBlk, toBay, toRow, toTier);
+            const isRf = /reefer/i.test(String(meta.cargo_type || ''));
+            if (cn) {
+                hiddenLandingContainers.add(cn);
+                activeRailTransferContainers.add(cn);
+            }
+            const yardDropBox = createTempYardDropBoxMesh(dropSlot, cn, isRf);
+            const unloadJobRef = {
+                id: String(ev.id),
+                mode: 'unload',
+                liveDbEvent: true,
+                trainSlot: 't1',
+                trainCode: trCode,
+                wagonIdx: wIdx,
+                wagonNo: wIdx + 1,
+                containerNo: cn,
+                targetSvgX: getTwinWagonSvgX(twinTrainAnimState.t1, wIdx),
+                dropSlot,
+                yardDropBox,
+                onLandedCallback: () => {
+                    if (cn) {
+                        hiddenLandingContainers.delete(cn);
+                        activeRailTransferContainers.delete(cn);
+                    }
+                    if (unloadJobRef.yardDropBox && unloadJobRef.yardDropBox.parent) {
+                        unloadJobRef.yardDropBox.parent.remove(unloadJobRef.yardDropBox);
+                        unloadJobRef.yardDropBox = null;
+                    }
+                    if (currentTwinState && currentTwinState.physical) {
+                        render3DBlockSlots(currentTwinState.physical.active_slots || []);
+                    }
+                }
+            };
+            jobsToAppend.push(unloadJobRef);
+        }
+    });
+
+    if (!jobsToAppend.length) return;
+    if (twinRailBatch.completed || !Array.isArray(twinRailBatch.jobs) || twinRailBatch.jobs.length === 0) {
+        clearTwinRailYardDrops();
+        jobsToAppend.forEach(j => {
+            if (j.yardDropBox && twinRailYardDropGroup) twinRailYardDropGroup.add(j.yardDropBox);
+        });
+        twinRailBatch = {
+            sig: 'LIVE_' + Date.now(),
+            jobs: jobsToAppend,
+            startMs: performance.now(),
+            completed: false,
+            jobSec: 13.5
+        };
+        twinRailPulseMark = -1;
+        twinRailYardPulseMark = -1;
+        twinRailYardDispatchMark = -1;
+        twinRailLoadDispatchMark = -1;
+        twinRailDoneToastShown = false;
+    } else {
+        jobsToAppend.forEach(j => { twinRailBatch.jobs.push(j); });
+    }
+    twinRailManualHoldUntil = 0;
+}
+
+function rebuildTwinRailBatchQueue(forceReplay = false) {
+    if (!forceReplay) {
+        updateTwinRailIdleStatusUI();
+        return;
+    }
+    const t1 = twinTrainAnimState.t1;
+    const t2 = twinTrainAnimState.t2;
+    const batchSig = `${t1 ? t1.lastSig : ''}|${t2 ? t2.lastSig : ''}|MANUAL_${Date.now()}`;
 
     clearTwinRailYardDrops();
     const activeSlots = (currentTwinState && currentTwinState.physical && Array.isArray(currentTwinState.physical.active_slots))
         ? currentTwinState.physical.active_slots : [];
-    const usedDSlots = new Set();
+    const onRailCtrs = (currentTwinState && currentTwinState.physical && Array.isArray(currentTwinState.physical.on_rail_containers))
+        ? currentTwinState.physical.on_rail_containers : [];
+    const usedSlots = new Set();
     activeSlots.forEach(s => {
-        if (String(s.block || '').toUpperCase() === 'D') {
-            const b = Math.max(1, parseInt(s.bay || '1', 10) || 1);
-            const r = Math.max(1, parseInt(s.row || '1', 10) || 1);
-            const t = Math.max(1, parseInt(s.tier || '1', 10) || 1);
-            usedDSlots.add(`D_${((b - 1) % 3) + 1}_${((r - 1) % 4) + 1}_${t}`);
-        }
+        const sb = String(s.block || 'D').toUpperCase();
+        const b = Math.max(1, parseInt(s.bay || '1', 10) || 1);
+        const r = Math.max(1, parseInt(s.row || '1', 10) || 1);
+        const t = Math.max(1, parseInt(s.tier || '1', 10) || 1);
+        usedSlots.add(`${sb}_${((b - 1) % 3) + 1}_${((r - 1) % 4) + 1}_${t}`);
     });
 
     const unloadJobs = [];
     const loadJobs = [];
     const t1Active = t1 && (t1.lastStatus === 'arrived' || t1.lastStatus === 'unloading');
-    const t2Active = t2 && (t2.lastStatus === 'loading');
+    const t2Active = t2 && (t2.lastStatus === 'loading' || t2.lastStatus === 'arrived');
 
     if (t1Active && Array.isArray(t1.wagons)) {
         t1.wagons.forEach(w => {
-            if (w.hasDbBox && unloadJobs.length < 3) {
+            if (w.hasDbBox && unloadJobs.length < 8) {
                 const cNo = w.containerNumber || `IMP-GD0${w.idx + 1}`;
-                const dropSlot = allocateTwinUnloadBlockDSlot(usedDSlots);
-                let yardDropBox = null;
-                if (twinRailYardDropGroup && typeof createTwin3DContainerBox === 'function') {
-                    yardDropBox = createTwin3DContainerBox(12.2, 2.55, 2.5, getFlowColorHex('unload_in', 'dry', 'D'), false, false, false);
-                    yardDropBox.position.set(dropSlot.worldX, dropSlot.worldY, dropSlot.worldZ);
-                    yardDropBox.visible = false;
-                    yardDropBox.children.forEach(ch => {
-                        ch.userData = {
-                            slotData: { container_number: cNo, block: 'D', bay: dropSlot.bay, row: dropSlot.row, tier: dropSlot.tier, size_type: '40FT HIGH CUBE', owner: 'Hasil Bongkar KA 2518', customs: 'AWAITING_CLEARANCE', billing: 'PENDING', role_flow: 'unload_in' },
-                            zoneType: 'YARD_BLOCK',
-                            zoneId: 'D'
-                        };
-                        twinDynamicSlotMeshes.push(ch);
-                    });
-                    twinRailYardDropGroup.add(yardDropBox);
-                }
+                const rcInfo = onRailCtrs.find(r => String(r.container_number || '').toUpperCase() === String(cNo).toUpperCase()) || {};
+                const recBlk = String(rcInfo.rec_block || 'D').toUpperCase();
+                const dropSlot = (rcInfo.rec_bay && rcInfo.rec_row && rcInfo.rec_tier)
+                    ? computeTwinBlockWorldSlot(recBlk, rcInfo.rec_bay, rcInfo.rec_row, rcInfo.rec_tier)
+                    : allocateTwinUnloadSlot(usedSlots, recBlk);
+                const yardDropBox = createTempYardDropBoxMesh(dropSlot, cNo, String(rcInfo.type || '').toLowerCase() === 'reefer');
                 unloadJobs.push({
                     mode: 'unload',
+                    liveDbEvent: false,
                     trainSlot: 't1',
-                    trainCode: 'KA 2518',
+                    trainCode: t1.lastTrainCode || 'KA 2518',
                     wagonIdx: w.idx,
                     wagonNo: w.idx + 1,
                     containerNo: cNo,
@@ -4350,23 +4858,22 @@ function rebuildTwinRailBatchQueue(forceReplay = false) {
 
     if (t2Active && Array.isArray(t2.wagons)) {
         const expPool = activeSlots.filter(s =>
-            String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL' &&
+            (String(s.departure_mode || '').toUpperCase() === 'RAIL' || String(s.flow_direction || '').toUpperCase() === 'EXPORT_FULL') &&
             ['SPPB_CLEARED', 'NPE_ISSUED'].includes(String(s.customs || '').toUpperCase())
         );
         const emptyWagons = t2.wagons.filter(w => !w.hasDbBox);
-        const maxLoads = (expPool.length === 0) ? 0 : Math.min(emptyWagons.length, expPool.length, 3);
+        const maxLoads = (expPool.length === 0) ? 0 : Math.min(emptyWagons.length, expPool.length, 8);
         for (let i = 0; i < maxLoads; i++) {
             const w = emptyWagons[i];
             const cand = expPool[i] || null;
             if (!cand) continue;
-            const cBlk = String(cand.block || '').toUpperCase();
-            const sourceSlot = ['A', 'B', 'C', 'D'].includes(cBlk)
-                ? { block: cBlk, bay: parseInt(cand.bay || '1', 10) || 1, row: parseInt(cand.row || '1', 10) || 1, tier: parseInt(cand.tier || '1', 10) || 1 }
-                : { block: 'A', bay: (i % 3) + 1, row: (i % 4) + 1, tier: 1 };
+            const cBlk = String(cand.block || 'B').toUpperCase();
+            const sourceSlot = computeTwinBlockWorldSlot(cBlk, cand.bay || 1, cand.row || 1, cand.tier || 1);
             loadJobs.push({
                 mode: 'load',
+                liveDbEvent: false,
                 trainSlot: 't2',
-                trainCode: 'KA 2519',
+                trainCode: t2.lastTrainCode || 'KA 2519',
                 wagonIdx: w.idx,
                 wagonNo: w.idx + 1,
                 containerNo: cand.container_number,
@@ -4388,7 +4895,7 @@ function rebuildTwinRailBatchQueue(forceReplay = false) {
         jobs,
         startMs: forceReplay ? performance.now() : null,
         completed: (jobs.length === 0),
-        jobSec: 12.0
+        jobSec: 13.5
     };
     twinRailPulseMark = -1;
     twinRailYardPulseMark = -1;
@@ -4436,8 +4943,71 @@ function executeTwinRealRailStep(btn) {
     });
 }
 
+function twinDispatchRailAction(actionName, btn) {
+    if (btn) btn.disabled = true;
+    const t1 = twinTrainAnimState.t1;
+    const t2 = twinTrainAnimState.t2;
+    const payload = { action: actionName };
+    if (actionName === 'rail_arrive_empty') {
+        payload.train_code = 'KA 2519';
+        payload.total_wagons = 8;
+    } else if (actionName === 'rail_arrive_loaded') {
+        payload.train_code = 'KA 2518';
+        payload.batch_size = 6;
+    } else if (actionName === 'rail_depart_train') {
+        const t2Act = t2 && ['loading', 'arrived'].includes(String(t2.lastStatus || ''));
+        const t1Act = t1 && ['arrived', 'unloading'].includes(String(t1.lastStatus || ''));
+        if (t2Act && Number(t2.lastCount || 0) > 0) {
+            payload.train_code = t2.lastTrainCode || 'KA 2519';
+            payload.allow_partial = true;
+        } else if (t1Act && Number(t1.lastCount || 0) === 0) {
+            payload.train_code = t1.lastTrainCode || 'KA 2518';
+            payload.allow_empty_return = true;
+        } else if (t2Act) {
+            payload.train_code = t2.lastTrainCode || 'KA 2519';
+            payload.allow_partial = true;
+            payload.allow_empty_return = true;
+        } else if (t1Act) {
+            payload.train_code = t1.lastTrainCode || 'KA 2518';
+        } else {
+            payload.train_code = 'KA 2519';
+        }
+    }
+
+    fetch('api/dryport_action.php', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(payload)
+    })
+    .then(r => r.json())
+    .then(res => {
+        if (!res || !res.success) {
+            throw new Error((res && res.message) ? res.message : 'Gagal menjalankan komando kereta.');
+        }
+        if (actionName === 'rail_depart_train' && typeof twinRailBatch !== 'undefined') {
+            twinRailBatch.completed = true;
+            twinRailBatch.jobs = [];
+        }
+        if (typeof window.cidpNotifyTwinSync === 'function') {
+            window.cidpNotifyTwinSync('twin_' + actionName);
+        }
+        if (typeof setTwin3DCamera === 'function') setTwin3DCamera('rail');
+        return fetch('api/stream_twin.php?poll=1&force=1')
+            .then(r => r.json())
+            .then(st => applyTwinStateUpdate(st, false));
+    })
+    .catch(err => {
+        spawnTwinFloatingToast('PERHATIAN REL KA', err.message || 'Periksa muatan/status gerbong.', 'amber');
+    })
+    .finally(() => {
+        if (btn) btn.disabled = false;
+        updateTwinRailIdleStatusUI();
+    });
+}
+
 function isTwinRailChoreographyActive() {
     if (Date.now() < twinRailManualHoldUntil) return false;
+    if (twinRailBatch.completed || !Array.isArray(twinRailBatch.jobs) || twinRailBatch.jobs.length === 0) return false;
     const t1Sliding = twinTrainAnimState.t1 && Math.abs(twinTrainAnimState.t1.targetX - twinTrainAnimState.t1.x) > 1.5;
     const t2Sliding = twinTrainAnimState.t2 && Math.abs(twinTrainAnimState.t2.targetX - twinTrainAnimState.t2.x) > 1.5;
     if (t1Sliding || t2Sliding) return false;
@@ -4447,7 +5017,7 @@ function isTwinRailChoreographyActive() {
 function syncTwinWagonVisuals(stepIdx, u, isCompleted) {
     ['t1', 't2'].forEach(slotKey => {
         const slot = twinTrainAnimState[slotKey];
-        if (!slot || !Array.isArray(slot.wagons)) return;
+        if (!slot || !Array.isArray(slot.wagons) || slot.lastStatus === 'departed') return;
         slot.wagons.forEach(w => {
             if (w.box) w.box.visible = Boolean(w.hasDbBox);
         });
@@ -4464,13 +5034,14 @@ function syncTwinWagonVisuals(stepIdx, u, isCompleted) {
         if (w && w.box && (doneThis || isCurrent)) {
             if (doneThis) {
                 w.box.visible = (j.mode === 'load');
+                if (j.mode === 'unload' && !j.liveDbEvent) w.box.visible = false;
             } else {
+                // LOAD: tunggu RTG-01 menurunkan ke gerbong (u >= 0.78). UNLOAD: tetap tampak di gerbong sebelum diangkat RTG-01 (u < 0.36)
                 w.box.visible = (j.mode === 'load') ? (u >= 0.78) : (u < 0.36);
             }
         }
-        // Kontainer hasil bongkar kereta tetap terpasang/bertumpuk fisik di Blok D Lapangan Yard setelah diturunkan RTG-05!
         if (j.mode === 'unload' && j.yardDropBox) {
-            j.yardDropBox.visible = doneThis || Boolean(j._rtgLanded) || (isCurrent && u >= 0.99);
+            j.yardDropBox.visible = doneThis || Boolean(j._rtgLanded) || (isCurrent && u >= 0.98);
         }
     }
 }
@@ -4520,12 +5091,8 @@ function updateTwinRailShuttleChoreography(tSec) {
     if (!isTwinRailChoreographyActive()) {
         if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
         if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
-        updateTwinRailBarUI('Menunggu rangkaian kereta masuk ke Rel Siding...', 'amber');
+        updateTwinRailIdleStatusUI();
         return false;
-    }
-
-    if (twinRailBatch.jobs.length === 0 && !twinRailBatch.completed) {
-        rebuildTwinRailBatchQueue(false);
     }
 
     const jobs = twinRailBatch.jobs || [];
@@ -4533,7 +5100,7 @@ function updateTwinRailShuttleChoreography(tSec) {
         syncTwinWagonVisuals(0, 0, true);
         if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
         if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
-        updateTwinRailBarUI('Rail Siding Standby (0 tugas bongkar/muat tertunda)', 'slate');
+        updateTwinRailIdleStatusUI();
         return false;
     }
 
@@ -4542,12 +5109,18 @@ function updateTwinRailShuttleChoreography(tSec) {
     }
 
     const elapsedSec = (performance.now() - twinRailBatch.startMs) / 1000.0;
-    const jobSec = twinRailBatch.jobSec || 12.0;
+    const jobSec = twinRailBatch.jobSec || 13.5;
     const stepIdx = Math.floor(elapsedSec / jobSec);
 
-    // Jika semua tugas bongkar/muat dalam batch selesai -> BERHENTI rapi di standby (tidak mutar terus-menerus!)
     if (twinRailBatch.completed || stepIdx >= jobs.length) {
         twinRailBatch.completed = true;
+        jobs.forEach(j => {
+            if (j.onLandedCallback && !j._finalCbCalled) {
+                j._finalCbCalled = true;
+                try { j.onLandedCallback(); } catch (e) {}
+            }
+            if (j.containerNo) activeRailTransferContainers.delete(j.containerNo);
+        });
         syncTwinWagonVisuals(jobs.length, 1.0, true);
 
         const rtgUnit = twin3DUnits.rtg01;
@@ -4571,11 +5144,11 @@ function updateTwinRailShuttleChoreography(tSec) {
         if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
 
         const droppedCodes = jobs.filter(j => j.mode === 'unload' && j.dropSlot).map(j => j.dropSlot.code);
-        const dropInfo = droppedCodes.length ? ` • Ditumpuk di Blok D (${droppedCodes.join(', ')})` : '';
-        updateTwinRailBarUI(`SELESAI (${jobs.length}/${jobs.length} Gerbong)${dropInfo} • Simpan Permanen + Tagih Invoice`, 'emerald');
+        const dropInfo = droppedCodes.length ? ` • Ditumpuk (${droppedCodes.join(', ')})` : '';
+        updateTwinRailBarUI(`SELESAI (${jobs.length}/${jobs.length} Gerbong)${dropInfo}`, 'emerald');
         if (!twinRailDoneToastShown) {
             twinRailDoneToastShown = true;
-            spawnTwinFloatingToast('OPERASI KA SIDING SELESAI', `${jobs.length} gerbong selesai${dropInfo}. Klik Simpan Bongkar/Muat KA untuk commit DB.`, 'amber');
+            spawnTwinFloatingToast('OPERASI KA SIDING SELESAI', `${jobs.length} gerbong selesai${dropInfo}.`, 'amber');
         }
         return true;
     }
@@ -4588,34 +5161,29 @@ function updateTwinRailShuttleChoreography(tSec) {
     const apronY = 597.5;
     const rtgCenterY = 619.0;
 
-    // Sinkronkan kontainer langsung di atas gerbong target & penumpukan Blok D!
     syncTwinWagonVisuals(stepIdx, u, false);
 
+    const destLabel = job.dropSlot ? job.dropSlot.code : (job.sourceSlot ? `${job.sourceSlot.code} -> Track-02` : 'Yard');
     updateTwinRailBarUI(
-        `Gerbong #${job.wagonNo} (${stepIdx + 1}/${jobs.length}) • ${job.trainCode} • ${mode === 'load' ? 'MUAT ' : 'BONGKAR -> ' + (job.dropSlot ? job.dropSlot.code : 'Blok D')}`,
+        `G${String(job.wagonNo).padStart(2, '0')} (${stepIdx + 1}/${jobs.length}) • ${job.trainCode} • ${mode === 'load' ? 'MUAT ' + job.containerNo : 'BONGKAR -> ' + destLabel}`,
         'amber'
     );
 
-    const approachPath = [
+    const loadRoadPath = (mode === 'load' && job.sourceSlot)
+        ? buildRailToBlockPath(targetX, job.sourceSlot.block, job.sourceSlot.bay, true)
+        : [{ x: 380, y: 465 }, { x: 380, y: apronY }, { x: targetX, y: apronY }];
+    const loadReturnPath = [
+        { x: targetX, y: apronY },
+        { x: 600, y: apronY },
+        { x: 600, y: 465 }
+    ];
+    const unloadApproachPath = [
         { x: 380, y: 465 },
         { x: 380, y: apronY },
         { x: targetX, y: apronY }
     ];
-    const departPath = [
-        { x: targetX, y: apronY },
-        { x: 630, y: apronY },
-        { x: 630, y: 465 }
-    ];
-    const dropBaySvgX = (job.dropSlot)
-        ? (490 + (((Math.max(1, job.dropSlot.bay || 1) - 1) % 3) - 1) * 14.5 * (1200 / 340))
-        : 490;
-    const blockDApronY = 404.25;
-    const unloadDropPath = [
-        { x: targetX, y: apronY },
-        { x: 618, y: apronY },
-        { x: 618, y: blockDApronY },
-        { x: dropBaySvgX, y: blockDApronY }
-    ];
+    const targetDropSlot = job.dropSlot || computeTwinBlockWorldSlot('D', 1, 1, 1);
+    const unloadDropPath = buildRailToBlockPath(targetX, targetDropSlot.block, targetDropSlot.bay, false);
     const queueParkX = Math.max(335, targetX - 54);
     const queueApproachPath = [
         { x: 325, y: 465 },
@@ -4623,7 +5191,7 @@ function updateTwinRailShuttleChoreography(tSec) {
         { x: queueParkX, y: apronY }
     ];
 
-    // 1. RTG-01 selalu bergerak tepat menuju gerbong target `targetX`
+    // 1. RTG-01 bergerak tepat menuju gerbong target `targetX`
     const rtgUnit = twin3DUnits.rtg01;
     const rtgSprite = sprites.rtg01;
     if (rtgUnit && rtgUnit.group && rtgSprite) {
@@ -4641,77 +5209,77 @@ function updateTwinRailShuttleChoreography(tSec) {
         let tz = trolleyTruckZ;
         let hy = -2.6;
         let rtgHasBox = false;
-        let rtgStatus = `GERBONG #${job.wagonNo} (${stepIdx + 1}/${jobs.length})`;
+        let rtgStatus = `G${String(job.wagonNo).padStart(2, '0')} (${stepIdx + 1}/${jobs.length})`;
 
         if (mode === 'load') {
-            if (u < 0.24) {
+            if (u < 0.48) {
                 tz = trolleyTruckZ; hy = -2.6; rtgHasBox = false;
-                rtgStatus = `KE GERBONG #${job.wagonNo} • TUNGGU TRUK`;
-            } else if (u < 0.42) {
-                const k = (u - 0.24) / 0.18;
+                rtgStatus = `SIAGA G${String(job.wagonNo).padStart(2, '0')} • TUNGGU TRUK`;
+            } else if (u < 0.62) {
+                const k = (u - 0.48) / 0.14;
                 tz = trolleyTruckZ;
                 hy = k < 0.65 ? (-2.6 - 7.3 * (k / 0.65)) : (-9.9 + 7.3 * ((k - 0.65) / 0.35));
                 rtgHasBox = k >= 0.65;
-                rtgStatus = `ANGKAT DARI TRUK (#${job.wagonNo})`;
-            } else if (u < 0.64) {
-                const k = (u - 0.42) / 0.22;
+                rtgStatus = `ANGKAT DARI CDP-TT-01 (G${String(job.wagonNo).padStart(2, '0')})`;
+            } else if (u < 0.74) {
+                const k = (u - 0.62) / 0.12;
                 tz = trolleyTruckZ + (trolleyRailZ - trolleyTruckZ) * k;
                 hy = -2.6; rtgHasBox = true;
-                rtgStatus = `GESER -> GERBONG #${job.wagonNo}`;
-            } else if (u < 0.82) {
-                const k = (u - 0.64) / 0.18;
+                rtgStatus = `GESER -> GERBONG G${String(job.wagonNo).padStart(2, '0')}`;
+            } else if (u < 0.88) {
+                const k = (u - 0.74) / 0.14;
                 tz = trolleyRailZ;
-                hy = k < 0.65 ? (-2.6 - 6.8 * (k / 0.65)) : (-9.4 + 6.8 * ((k - 0.65) / 0.35));
-                rtgHasBox = k < 0.65;
-                rtgStatus = `MUAT KE GERBONG #${job.wagonNo}`;
-                if (k >= 0.65 && twinRailPulseMark !== stepIdx) {
+                hy = k < 0.55 ? (-2.6 - 6.8 * (k / 0.55)) : (-9.4 + 6.8 * ((k - 0.55) / 0.45));
+                rtgHasBox = k < 0.55;
+                rtgStatus = `MUAT KE G${String(job.wagonNo).padStart(2, '0')}`;
+                if (k >= 0.55 && twinRailPulseMark !== stepIdx) {
                     twinRailPulseMark = stepIdx;
                     const wp = svgTo3D(targetX, 632.8);
                     spawn3DPulseRing(wp.x, wp.z, 0x10b981);
                 }
             } else {
-                const k = (u - 0.82) / 0.18;
+                const k = (u - 0.88) / 0.12;
                 tz = trolleyRailZ + (trolleyTruckZ - trolleyRailZ) * k;
                 hy = -2.6; rtgHasBox = false;
-                rtgStatus = `GERBONG #${job.wagonNo} TERMUAT ✓`;
+                rtgStatus = `G${String(job.wagonNo).padStart(2, '0')} TERMUAT ✓`;
             }
         } else {
             if (u < 0.22) {
                 tz = trolleyRailZ; hy = -2.6; rtgHasBox = false;
-                rtgStatus = `KE GERBONG #${job.wagonNo} (BONGKAR)`;
-            } else if (u < 0.42) {
-                const k = (u - 0.22) / 0.20;
+                rtgStatus = `KE GERBONG G${String(job.wagonNo).padStart(2, '0')} (BONGKAR)`;
+            } else if (u < 0.38) {
+                const k = (u - 0.22) / 0.16;
                 tz = trolleyRailZ;
                 hy = k < 0.60 ? (-2.6 - 6.8 * (k / 0.60)) : (-9.4 + 6.8 * ((k - 0.60) / 0.40));
                 rtgHasBox = k >= 0.60;
-                rtgStatus = `ANGKAT DARI GERBONG #${job.wagonNo}`;
-            } else if (u < 0.64) {
-                const k = (u - 0.42) / 0.22;
+                rtgStatus = `ANGKAT DARI G${String(job.wagonNo).padStart(2, '0')}`;
+            } else if (u < 0.48) {
+                const k = (u - 0.38) / 0.10;
                 tz = trolleyRailZ + (trolleyTruckZ - trolleyRailZ) * k;
                 hy = -2.6; rtgHasBox = true;
-                rtgStatus = `GESER -> TRUK (#${job.wagonNo})`;
-            } else if (u < 0.82) {
-                const k = (u - 0.64) / 0.18;
+                rtgStatus = `GESER -> CDP-TT-02`;
+            } else if (u < 0.58) {
+                const k = (u - 0.48) / 0.10;
                 tz = trolleyTruckZ;
-                hy = k < 0.65 ? (-2.6 - 7.3 * (k / 0.65)) : (-9.9 + 7.3 * ((k - 0.65) / 0.35));
-                rtgHasBox = k < 0.65;
-                rtgStatus = `TARUH KE TRUK (#${job.wagonNo})`;
-                if (k >= 0.65 && twinRailPulseMark !== stepIdx) {
+                hy = k < 0.60 ? (-2.6 - 7.3 * (k / 0.60)) : (-9.9 + 7.3 * ((k - 0.60) / 0.40));
+                rtgHasBox = k < 0.60;
+                rtgStatus = `TARUH KE CDP-TT-02`;
+                if (k >= 0.60 && twinRailPulseMark !== stepIdx) {
                     twinRailPulseMark = stepIdx;
                     const wp = svgTo3D(targetX, apronY);
                     spawn3DPulseRing(wp.x, wp.z, 0xf97316);
                 }
             } else {
-                const k = (u - 0.82) / 0.18;
+                const k = Math.min(1, (u - 0.58) / 0.16);
                 tz = trolleyTruckZ + (trolleyRailZ - trolleyTruckZ) * k;
                 hy = -2.6; rtgHasBox = false;
-                rtgStatus = `TRUK BAWA KE BLOK D ✓`;
+                rtgStatus = `MENUJU BLOK ${targetDropSlot.block} ✓`;
             }
         }
 
-        if (rtgUnit.trolley) rtgUnit.trolley.position.z += (tz - rtgUnit.trolley.position.z) * 0.22;
+        if (rtgUnit.trolley) rtgUnit.trolley.position.z += (tz - rtgUnit.trolley.position.z) * 0.24;
         if (rtgUnit.spreaderRig) {
-            rtgUnit.spreaderRig.position.y += (hy - rtgUnit.spreaderRig.position.y) * 0.22;
+            rtgUnit.spreaderRig.position.y += (hy - rtgUnit.spreaderRig.position.y) * 0.24;
             if (rtgUnit.hoistCables) {
                 const cLen = Math.max(0.8, Math.abs(rtgUnit.spreaderRig.position.y));
                 rtgUnit.hoistCables.forEach(rope => { rope.scale.y = cLen; rope.position.y = -cLen * 0.5; });
@@ -4721,38 +5289,44 @@ function updateTwinRailShuttleChoreography(tSec) {
         updateLabelStatus('rtg01', 'RTG-01', rtgStatus);
     }
 
-    // 2. Truk Internal Aktif & Truk Antrean Belakang sesuai Gerbong Tujuan
-    const truckPickedDone = (mode === 'load') ? (u >= 0.36) : (u >= 0.76);
+    // 2. Truk Internal + Crane/Reach-Stacker Blok Asal & Blok Tujuan (Sinkron 100%, Non-Hardcode)
     const hasNextLoad = Boolean(nextJob && nextJob.mode === 'load');
     const hasNextUnload = Boolean(nextJob && nextJob.mode === 'unload');
 
     if (mode === 'load') {
-        if (job.sourceSlot && twinRailLoadDispatchMark !== stepIdx && u >= 0.02) {
+        const srcSlot = job.sourceSlot || computeTwinBlockWorldSlot('B', 1, 1, 1);
+        if (twinRailLoadDispatchMark !== stepIdx && u >= 0.01) {
             twinRailLoadDispatchMark = stepIdx;
-            enqueueTwinYardRtgJob({
-                block: job.sourceSlot.block,
-                mode: 'PICK_OUT',
-                bay: job.sourceSlot.bay,
-                row: job.sourceSlot.row,
-                tier: job.sourceSlot.tier,
-                containerNo: job.containerNo,
-                durationSec: 5.2,
-                immediate: true
+            triggerBlockCraneJobForRail(srcSlot.block, 'PICK_OUT', srcSlot, job.containerNo, {
+                colorHex: 0x0284c7,
+                durationSec: 3.2,
+                pickDelayMs: 900,
+                landDelayMs: 2500,
+                onLanded: () => { job._originPickedLoaded = true; }
             });
         }
-        let pose1, moving1 = false, box1 = !truckPickedDone, lbl1 = `MUAT GERBONG #${job.wagonNo}`;
-        if (u < 0.24) {
-            pose1 = sampleTwinRoadPath(approachPath, u / 0.24);
+        const originPose = loadRoadPath[0] || { x: srcSlot.baySvgX, y: srcSlot.meta.apronY };
+        let pose1, moving1 = false, box1 = false, lbl1 = `MUAT G${String(job.wagonNo).padStart(2, '0')}`;
+        if (u < 0.22) {
+            pose1 = { x: originPose.x, y: originPose.y, heading: 0 };
+            moving1 = false;
+            box1 = Boolean(job._originPickedLoaded) || (u >= 0.18);
+            lbl1 = `${srcSlot.meta.eqId} ANGKAT ${srcSlot.block}-B0${srcSlot.bay}`;
+        } else if (u < 0.48) {
+            pose1 = sampleTwinRoadPath(loadRoadPath, (u - 0.22) / 0.26);
             moving1 = true;
-            lbl1 = `MENUJU GERBONG #${job.wagonNo}`;
-        } else if (u < 0.56) {
+            box1 = true;
+            lbl1 = `${srcSlot.block} -> TRACK-02 (#${job.wagonNo})`;
+        } else if (u < 0.88) {
             pose1 = { x: targetX, y: apronY, heading: 0 };
             moving1 = false;
-            lbl1 = u < 0.36 ? `ANTRE BAWAH RTG (#${job.wagonNo})` : `RTG MUAT KE GERBONG #${job.wagonNo}`;
+            box1 = (u < 0.57);
+            lbl1 = u < 0.57 ? `TIBA DI RTG-01 (G${String(job.wagonNo).padStart(2, '0')})` : `RTG-01 MUAT G${String(job.wagonNo).padStart(2, '0')}`;
         } else {
-            pose1 = sampleTwinRoadPath(departPath, (u - 0.56) / 0.44);
+            pose1 = sampleTwinRoadPath(loadReturnPath, (u - 0.88) / 0.12);
             moving1 = true;
-            lbl1 = 'KOSONG -> KEMBALI KE YARD';
+            box1 = false;
+            lbl1 = 'KOSONG -> KEMBALI YARD';
         }
         positionTwinShuttleAt('tt01', pose1.x, pose1.y, pose1.heading, box1, moving1);
         updateLabelStatus('tt01', 'CDP-TT-01', lbl1);
@@ -4766,49 +5340,52 @@ function updateTwinRailShuttleChoreography(tSec) {
         } else if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) {
             twin3DUnits.railQueueLoad.group.visible = false;
         }
-
-        if (hasNextUnload) {
-            positionTwinShuttleAt('tt02', 325, 520, -Math.PI / 2, false, false);
-            updateLabelStatus('tt02', 'CDP-TT-02', `SIAGA BONGKAR #${nextJob.wagonNo}`);
-        } else {
-            positionTwinShuttleAt('tt02', 630, 505, Math.PI / 2, false, false);
-            updateLabelStatus('tt02', 'CDP-TT-02', 'SIAGA BONGKAR KA');
-        }
+        positionTwinShuttleAt('tt02', 630, 505, Math.PI / 2, false, false);
+        updateLabelStatus('tt02', 'CDP-TT-02', hasNextUnload ? `SIAGA BONGKAR #${nextJob.wagonNo}` : 'SIAGA BONGKAR KA');
         if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) twin3DUnits.railQueueUnload.group.visible = false;
     } else {
-        if (job.dropSlot && twinRailYardDispatchMark !== stepIdx && u >= 0.72) {
+        if (twinRailYardDispatchMark !== stepIdx && u >= 0.54) {
             twinRailYardDispatchMark = stepIdx;
-            enqueueTwinYardRtgJob({
-                block: 'D',
-                mode: 'DROP_STACK',
-                bay: job.dropSlot.bay,
-                row: job.dropSlot.row,
-                tier: job.dropSlot.tier,
-                containerNo: job.containerNo,
+            triggerBlockCraneJobForRail(targetDropSlot.block, 'DROP_STACK', targetDropSlot, job.containerNo, {
                 colorHex: 0xf97316,
-                durationSec: 5.0,
-                waitTruckRatio: 0.44,
+                durationSec: 4.8,
+                waitTruckRatio: 0.42,
+                pickDelayMs: 2600,
+                landDelayMs: 4200,
                 onPicked: () => { job._rtgPickedFromTruck = true; },
-                onLanded: () => { job._rtgLanded = true; },
-                immediate: true
+                onLanded: () => {
+                    job._rtgLanded = true;
+                    if (job.onLandedCallback && !job._finalCbCalled) {
+                        job._finalCbCalled = true;
+                        try { job.onLandedCallback(); } catch (e) {}
+                    }
+                }
             });
         }
-        let pose2, moving2 = false, box2 = (u >= 0.76 && !job._rtgPickedFromTruck && u < 0.96), lbl2 = `BONGKAR GERBONG #${job.wagonNo}`;
-        if (u < 0.24) {
-            pose2 = sampleTwinRoadPath(approachPath, u / 0.24);
+        const truckReceivedBox = (u >= 0.54);
+        const destPose = unloadDropPath[unloadDropPath.length - 1] || { x: targetDropSlot.baySvgX, y: targetDropSlot.meta.apronY };
+        let pose2, moving2 = false, box2 = false, lbl2 = `BONGKAR G${String(job.wagonNo).padStart(2, '0')}`;
+        if (u < 0.22) {
+            pose2 = sampleTwinRoadPath(unloadApproachPath, u / 0.22);
             moving2 = true;
-            lbl2 = `KOSONG -> GERBONG #${job.wagonNo}`;
-        } else if (u < 0.78) {
+            box2 = false;
+            lbl2 = `KOSONG -> GERBONG G${String(job.wagonNo).padStart(2, '0')}`;
+        } else if (u < 0.56) {
             pose2 = { x: targetX, y: apronY, heading: 0 };
             moving2 = false;
-            lbl2 = u < 0.76 ? `TERIMA BOX DARI #${job.wagonNo}` : 'BOX DI ATAS CHASSIS';
+            box2 = truckReceivedBox;
+            lbl2 = !truckReceivedBox ? `TERIMA BOX DARI G${String(job.wagonNo).padStart(2, '0')}` : 'SIAP ANTAR KE YARD';
+        } else if (u < 0.80) {
+            pose2 = sampleTwinRoadPath(unloadDropPath, (u - 0.56) / 0.24);
+            moving2 = true;
+            box2 = true;
+            lbl2 = `ANTAR -> BLOK ${targetDropSlot.block} (B0${targetDropSlot.bay})`;
         } else {
-            pose2 = sampleTwinRoadPath(unloadDropPath, Math.min(1, (u - 0.78) / 0.14));
-            moving2 = u < 0.92;
-            lbl2 = u < 0.92
-                ? `ANTAR -> BAY 0${((job.dropSlot ? job.dropSlot.bay : 1) - 1) % 3 + 1}`
-                : (job._rtgLanded ? `TERTUMPUK DI ${job.dropSlot ? job.dropSlot.code : 'BLOK D'} ✓` : 'RTG-05 ANGKAT -> BLOK D');
-            if ((u >= 0.99 || job._rtgLanded) && job.dropSlot && twinRailYardPulseMark !== stepIdx) {
+            pose2 = { x: destPose.x, y: destPose.y, heading: Math.PI };
+            moving2 = false;
+            box2 = !job._rtgPickedFromTruck && u < 0.90;
+            lbl2 = job._rtgLanded ? `TERTUMPUK ${targetDropSlot.code} ✓` : `${targetDropSlot.meta.eqId} STACK -> ${targetDropSlot.code}`;
+            if ((u >= 0.98 || job._rtgLanded) && twinRailYardPulseMark !== stepIdx) {
                 twinRailYardPulseMark = stepIdx;
             }
         }
@@ -4824,14 +5401,8 @@ function updateTwinRailShuttleChoreography(tSec) {
         } else if (twin3DUnits.railQueueUnload && twin3DUnits.railQueueUnload.group) {
             twin3DUnits.railQueueUnload.group.visible = false;
         }
-
-        if (hasNextLoad) {
-            positionTwinShuttleAt('tt01', 325, 505, -Math.PI / 2, true, false);
-            updateLabelStatus('tt01', 'CDP-TT-01', `SIAGA MUAT #${nextJob.wagonNo}`);
-        } else {
-            positionTwinShuttleAt('tt01', 380, 505, -Math.PI / 2, false, false);
-            updateLabelStatus('tt01', 'CDP-TT-01', 'SIAGA MUAT KA');
-        }
+        positionTwinShuttleAt('tt01', 380, 505, -Math.PI / 2, false, false);
+        updateLabelStatus('tt01', 'CDP-TT-01', hasNextLoad ? `SIAGA MUAT #${nextJob.wagonNo}` : 'SIAGA MUAT KA');
         if (twin3DUnits.railQueueLoad && twin3DUnits.railQueueLoad.group) twin3DUnits.railQueueLoad.group.visible = false;
     }
     return true;
@@ -4968,23 +5539,29 @@ function runTwinMasterRenderLoop(timeMs = 0) {
 
         trainPairs.forEach(pair => {
             if (!pair.grp || !pair.st) return;
+            const entryX = (typeof pair.st.entryX === 'number') ? pair.st.entryX : -324;
+            const exitX  = (typeof pair.st.exitX === 'number') ? pair.st.exitX : 182;
             const diff = pair.st.targetX - pair.st.x;
             if (Math.abs(diff) > 0.25) {
+                pair.grp.visible = true;
                 const dir = diff > 0 ? 1 : -1;
-                const step = Math.min(Math.abs(diff), Math.max(0.14, Math.min(0.32, Math.abs(diff) * 0.03)));
+                const step = Math.min(Math.abs(diff), Math.max(0.28, Math.min(0.65, Math.abs(diff) * 0.045)));
                 pair.st.x += dir * step;
                 if (pair.st.wheels && pair.st.wheels.length) {
                     pair.st.wheels.forEach(w => { w.rotation.z -= dir * step * 1.4; });
                 }
             } else {
                 pair.st.x = pair.st.targetX;
-                if ((pair.st.lastStatus === 'departed' && pair.st.x >= 170.5) || (pair.st.lastStatus === 'scheduled' && pair.st.x <= -156.5)) {
+                const stL = String(pair.st.lastStatus || 'scheduled').toLowerCase();
+                if ((stL === 'departed' && pair.st.x >= exitX - 2.0) || (stL === 'scheduled' && pair.st.x <= entryX + 2.0)) {
+                    pair.st.departedSettled = true;
                     pair.grp.visible = false;
-                } else {
+                } else if (stL === 'loading' || stL === 'arrived' || stL === 'unloading') {
                     pair.grp.visible = true;
                 }
             }
             pair.grp.position.x = railBaseX + pair.st.x;
+            applyTrainPortalClipping(pair.st);
         });
     }
 
@@ -5061,7 +5638,7 @@ function setTwin3DCamera(preset) {
         gate:     { pos: { x: 88, y: 118, z: 24 },   tar: { x: 64, y: 0, z: -98 } },
         yard:     { pos: { x: -45, y: 65, z: 45 },   tar: { x: -45, y: 2, z: -30 } },
         reefer:   { pos: { x: 85, y: 60, z: 50 },    tar: { x: 48, y: 2, z: -10 } },
-        rail:     { pos: { x: -55, y: 42, z: 125 },  tar: { x: -10, y: 2, z: 68 } },
+        rail:     { pos: { x: 118, y: 76, z: 292 },  tar: { x: -48, y: 2, z: 68 } },
         top:      { pos: { x: 0, y: 295, z: -20 },   tar: { x: 0, y: 0, z: -22 } }
     };
     const p = presets[preset] || presets.overview;
@@ -6994,6 +7571,142 @@ function initTwinDeepLinking() {
     }, 250);
 }
 
+window._twinLastAiReplayTs = 0;
+window.replayAiTwinMotion = function(payload) {
+    if (!payload || typeof payload !== 'object') return;
+    const nowTs = Date.now();
+    if (nowTs - (window._twinLastAiReplayTs || 0) < 120) return;
+    window._twinLastAiReplayTs = nowTs;
+
+    const validZones = ['overview', 'cfs', 'gate', 'yard', 'reefer', 'rail', 'top'];
+    const zone = validZones.includes(String(payload.focus_zone || '').toLowerCase())
+        ? String(payload.focus_zone).toLowerCase()
+        : 'overview';
+    if (typeof setTwin3DCamera === 'function') {
+        setTwin3DCamera(zone);
+    }
+
+    if (typeof triggerTwinImmediateSync === 'function') {
+        triggerTwinImmediateSync(true);
+    }
+
+    if (Array.isArray(payload.events) && payload.events.length > 0 && typeof renderEventTicker === 'function') {
+        renderEventTicker(payload.events);
+    }
+
+    const blkSvgCenters = {
+        A: { x: 270, y: 250, eq: 'rtg02', color: 0x06b6d4 },
+        B: { x: 490, y: 250, eq: 'rtg03', color: 0x06b6d4 },
+        C: { x: 270, y: 470, eq: 'rtg04', color: 0x06b6d4 },
+        D: { x: 490, y: 470, eq: 'rtg05', color: 0x0ea5e9 },
+        REEFER: { x: 770, y: 250, eq: 'rs03', color: 0x10b981 },
+        E: { x: 770, y: 470, eq: 'rs02', color: 0xf59e0b },
+        DG: { x: 770, y: 470, eq: 'rs02', color: 0xf59e0b },
+        EMPTY: { x: 1005, y: 250, eq: 'rs04', color: 0x38bdf8 },
+        RAIL: { x: 490, y: 635, eq: 'rtg01', color: 0x6366f1 },
+        CFS: { x: 103, y: 308, eq: 'fl04', color: 0x10b981 },
+        GATE: { x: 735, y: 30, eq: null, color: 0xf97316 }
+    };
+
+    const ops = Array.isArray(payload.ops) ? payload.ops : [];
+    const evs = Array.isArray(payload.events) ? payload.events : [];
+    const items = ops.length > 0 ? ops : evs;
+
+    items.forEach((item, i) => {
+        setTimeout(() => {
+            const zKey = String(item.block || item.to_block || item.zone || zone).toUpperCase();
+            const mapKey = blkSvgCenters[zKey] ? zKey : (zKey === 'YARD' ? 'A' : (blkSvgCenters[zone.toUpperCase()] ? zone.toUpperCase() : 'A'));
+            const meta = blkSvgCenters[mapKey] || blkSvgCenters.A;
+
+            if (typeof svgTo3D === 'function' && typeof spawn3DPulseRing === 'function') {
+                const p3 = svgTo3D(meta.x, meta.y);
+                spawn3DPulseRing(p3.x, p3.z, meta.color);
+            }
+            if (window.twinMotionController && meta.eq) {
+                const eqKey = String(item.equipment_id || meta.eq).toLowerCase().replace(/[^a-z0-9]/g, '');
+                let nodeId = 'YARD_BLOCK_A_APRON';
+                if (mapKey === 'RAIL') nodeId = 'RAIL_TRACK_TOP';
+                else if (mapKey === 'CFS') nodeId = (String(item.event_type || '').indexOf('OUT') >= 0) ? 'CFS_DOOR_3' : 'CFS_RACK_MID';
+                else if (window.TwinMotionEngine && typeof TwinMotionEngine.resolveApronTargetForBlock === 'function') {
+                    nodeId = TwinMotionEngine.resolveApronTargetForBlock(mapKey, Number(item.bay || 1)).nodeId;
+                }
+                if (eqKey && typeof window.twinMotionController.triggerEquipmentWorkCycle === 'function') {
+                    window.twinMotionController.triggerEquipmentWorkCycle(eqKey, {
+                        nodeId: nodeId,
+                        lookAtSvg: { x: meta.x, y: meta.y },
+                        tier: 1,
+                        mode: 'AI_EXEC'
+                    });
+                }
+            }
+            if (typeof triggerEventVisualFeedback === 'function') {
+                triggerEventVisualFeedback({
+                    event_type: item.event_type || item.tool || 'AI_3D_ACTION',
+                    container_number: item.container_number || '',
+                    notes: item.message || item.notes || ('AI menggerakkan zona ' + mapKey)
+                });
+            }
+        }, i * 320);
+    });
+};
+
+window.addEventListener('message', function(ev) {
+    if (ev.origin !== window.location.origin) return;
+    if (ev.data && ev.data.type === 'CIDP_AI_OP_EXECUTED') {
+        window.replayAiTwinMotion(ev.data.payload || ev.data);
+    }
+});
+
+window.aiTwinQuickExecute = async function(presetPrompt) {
+    const inp = document.getElementById('twinAiPromptInput');
+    const btn = document.getElementById('twinAiRunBtn');
+    const stLine = document.getElementById('twinAiStatusLine');
+    const prompt = String(presetPrompt || (inp ? inp.value : '') || '').trim();
+    if (!prompt) {
+        if (inp) inp.focus();
+        return;
+    }
+    if (presetPrompt && inp) inp.value = presetPrompt;
+    if (btn) {
+        btn.disabled = true;
+        btn.innerHTML = '<i class="fa-solid fa-spinner fa-spin text-[9px]"></i><span>Memproses...</span>';
+    }
+    if (stLine) {
+        stLine.classList.remove('hidden');
+        stLine.textContent = 'AI sedang merencanakan & mengeksekusi operasi 3D...';
+    }
+    try {
+        const res = await fetch('api/ai_agent.php', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            credentials: 'same-origin',
+            body: JSON.stringify({ action: 'prompt', session_key: 'twin_3d', prompt: prompt })
+        });
+        const data = await res.json();
+        const shortText = String(data.summary || data.message || 'Selesai').replace(/\s+/g, ' ').slice(0, 140);
+        if (stLine) stLine.textContent = shortText;
+        if (data.twin_sync && data.twin_sync.mutated) {
+            window.replayAiTwinMotion(data.twin_sync);
+            try {
+                if (window._twinSyncChannel) {
+                    window._twinSyncChannel.postMessage({ type: 'CIDP_AI_OP_EXECUTED', payload: data.twin_sync });
+                }
+                localStorage.setItem('cidp_twin_sync_pulse', JSON.stringify({ ts: Date.now(), type: 'CIDP_AI_OP_EXECUTED', payload: data.twin_sync }));
+            } catch (e) {}
+            if (inp && !presetPrompt) inp.value = '';
+        } else if (typeof triggerTwinImmediateSync === 'function') {
+            triggerTwinImmediateSync(true);
+        }
+    } catch (e) {
+        if (stLine) stLine.textContent = 'Gagal memanggil AI Agent.';
+    } finally {
+        if (btn) {
+            btn.disabled = false;
+            btn.innerHTML = '<i class="fa-solid fa-play text-[9px]"></i><span>Eksekusi 3D</span>';
+        }
+    }
+};
+
 // Start 3D WebGL Digital Twin & SSE Stream on DOM Ready
 document.addEventListener('DOMContentLoaded', function() {
     initTwinWebGL();
@@ -7006,5 +7719,14 @@ document.addEventListener('DOMContentLoaded', function() {
     bindTwinCrossTabSyncListeners();
     runTwinMasterRenderLoop();
     initTwinDeepLinking();
+    const twinAiInput = document.getElementById('twinAiPromptInput');
+    if (twinAiInput) {
+        twinAiInput.addEventListener('keydown', function(e) {
+            if (e.key === 'Enter') {
+                e.preventDefault();
+                window.aiTwinQuickExecute();
+            }
+        });
+    }
 });
 </script>

@@ -11,6 +11,10 @@ header('Cache-Control: no-store, no-cache, must-revalidate, max-age=0');
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/gate_lanes_helper.php';
+require_once __DIR__ . '/preadvice_helper.php';
+if (file_exists(__DIR__ . '/dryport_flow_engine.php')) {
+    require_once __DIR__ . '/dryport_flow_engine.php';
+}
 
 $db = $pdo;
 if (!$db instanceof PDO) {
@@ -59,17 +63,16 @@ try {
     $stmt->execute([$query, "%$query%"]);
     $res_container = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    // 2. Cari di tabel trucks
-    $stmt = $db->prepare("SELECT * FROM trucks WHERE license_plate = ? OR license_plate LIKE ? OR container_number = ? LIMIT 1");
+    // 2. Cari di tabel trucks (prioritaskan armada aktif terbaru agar trip lama 'gate_out' tidak menimpa)
+    $stmt = $db->prepare("SELECT * FROM trucks WHERE license_plate = ? OR license_plate LIKE ? OR container_number = ? ORDER BY (status <> 'gate_out') DESC, id DESC LIMIT 1");
     $stmt->execute([$query, "%$query%", $query]);
     $res_truck = $stmt->fetch(PDO::FETCH_ASSOC);
 
-    // 3. Jika belum ketemu, cari di tabel preadvice
-    if (!$res_container && !$res_truck) {
-        $stmt = $db->prepare("SELECT * FROM preadvice WHERE container_number LIKE ? OR truck_plate LIKE ? OR id = ? LIMIT 1");
-        $stmt->execute(["%$query%", "%$query%", is_numeric($query) ? (int)$query : 0]);
-        $res_preadvice = $stmt->fetch(PDO::FETCH_ASSOC);
-    }
+    // 3. Cari juga di preadvice berdasarkan kode Pre-Gate (PG-...), nomor kontainer, plat truk, atau ID
+    $stPaQ = $db->prepare("SELECT * FROM preadvice WHERE UPPER(pre_gate_code) = ? OR UPPER(pre_gate_code) LIKE ? OR container_number LIKE ? OR truck_plate LIKE ? OR id = ? ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, id DESC LIMIT 1");
+    $qUpper = strtoupper($query);
+    $stPaQ->execute([$qUpper, "%$qUpper%", "%$query%", "%$query%", is_numeric($query) ? (int)$query : 0]);
+    $res_preadvice = $stPaQ->fetch(PDO::FETCH_ASSOC);
 } catch (Exception $e) {
     echo json_encode(['success' => false, 'error' => $e->getMessage()]);
     exit;
@@ -84,28 +87,48 @@ if (!$res_container && !$res_truck && !$res_preadvice) {
     exit;
 }
 
-// Bangun profil posisi lengkap aset
-$c_num = $res_container['container_number'] ?? ($res_preadvice['container_number'] ?? ($res_truck['container_number'] ?? '-'));
+// Bangun profil posisi lengkap aset (termasuk ref_container saat Drop-Off sudah kosong pasca Lift-Off)
+$c_num = '';
+if ($res_container && !empty($res_container['container_number'])) {
+    $c_num = strtoupper(trim((string)$res_container['container_number']));
+} elseif ($res_truck) {
+    $c_num = cidp_extract_truck_ref_container($res_truck, $res_preadvice ?: null);
+} elseif ($res_preadvice && !empty($res_preadvice['container_number'])) {
+    $c_num = strtoupper(trim((string)$res_preadvice['container_number']));
+}
+if ($c_num === '') {
+    $c_num = '-';
+}
 $t_plate = $res_truck['license_plate'] ?? ($res_preadvice['truck_plate'] ?? '-');
-$driver = $res_truck['driver_name'] ?? ($res_preadvice['driver_name'] ?? 'Budi Santoso');
+$driver = !empty($res_truck['driver_name']) ? $res_truck['driver_name'] : (!empty($res_preadvice['driver_name']) ? $res_preadvice['driver_name'] : '-');
 
 // Saling melengkapi kaitan kontainer & truk jika salah satu ditemukan
-if ($res_container && !$res_truck && !empty($c_num)) {
+if ($res_container && !$res_truck && $c_num !== '-') {
     try {
-        $stmt = $db->prepare("SELECT * FROM trucks WHERE container_number = ? ORDER BY id DESC LIMIT 1");
-        $stmt->execute([$c_num]);
+        $stmt = $db->prepare("SELECT * FROM trucks WHERE container_number = ? OR destination LIKE ? ORDER BY (status <> 'gate_out') DESC, id DESC LIMIT 1");
+        $stmt->execute([$c_num, "%$c_num%"]);
         $res_truck = $stmt->fetch(PDO::FETCH_ASSOC);
         if ($res_truck) {
             $t_plate = $res_truck['license_plate'];
             $driver = $res_truck['driver_name'] ?? $driver;
         }
     } catch (Exception $e) {}
-} elseif ($res_truck && !$res_container && !empty($c_num)) {
+} elseif ($res_truck && !$res_container && $c_num !== '-') {
     try {
         $stmt = $db->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
         $stmt->execute([$c_num]);
         $res_container = $stmt->fetch(PDO::FETCH_ASSOC);
     } catch (Exception $e) {}
+}
+
+$isReadyOutTruck = false;
+if ($res_truck && ($res_truck['status'] ?? '') === 'at_gate' && function_exists('cidp_fetch_ready_gate_out_trucks')) {
+    foreach (cidp_fetch_ready_gate_out_trucks($db, 200) as $roRow) {
+        if ((int)$roRow['id'] === (int)$res_truck['id']) {
+            $isReadyOutTruck = true;
+            break;
+        }
+    }
 }
 
 // Tentukan status dan lokasi presisi
@@ -125,7 +148,17 @@ $zone_name = 'Stacking Yard';
 $badge_color = 'blue';
 $badge_label = 'IN YARD';
 
-if ($c_stat === 'expected' || $blk === 'OUTSIDE' || $c_stat === 'scheduled') {
+if ($isReadyOutTruck) {
+    $catalog = cidp_gate_lane_catalog();
+    $outCode = cidp_normalize_gate_lane($res_truck['gate_out_lane'] ?? null, 'OUT');
+    $outLabel = $catalog[$outCode]['name'] ?? "Gate-Out ({$outCode})";
+    $location_title = "Siap Gate-Out ({$outLabel})";
+    $location_detail = ($c_num !== '-' ? "Muatan eks {$c_num} telah selesai di yard/CFS — " : '') . 'armada siap verifikasi klirens & scan Gate-Out.';
+    $zone_code = 'READY_OUT';
+    $zone_name = 'Tahap 4/5 • Siap Gate-Out';
+    $badge_color = 'emerald';
+    $badge_label = 'SIAP SCAN GATE-OUT';
+} elseif ($c_stat === 'expected' || $blk === 'OUTSIDE' || $c_stat === 'scheduled') {
     $location_title = 'Area Tunggu Luar (Pre-Gate Buffer)';
     $location_detail = 'Menunggu verifikasi e-Ticket & antrean Gate In di Jalan Arteri';
     $zone_code = 'OUTSIDE';
@@ -157,26 +190,28 @@ if ($c_stat === 'expected' || $blk === 'OUTSIDE' || $c_stat === 'scheduled') {
     $badge_color = 'cyan';
     $badge_label = 'REEFER 380V ACTIVE';
 } elseif ($blk === 'RAIL' || $c_stat === 'on_rail') {
-    $location_title = 'Siding KA Intermodal (Sepur Rel 1 / Gerbong #' . ($bay ?: '03') . ')';
-    $location_detail = 'Rangkaian Kereta Api KA 2518 rute Priok, terverifikasi Axle Counter Frauscher';
+    $trActual = strtoupper(trim((string)($res_container['assigned_train_code'] ?? ''))) ?: 'Rel Siding KA';
+    $wagonAct = trim((string)($bay ?: 'G01'));
+    $location_title = "Siding KA Intermodal ({$trActual} / Gerbong {$wagonAct})";
+    $location_detail = "Kontainer berada di atas rangkaian kereta {$trActual} gerbong {$wagonAct}.";
     $zone_code = 'Z4';
     $zone_name = 'Zona Siding Kereta Api';
     $badge_color = 'emerald';
     $badge_label = 'ON RAIL SIDING';
-} elseif ($c_stat === 'gate_out') {
+} elseif ($c_stat === 'gate_out' || $c_stat === 'departed') {
     $catalog = cidp_gate_lane_catalog();
     $outCode = cidp_normalize_gate_lane($res_truck['gate_out_lane'] ?? null, 'OUT');
     $outLabel = $catalog[$outCode]['name'] ?? "Gate-Out ({$outCode})";
-    $location_title = "Gerbang Keluar ({$outLabel})";
-    $location_detail = 'Pemeriksaan palang barrier & interlock E-Seal selesai, telah meninggalkan kawasan terminal';
+    $location_title = ($c_stat === 'departed') ? 'Berangkat via Kereta / Pelabuhan' : "Gerbang Keluar ({$outLabel})";
+    $location_detail = ($c_stat === 'departed') ? 'Sudah diberangkatkan meninggalkan Dry Port.' : 'Pemeriksaan palang barrier & E-Seal selesai, telah meninggalkan terminal.';
     $zone_code = 'GATE_OUT';
     $zone_name = 'Keluar Terminal';
     $badge_color = 'emerald';
-    $badge_label = 'COMPLETED / GATE OUT';
+    $badge_label = ($c_stat === 'departed') ? 'DEPARTED' : 'COMPLETED / GATE OUT';
 } else {
-    // Normal Yard Stacking
+    $blkRuleOp = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($db, $blk !== 'OUTSIDE' ? $blk : 'B') : ['equipment_id' => 'RTG-03', 'operator_name' => 'Operator Yard'];
     $location_title = "Stacking Yard Blok $blk / Bay $bay - Row $row - Tier $tier";
-    $location_detail = "Slot CY Blok $blk (Laden/Domestik), siap handling Reach Stacker RS-02";
+    $location_detail = "Slot CY Blok $blk, ditangani {$blkRuleOp['equipment_id']} ({$blkRuleOp['operator_name']}).";
     $zone_code = 'Z2';
     $zone_name = 'Zona Lapangan Penumpukan (CY)';
     $badge_color = 'blue';
@@ -205,14 +240,25 @@ echo json_encode([
     'query' => $query,
     'asset' => [
         'container_number' => $c_num,
+        'pre_gate_code' => $res_preadvice['pre_gate_code'] ?? '',
         'license_plate' => $t_plate,
         'driver_name' => $driver,
+        'gate_out_approved' => !empty($res_truck['gate_out_approved']),
         'cargo_type' => strtoupper($ctype),
         'size_type' => $res_container['size_type'] ?? '40FT HC',
         'gross_weight_kg' => $weight,
-        'rfid_tag' => $res_container['rfid_tag'] ?? ($res_truck['rfid_tag'] ?? 'E280117000000001'),
+        'rfid_tag' => !empty($res_container['rfid_tag']) ? $res_container['rfid_tag'] : (!empty($res_truck['rfid_tag']) ? $res_truck['rfid_tag'] : '-'),
         'customs_status' => $customs,
-        'handling_equipment' => ($ctype === 'reefer') ? 'RS-03 (Rudi H.)' : 'RS-02 (Agus Setiawan)'
+        'handling_equipment' => (function() use ($db, $blk, $event_history) {
+            if (!empty($event_history)) {
+                $lastEv = end($event_history);
+                if (!empty($lastEv['equipment_id'])) {
+                    return $lastEv['equipment_id'] . (!empty($lastEv['operator_name']) ? ' (' . $lastEv['operator_name'] . ')' : '');
+                }
+            }
+            $r = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($db, ($blk !== 'OUTSIDE' && $blk !== '') ? $blk : 'B') : ['equipment_id' => 'RTG-03', 'operator_name' => 'Operator'];
+            return $r['equipment_id'] . ' (' . $r['operator_name'] . ')';
+        })()
     ],
     'position' => [
         'location_title' => $location_title,

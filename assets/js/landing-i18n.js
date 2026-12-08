@@ -219,6 +219,13 @@ const cidpTranslations = {
         net_p2_role: "Pelabuhan Tanjung Priok",
         net_p3_role: "CEISA 4.0 H2H Clearance",
         net_p4_role: "Asosiasi Forwarder Indonesia",
+        net_client_title: "Our Client • Perusahaan Pelayaran & Logistik",
+        net_client_badge: "36 Perusahaan Terkemuka",
+        net_cli_all: "Semua (36)",
+        net_cli_global: "Pelayaran Global (14)",
+        net_cli_nat: "Pelayaran Nasional (6)",
+        net_cli_3pl: "Logistik & 3PL (16)",
+        net_cli_note: "Mendukung operasional kontainer ekspor, impor & domestik terhubung langsung dengan Koridor Tanjung Priok.",
 
         // SECTION 9: CTA
         cta_badge: "Solusi Dry Port Terdepan di Indonesia",
@@ -509,6 +516,13 @@ const cidpTranslations = {
         net_p2_role: "Tanjung Priok Seaport Operator",
         net_p3_role: "CEISA 4.0 Host-to-Host Clearance",
         net_p4_role: "Indonesian Logistics Forwarders Association",
+        net_client_title: "Our Clients • Shipping Lines & Logistics Partners",
+        net_client_badge: "36 Leading Companies",
+        net_cli_all: "All (36)",
+        net_cli_global: "Global Shipping Lines (14)",
+        net_cli_nat: "National Shipping Lines (6)",
+        net_cli_3pl: "Logistics & 3PL (16)",
+        net_cli_note: "Powering export, import, and domestic container operations directly linked to the Tanjung Priok Port corridor.",
 
         // SECTION 9: CTA
         cta_badge: "Indonesia's Premier Dry Port Solution",

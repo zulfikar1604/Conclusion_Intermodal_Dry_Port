@@ -977,6 +977,21 @@
                 }
                 return { outCode: 'OUT-03', targetNode: 'HOLD_OUT-03', outOpen: false, qPos: 0 };
             };
+            const isPickupMissionTruck = (trk) => {
+                if (!trk) return false;
+                const jT = String(trk.job_type || 'drop_off').toLowerCase();
+                const mT = String(trk.mission_type || '').toLowerCase();
+                return (jT === 'pick_up' || jT === 'pickup') && mT !== 'lcl_pickup';
+            };
+            const truckCarriesContainerNow = (trk) => {
+                if (!trk) return false;
+                const hasCtr = Boolean(String(trk.container_number || '').trim());
+                if (isPickupMissionTruck(trk)) {
+                    // Truk penjemput masuk sebagai sasis kosong & baru mengangkut kontainer setelah Lift-On selesai (saat menuju/mengantre Gate-Out)
+                    return isWaitGateOutTruck(trk) && hasCtr;
+                }
+                return hasCtr;
+            };
             const resolveWaitOutLane = (trk, fallbackIdx = 0) => {
                 const explicit = String(trk?.assigned_out_lane || trk?.gate_out_lane || '').trim().toUpperCase();
                 if (explicit && explicit.startsWith('OUT-')) return explicit;
@@ -1226,6 +1241,10 @@
                             const preNode = this.graph.nodes.get(`PRE_${laneCode}`) || this.graph.nodes.get('HWY_IN');
                             if (preNode) truckMover.setPositionWorld(preNode.x, preNode.z, -Math.PI / 2);
                         }
+                    } else if (!isInitial && plate && !this.lastPrimaryPlate && !isWaitGateOutTruck(primary) && !prevSeenInside.has(plate)) {
+                        truckMover.cfsDocked = false;
+                        const preNode = this.graph.nodes.get(`PRE_${laneCode}`) || this.graph.nodes.get('HWY_IN');
+                        if (preNode) truckMover.setPositionWorld(preNode.x, preNode.z, -Math.PI / 2);
                     }
                     this.lastPrimaryPlate = plate;
                     const laneLive = lanesMap[laneCode] || {};
@@ -1236,7 +1255,7 @@
                             const { outCode, targetNode, outOpen } = allocateWaitOutSlot(primary, 0);
                             snapOrDriveTruck(targetNode, Math.PI / 2, outCode);
                             if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer) {
-                                twin3DUnits.truck.cargoContainer.visible = Boolean(primary.container_number);
+                                twin3DUnits.truck.cargoContainer.visible = truckCarriesContainerNow(primary);
                             }
                             const waitClrLbl = primary.gate_out_ready
                                 ? `${outCode} • SIAP OUT ✓`
@@ -1249,8 +1268,7 @@
                             const targetNode = barrierOpen ? `EXIT_${laneCode}` : `SCAN_${laneCode}`;
                             snapOrDriveTruck(targetNode, -Math.PI / 2, laneCode);
                             if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer) {
-                                const jT = String(primary.job_type || 'drop_off').toLowerCase();
-                                twin3DUnits.truck.cargoContainer.visible = Boolean(primary.container_number) || (jT !== 'pick_up' && jT !== 'pickup');
+                                twin3DUnits.truck.cargoContainer.visible = truckCarriesContainerNow(primary);
                             }
                             this.onUpdateLabel('truck', primary.license_plate, `${laneCode} (OCR/VGM)`);
                         }
@@ -1286,9 +1304,9 @@
                             truckMover.cfsDocked = false;
                             snapOrDriveTruck(ap.nodeId, ap.heading, laneCode);
                             if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer) {
-                                twin3DUnits.truck.cargoContainer.visible = Boolean(primary.container_number);
+                                twin3DUnits.truck.cargoContainer.visible = truckCarriesContainerNow(primary);
                             }
-                            this.onUpdateLabel('truck', primary.license_plate, `MENUJU BLOK ${blk}`);
+                            this.onUpdateLabel('truck', primary.license_plate, isPickupMissionTruck(primary) ? `JEMPUT KE BLOK ${blk}` : `MENUJU BLOK ${blk}`);
                         }
                     } else if (primary.status === 'loading') {
                         const blk = primary.target_block || 'B';
@@ -1304,7 +1322,9 @@
                         this.onUpdateLabel('truck', primary.license_plate, arrivedAtApron ? 'LIFT-OFF APRON' : `KE APRON BLOK ${blk}`);
                     } else {
                         snapOrDriveTruck(`WAIT_${laneCode}`, -Math.PI / 2, laneCode);
-                        if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer) twin3DUnits.truck.cargoContainer.visible = true;
+                        if (twin3DUnits.truck && twin3DUnits.truck.cargoContainer) {
+                            twin3DUnits.truck.cargoContainer.visible = truckCarriesContainerNow(primary);
+                        }
                         this.onUpdateLabel('truck', primary.license_plate, `ANTRE ${laneCode}`);
                     }
                     if (plate) {
@@ -1361,7 +1381,7 @@
 
                 let nodeId = `WAIT_${laneCode}`;
                 let finalH = -Math.PI / 2;
-                let hasBox = Boolean(t.container_number);
+                let hasBox = truckCarriesContainerNow(t);
                 let assignedWaitOutCode = '';
                 if (t.status === 'at_gate') {
                     if (isWaitGateOutTruck(t)) {
@@ -1694,21 +1714,24 @@
                 }
             });
 
-            // 3. Smooth heavy freight train accel / brake kinematics
+            // 3. Smooth heavy freight train accel / brake kinematics + per-car portal tunnel clipping
             if (Array.isArray(ctx.trainPairs)) {
                 const railOriginX = ctx.railOriginX || 0;
                 ctx.trainPairs.forEach((pair, idx) => {
                     if (!pair || !pair.grp || !pair.st) return;
                     const slotKey = idx === 0 ? 't1' : 't2';
-                    const diff = pair.st.targetX - pair.st.x;
-                    if (Math.abs(diff) > 0.12) {
+                    const entryX = (typeof pair.st.entryX === 'number') ? pair.st.entryX : -324;
+                    const exitX  = (typeof pair.st.exitX === 'number') ? pair.st.exitX : 182;
+                    const diff   = pair.st.targetX - pair.st.x;
+                    if (Math.abs(diff) > 0.15) {
                         activeUnitCount++;
+                        pair.grp.visible = true;
                         const dir = diff > 0 ? 1 : -1;
                         const dist = Math.abs(diff);
-                        const vBrake = Math.sqrt(2 * 1.4 * dist);
-                        const vDes = Math.min(9.5, vBrake);
+                        const vBrake = Math.sqrt(2 * 3.8 * dist);
+                        const vDes = Math.min(28.0, vBrake);
                         let v = this.trainVelocity[slotKey] || 0;
-                        v = v < vDes ? Math.min(vDes, v + 2.2 * dt) : Math.max(vDes, v - 1.6 * dt);
+                        v = v < vDes ? Math.min(vDes, v + 10.5 * dt) : Math.max(vDes, v - 5.2 * dt);
                         this.trainVelocity[slotKey] = v;
                         const stepD = Math.min(dist, v * dt);
                         pair.st.x += dir * stepD;
@@ -1719,9 +1742,24 @@
                     } else {
                         pair.st.x = pair.st.targetX;
                         this.trainVelocity[slotKey] = 0;
-                        if (pair.st.lastStatus === 'departed' && Math.abs(pair.st.x - 172) <= 1.2) pair.grp.visible = false;
+                        const stL = String(pair.st.lastStatus || 'scheduled').toLowerCase();
+                        if ((stL === 'departed' && pair.st.x >= exitX - 2.0) || (stL === 'scheduled' && pair.st.x <= entryX + 2.0)) {
+                            pair.st.departedSettled = true;
+                            pair.grp.visible = false;
+                        } else if (stL === 'loading' || stL === 'arrived' || stL === 'unloading') {
+                            pair.grp.visible = true;
+                        }
                     }
                     pair.grp.position.x = railOriginX + pair.st.x;
+                    if (Array.isArray(pair.st.carSegments)) {
+                        for (let ci = 0; ci < pair.st.carSegments.length; ci++) {
+                            const seg = pair.st.carSegments[ci];
+                            if (seg && seg.obj) {
+                                const relX = pair.st.x + seg.localX;
+                                seg.obj.visible = (relX >= -168.5 && relX <= 168.5);
+                            }
+                        }
+                    }
                 });
             }
 

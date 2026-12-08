@@ -8,6 +8,9 @@
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/gate_lanes_helper.php';
+if (!function_exists('cidp_resolve_rail_inbound_target') && file_exists(__DIR__ . '/dryport_flow_engine.php')) {
+    require_once __DIR__ . '/dryport_flow_engine.php';
+}
 
 define('TWIN_CACHE_FILE', __DIR__ . '/../cache/twin_state.json');
 
@@ -39,7 +42,7 @@ function get_twin_db_signature(PDO $pdo): string {
             (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(rack_location,''), COALESCE(customs_status,''), COALESCE(gross_weight_kg,0)))), 0)) FROM cfs_pallets),
             (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(dock_ramp,''), COALESCE(total_packages,0)))), 0)) FROM cfs_jobs),
             (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(pallet_sscc,'')))), 0)) FROM master_lokasi),
-            (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(loaded_wagons,0), COALESCE(total_wagons,0)))), 0)) FROM trains),
+            (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(arrival_kind,'NONE'), COALESCE(loaded_wagons,0), COALESCE(total_wagons,0), COALESCE(UNIX_TIMESTAMP(arrival_time),0), COALESCE(UNIX_TIMESTAMP(departure_time),0)))), 0)) FROM trains),
             (SELECT CONCAT(COUNT(*), '-', COALESCE(MAX(id), 0)) FROM reefer_telemetry),
             (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, payment_status, COALESCE(total_amount,0)))), 0)) FROM billing_invoices),
             (SELECT CONCAT(COUNT(*), '-', COALESCE(SUM(CRC32(CONCAT_WS('|', id, status, COALESCE(anomaly_code,''), COALESCE(resolution_status,'')))), 0)) FROM preadvice)
@@ -264,7 +267,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
     $in_transit_containers = [];
     $on_rail_containers = [];
     try {
-        $containers_count = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard'")->fetchColumn();
+        $containers_count = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard' AND UPPER(COALESCE(block, '')) NOT IN ('GATE', 'OUTSIDE', 'RAIL')")->fetchColumn();
         $expected_count = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected'")->fetchColumn();
 
         $railNoteByCn = [];
@@ -277,8 +280,9 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
             }
         } catch (Throwable $e) {}
 
-        $slot_stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, flow_direction, arrival_mode, departure_mode, assigned_train_code, owner_company, seal_number, block, bay, `row`, tier, customs_status, gross_weight_kg, status, gate_in_time FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id DESC LIMIT 250");
+        $slot_stmt = $pdo->query("SELECT id, container_number, iso_code, size_type, cargo_type, flow_direction, load_status, lifecycle_state, customs_doc_type, arrival_mode, departure_mode, assigned_train_code, owner_company, seal_number, block, bay, `row`, tier, customs_status, gross_weight_kg, status, gate_in_time FROM containers WHERE status IN ('in_yard','in_transit','on_rail') ORDER BY id DESC LIMIT 250");
         $seenTwinCtrs = [];
+        $claimedRailTargets = [];
         while ($c = $slot_stmt->fetch(PDO::FETCH_ASSOC)) {
             $cn = strtoupper(trim((string)($c['container_number'] ?? '')));
             if ($cn === '' || isset($seenTwinCtrs[$cn])) continue;
@@ -340,22 +344,87 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
             ];
 
             if ($c['status'] === 'in_yard') {
-                $blk = strtoupper($c['block'] ?? 'A');
-                $blocks[$blk] = ($blocks[$blk] ?? 0) + 1;
-                $active_slots[] = $item;
+                $blk = strtoupper(trim((string)($c['block'] ?? 'A')));
+                if (!in_array($blk, ['GATE', 'OUTSIDE', 'RAIL', ''], true)) {
+                    $blocks[$blk] = ($blocks[$blk] ?? 0) + 1;
+                    $active_slots[] = $item;
+                }
             } elseif ($c['status'] === 'in_transit') {
                 $in_transit_containers[] = $item;
             } elseif ($c['status'] === 'on_rail') {
+                $isOutboundLoad = (strtoupper((string)($c['lifecycle_state'] ?? '')) === 'LOADED_TO_RAIL_TRUCK')
+                    || (strtoupper((string)($c['flow_direction'] ?? '')) === 'EXPORT_FULL')
+                    || (strtoupper((string)($c['departure_mode'] ?? '')) === 'RAIL' && strtoupper((string)($c['arrival_mode'] ?? 'TRUCK')) !== 'RAIL');
+                if (!$isOutboundLoad && function_exists('cidp_resolve_rail_inbound_target')) {
+                    $rTarget = cidp_resolve_rail_inbound_target($pdo, $c, $claimedRailTargets);
+                    $item['rec_block'] = $rTarget['block'];
+                    $item['rec_bay']   = $rTarget['bay'];
+                    $item['rec_row']   = $rTarget['row'];
+                    $item['rec_tier']  = $rTarget['tier'];
+                    $item['rec_code']  = $rTarget['code'];
+                    $item['rec_eq']    = $rTarget['equipment_id'];
+                }
                 $on_rail_containers[] = $item;
             }
         }
     } catch (Exception $e) {}
 
-    // Trains at Rail Siding
+    // Trains at Rail Siding (with UNIX epochs & recently departed onboard manifest containers so rollout never loses boxes even after page refresh)
     $trains = [];
     try {
-        $trn_stmt = $pdo->query("SELECT * FROM trains ORDER BY id ASC LIMIT 12");
+        $trn_stmt = $pdo->query("SELECT *, UNIX_TIMESTAMP(arrival_time) AS arrival_epoch, UNIX_TIMESTAMP(departure_time) AS departure_epoch, UNIX_TIMESTAMP() AS sql_server_epoch FROM trains ORDER BY id ASC LIMIT 12");
         $trains = $trn_stmt->fetchAll(PDO::FETCH_ASSOC);
+        $mnfSt = $pdo->prepare("SELECT containers_csv FROM transport_manifests
+            WHERE transport_mode = 'RAIL' AND UPPER(carrier_unit) LIKE CONCAT(?, '%')
+              AND departed_at IS NOT NULL AND departed_at >= DATE_SUB(?, INTERVAL 30 SECOND)
+            ORDER BY id DESC LIMIT 1");
+        foreach ($trains as &$trRef) {
+            $trRef['departing_containers'] = [];
+            $tStLow = strtolower(trim((string)($trRef['status'] ?? '')));
+            $depEpVal = (int)($trRef['departure_epoch'] ?? 0);
+            $srvEpVal = (int)($trRef['sql_server_epoch'] ?? time());
+            if ($tStLow === 'departed' && $depEpVal > 0 && ($srvEpVal - $depEpVal) >= -10 && ($srvEpVal - $depEpVal) <= 300 && !empty($trRef['departure_time'])) {
+                $tCodeUp = strtoupper(trim((string)($trRef['train_code'] ?? '')));
+                if ($tCodeUp !== '') {
+                    $mnfSt->execute([$tCodeUp, $trRef['departure_time']]);
+                    $csv = (string)($mnfSt->fetchColumn() ?: '');
+                    $csvList = array_values(array_filter(array_map(static fn($v) => strtoupper(trim($v)), explode(',', $csv))));
+                    if (!empty($csvList)) {
+                        $ph = implode(',', array_fill(0, count($csvList), '?'));
+                        $depCSt = $pdo->prepare("SELECT id, container_number, iso_code, size_type, cargo_type, flow_direction, assigned_train_code, owner_company, seal_number, block, bay, `row`, tier, customs_status, gross_weight_kg, status FROM containers WHERE UPPER(container_number) IN ({$ph}) ORDER BY COALESCE(NULLIF(bay,''), 'Z99') ASC, id ASC");
+                        $depCSt->execute($csvList);
+                        foreach ($depCSt->fetchAll(PDO::FETCH_ASSOC) as $dc) {
+                            $dcn = strtoupper(trim((string)($dc['container_number'] ?? '')));
+                            if ($dcn === '') continue;
+                            $dcStat = (string)($dc['customs_status'] ?? 'SPPB_CLEARED');
+                            $dcBill = $ctr_billing_map[$dcn] ?? 'NO_INVOICE';
+                            $trRef['departing_containers'][] = [
+                                'id' => $dc['id'],
+                                'container_number' => $dcn,
+                                'iso_code' => $dc['iso_code'] ?? '45G1',
+                                'size_type' => $dc['size_type'] ?? '40FT HIGH CUBE',
+                                'type' => $dc['cargo_type'] ?? 'dry',
+                                'flow_direction' => $dc['flow_direction'] ?? 'EXPORT_FULL',
+                                'assigned_train_code' => $tCodeUp,
+                                'train_code' => $tCodeUp,
+                                'owner' => $dc['owner_company'] ?? 'Principal',
+                                'seal_number' => $dc['seal_number'] ?? '-',
+                                'block' => 'RAIL',
+                                'bay' => $dc['bay'] ?? null,
+                                'row' => $dc['row'] ?? '1',
+                                'tier' => $dc['tier'] ?? '1',
+                                'customs' => $dcStat,
+                                'billing' => $dcBill,
+                                'weight' => (float)($dc['gross_weight_kg'] ?? 24000),
+                                'status' => $dc['status'] ?? 'departed',
+                                'role_flow' => 'load_out',
+                            ];
+                        }
+                    }
+                }
+            }
+        }
+        unset($trRef);
     } catch (Exception $e) {}
 
     // CFS active jobs, CFS pallets (SSCC-18) inside warehouse & scheduled preadvice queue
@@ -517,9 +586,26 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
 
     // 2. ALIRAN INFORMASI (Information Flow: RFID, OCR, CEISA 4.0, Reefer Telematics, Logs)
     $recent_events = [];
+    $recent_rail_transfers = [];
     try {
         $ev_stmt = $pdo->query("SELECT *, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age_sec FROM yard_events ORDER BY id DESC LIMIT 12");
-        $recent_events = $ev_stmt->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($ev_stmt->fetchAll(PDO::FETCH_ASSOC) as $evRow) {
+            if (!empty($evRow['metadata_json'])) {
+                $decEv = json_decode((string)$evRow['metadata_json'], true);
+                if (is_array($decEv)) $evRow['meta'] = $decEv;
+            }
+            $recent_events[] = $evRow;
+        }
+        $rt_stmt = $pdo->query("SELECT id, event_type, container_number, equipment_id, from_block, to_block, operator_name, notes, metadata_json, created_at, TIMESTAMPDIFF(SECOND, created_at, NOW()) AS age_sec FROM yard_events WHERE event_type IN ('RAIL_LOADING','RAIL_UNLOADING') ORDER BY id DESC LIMIT 16");
+        foreach ($rt_stmt->fetchAll(PDO::FETCH_ASSOC) as $rtRow) {
+            $metaRt = [];
+            if (!empty($rtRow['metadata_json'])) {
+                $decRt = json_decode((string)$rtRow['metadata_json'], true);
+                if (is_array($decRt)) $metaRt = $decRt;
+            }
+            $rtRow['meta'] = $metaRt;
+            $recent_rail_transfers[] = $rtRow;
+        }
     } catch (Exception $e) {}
 
     // Gatehouse & Weighbridge 10-Lane Status (6 Gate-In + 4 Gate-Out)
@@ -667,13 +753,14 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
         }
     }
     foreach ($trains as $tr) {
-        $isLoad = ($tr['status'] === 'loading');
-        $isDone = ($tr['status'] === 'scheduled');
+        $tSt = strtolower(trim((string)($tr['status'] ?? 'scheduled')));
+        if (!in_array($tSt, ['loading', 'arrived', 'unloading'], true)) continue;
+        $isLoad = ($tSt === 'loading');
         $pushQueueJob('RTG-01', [
             'container' => $tr['train_code'],
             'slot' => ($tr['loaded_wagons'] ?? 0) . '/' . ($tr['total_wagons'] ?? 30) . ' Gerbong',
             'block' => 'RAIL',
-            'mode' => $isLoad ? 'ACTIVE' : ($isDone ? 'QUEUED' : 'ACTIVE'),
+            'mode' => 'ACTIVE',
             'label' => preg_replace('/\s+\(.*\)/', '', $tr['train_code']) . ($isLoad ? ' LOAD' : ' DISCH')
         ]);
     }
@@ -865,6 +952,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
             'version' => '2.5-LiveMultiDevice',
             'db_signature' => $db_signature,
             'server_time' => $time_iso,
+            'server_epoch' => time(),
             'timestamp' => $timestamp,
             'status' => 'ONLINE'
         ],
@@ -888,6 +976,7 @@ function get_live_twin_state(PDO $pdo, bool $force_refresh = false): array {
             'cfs_rack_stats' => $cfs_rack_stats,
             'in_transit_containers' => $in_transit_containers,
             'on_rail_containers' => $on_rail_containers,
+            'recent_rail_transfers' => $recent_rail_transfers,
             'trains' => $trains,
             'preadvice_queue' => $preadvice_queue,
             'gate' => $gate_status

@@ -31,9 +31,11 @@ if (isset($pdo) && $pdo instanceof PDO) {
         }
     } catch (Throwable $e) {}
 
-    // 1. Alarm Reefer (KRITIS)
+    // 1. Alarm Reefer (KRITIS — hanya unit aktif terbaru yang masih tercolok 380V)
     try {
-        $rows = $pdo->query("SELECT id, container_number, socket_id, supply_temp_c, set_temp_c, status, created_at FROM reefer_telemetry WHERE status <> 'NORMAL' OR supply_temp_c > -15 ORDER BY id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
+        $rows = function_exists('cidp_get_latest_active_reefer_alerts')
+            ? cidp_get_latest_active_reefer_alerts($pdo, 12)
+            : [];
         foreach ($rows as $r) {
             $cidpExceptions[] = [
                 'prio'     => 'KRITIS',
@@ -130,20 +132,30 @@ if (isset($pdo) && $pdo instanceof PDO) {
         }
     } catch (Throwable $e) {}
 
-    // 6. Antrean Truk di Gate (SEDANG)
+    // 6. Antrean Truk di Gate (SEDANG — bedakan antre masuk vs siap Gate-Out)
     try {
-        $rows = $pdo->query("SELECT license_plate, company, container_number, gate_lane, status, gate_in_time FROM trucks WHERE status IN ('at_gate','queuing') ORDER BY id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
+        $readyOutMap = [];
+        if (function_exists('cidp_fetch_ready_gate_out_trucks')) {
+            foreach (cidp_fetch_ready_gate_out_trucks($pdo, 100) as $__ro) {
+                $readyOutMap[(int)$__ro['id']] = true;
+            }
+        }
+        $rows = $pdo->query("SELECT id, license_plate, company, container_number, destination, gate_lane, gate_out_lane, status, gate_in_time FROM trucks WHERE status IN ('at_gate','queuing') ORDER BY id DESC LIMIT 10")->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as $r) {
+            $isRoExc = !empty($readyOutMap[(int)$r['id']]);
+            $refBox  = function_exists('cidp_extract_truck_ref_container') ? cidp_extract_truck_ref_container($r) : (string)($r['container_number'] ?? '');
             $cidpExceptions[] = [
                 'prio'     => 'SEDANG',
                 'weight'   => 3,
-                'category' => 'Antrean Gate',
-                'badgeCls' => 'bg-slate-100 text-slate-700 border-slate-300',
-                'title'    => ($r['license_plate'] ?: '-') . ' (' . ($r['container_number'] ?: '-') . ')',
-                'detail'   => 'Status: ' . strtoupper((string)$r['status']) . ' di ' . ($r['gate_lane'] ?: 'Gate In'),
+                'category' => $isRoExc ? 'Siap Gate-Out' : 'Antrean Gate',
+                'badgeCls' => $isRoExc ? 'bg-emerald-100 text-emerald-800 border-emerald-200' : 'bg-slate-100 text-slate-700 border-slate-300',
+                'title'    => ($r['license_plate'] ?: '-') . ($refBox !== '' ? ' (' . $refBox . ')' : ''),
+                'detail'   => $isRoExc
+                    ? ('Tahap 4/5 Siap Gate-Out di ' . ($r['gate_out_lane'] ?: 'Plaza Gate-Out'))
+                    : ('Status: ' . strtoupper((string)$r['status']) . ' di ' . ($r['gate_lane'] ?: 'Gate In')),
                 'time'     => $r['gate_in_time'] ?: date('Y-m-d H:i:s'),
                 'owner'    => 'Operator Gate',
-                'action'   => '<a href="dashboard.php?page=gate" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1"><i class="ti ti-barrier-block text-xs"></i> Proses Gate</a>',
+                'action'   => '<a href="' . ($isRoExc ? 'dashboard.php?page=gate&focus=out#gateTriggerSection' : 'dashboard.php?page=gate') . '" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold inline-flex items-center gap-1"><i class="ti ti-barrier-block text-xs"></i> ' . ($isRoExc ? 'Rilis Gate-Out' : 'Proses Gate') . '</a>',
             ];
             $excCounts['SEDANG']++;
         }

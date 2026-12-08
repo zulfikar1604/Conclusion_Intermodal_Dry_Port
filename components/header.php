@@ -299,7 +299,6 @@ if ($hdr_unread_cnt === 0 && $hdr_notif_counts['all'] > 0) {
                 'yard'       => ['type' => 'sppb',        'short' => 'SPPB Yard',    'label' => 'Dokumen Pengeluaran Yard (SPPB)'],
                 'kontainer'  => ['type' => 'sppb',        'short' => 'SPPB Box',     'label' => 'Dokumen Kontainer & SPPB'],
                 'cfs'        => ['type' => 'cfs_tally',   'short' => 'Tally CFS',    'label' => 'CFS Tally Sheet & Stripping'],
-                'scanner'    => ['type' => 'cfs_tally',   'short' => 'Tally CFS',    'label' => 'CFS Tally Sheet & Palet SSCC-18'],
                 'reefer'     => ['type' => 'reefer_cert', 'short' => 'Reefer HACCP', 'label' => 'Sertifikat Suhu Reefer (HACCP)'],
                 'billing'    => ['type' => 'invoice',     'short' => 'Faktur A4',    'label' => 'Faktur Penagihan Jasa (Invoice)'],
             ];

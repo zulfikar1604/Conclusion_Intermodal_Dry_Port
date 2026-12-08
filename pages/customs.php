@@ -64,6 +64,7 @@ $red_behandle_rows  = [];
 $recent_xray_logs   = [];
 $cdMap              = [];
 $woMap              = [];
+$esealEvMap         = [];
 
 if (isset($pdo) && $pdo instanceof PDO) {
     try {
@@ -78,12 +79,19 @@ if (isset($pdo) && $pdo instanceof PDO) {
         while ($wor = $stWo->fetch(PDO::FETCH_ASSOC)) {
             $woMap[strtoupper((string)$wor['container_number'])] = $wor['wo_number'];
         }
+        $stEvEs = $pdo->query("SELECT container_number, event_type, notes, created_at FROM yard_events WHERE event_type IN ('ESEAL_TAMPER_ALARM','ESEAL_OK','ESEAL_UNLOCKED','ESEAL_LOCKED') ORDER BY id DESC LIMIT 120");
+        while ($evEs = $stEvEs->fetch(PDO::FETCH_ASSOC)) {
+            $cKey = strtoupper((string)($evEs['container_number'] ?? ''));
+            if ($cKey !== '' && !isset($esealEvMap[$cKey])) {
+                $esealEvMap[$cKey] = $evEs;
+            }
+        }
 
         $stmtSync = $pdo->query("SELECT c.*, d.valid_until AS do_exp_date, d.status AS do_tbl_status
             FROM containers c
             LEFT JOIN delivery_orders d ON d.container_number = c.container_number
             WHERE c.load_status = 'FULL' AND c.status IN ('in_yard','in_transit','on_rail')
-            ORDER BY (c.customs_status = 'RED_LANE_CHECK' OR c.customs_lane = 'RED') DESC, (c.lifecycle_state = 'HOLD') DESC, c.id DESC
+            ORDER BY (UPPER(COALESCE(c.seal_number,'')) LIKE 'TAMPER%') DESC, (c.customs_status = 'RED_LANE_CHECK' OR c.customs_lane = 'RED') DESC, (c.lifecycle_state = 'HOLD') DESC, c.id DESC
             LIMIT 40");
 
         $idxDoc = 1;
@@ -154,8 +162,19 @@ if (isset($pdo) && $pdo instanceof PDO) {
                 'hold_flags'     => $r['hold_flags'] ?: '',
                 'sppb_errs'      => $sppbErrs,
                 'do_errs'        => $doErrs,
-                'e_seal_id'      => 'JT701-ID-' . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT),
-                'e_seal_status'  => $isCleared ? 'UNLOCKED' : 'LOCKED',
+                'e_seal_id'      => (static function () use ($r): string {
+                    $rawS = trim((string)($r['seal_number'] ?? ''));
+                    $cleanS = preg_replace('/^(TAMPER|UNLOCKED)-/i', '', $rawS);
+                    return (stripos($cleanS, 'JT701') !== false || $cleanS !== '') ? $cleanS : ('JT701-ID-' . str_pad((string)$r['id'], 4, '0', STR_PAD_LEFT));
+                })(),
+                'e_seal_status'  => (static function () use ($r): string {
+                    $rawS = strtoupper(trim((string)($r['seal_number'] ?? '')));
+                    if (strpos($rawS, 'TAMPER') === 0) return 'TAMPER_ALARM';
+                    if (strpos($rawS, 'UNLOCKED') === 0) return 'UNLOCKED';
+                    return 'LOCKED_GPS';
+                })(),
+                'e_seal_ping_at' => $esealEvMap[$cnKey]['created_at'] ?? (!empty($r['gate_in_time']) ? $r['gate_in_time'] : ($r['created_at'] ?? null)),
+                'e_seal_notes'   => $esealEvMap[$cnKey]['notes'] ?? '',
                 'block'          => $r['block'] ?: '-',
                 'lokasi_yard'    => 'Blok ' . ($r['block'] ?: 'A') . '-B' . str_pad((string)($r['bay'] ?: 1), 2, '0', STR_PAD_LEFT) . '-R' . str_pad((string)($r['row'] ?: 1), 2, '0', STR_PAD_LEFT) . '-T' . ($r['tier'] ?: 1),
                 'behandle_bay'   => (strtoupper((string)($r['block'] ?? '')) === 'E') ? ('Bay 0' . max(1, min(4, (int)($r['bay'] ?? 1)))) : 'Menunggu Relokasi Blok E',
@@ -197,23 +216,35 @@ usort($xray_candidates, function ($a, $b) {
     return $pa <=> $pb;
 });
 $eseal_candidates = $xray_candidates;
-if (empty($eseal_candidates) && isset($pdo) && $pdo instanceof PDO) {
+if (count($eseal_candidates) < 6 && isset($pdo) && $pdo instanceof PDO) {
     try {
-        $stPreEseal = $pdo->query("SELECT container_number, customs_status, seal_number, owner_company FROM containers WHERE load_status = 'FULL' ORDER BY (status IN ('in_yard','in_transit','on_rail')) DESC, id ASC LIMIT 6");
+        $existingEsCn = array_flip(array_map(fn($x) => $x['no_kontainer'], $eseal_candidates));
+        $stPreEseal = $pdo->query("SELECT id, container_number, customs_status, seal_number, owner_company, created_at FROM containers WHERE load_status = 'FULL' ORDER BY (UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%') DESC, (status IN ('in_yard','in_transit','on_rail')) DESC, id ASC LIMIT 12");
         foreach ($stPreEseal->fetchAll(PDO::FETCH_ASSOC) as $erow) {
             $cnEs = strtoupper((string)$erow['container_number']);
-            $sNo  = (string)($erow['seal_number'] ?: ('JT701-' . substr($cnEs, -4)));
+            if (isset($existingEsCn[$cnEs])) continue;
+            $rawS = trim((string)($erow['seal_number'] ?? ''));
+            $cleanS = preg_replace('/^(TAMPER|UNLOCKED)-/i', '', $rawS) ?: ('JT701-' . substr($cnEs, -4));
+            $esSt = (stripos($rawS, 'TAMPER') === 0) ? 'TAMPER_ALARM' : ((stripos($rawS, 'UNLOCKED') === 0) ? 'UNLOCKED' : 'LOCKED_GPS');
+            $esCustom = strtoupper((string)($erow['customs_status'] ?? 'PENDING'));
             $eseal_candidates[] = [
-                'no_kontainer'  => $cnEs,
-                'jalur'         => 'CORRIDOR',
-                'is_cleared'    => false,
-                'e_seal_id'     => $sNo,
-                'e_seal_status' => (stripos($sNo, 'TAMPER') !== false) ? 'TAMPER_ALARM' : 'LOCKED_GPS',
-                'corridor_pre'  => true,
+                'no_kontainer'   => $cnEs,
+                'jalur'          => 'CORRIDOR',
+                'is_cleared'     => in_array($esCustom, ['SPPB_CLEARED', 'NPE_ISSUED'], true),
+                'e_seal_id'      => $cleanS,
+                'e_seal_status'  => $esSt,
+                'e_seal_ping_at' => $esealEvMap[$cnEs]['created_at'] ?? ($erow['created_at'] ?? null),
+                'e_seal_notes'   => $esealEvMap[$cnEs]['notes'] ?? '',
+                'corridor_pre'   => true,
             ];
+            if (count($eseal_candidates) >= 6) break;
         }
     } catch (Throwable $e) {}
 }
+usort($eseal_candidates, function ($a, $b) {
+    $rank = ['TAMPER_ALARM' => 0, 'LOCKED_GPS' => 1, 'UNLOCKED' => 2];
+    return ($rank[$a['e_seal_status'] ?? 'LOCKED_GPS'] ?? 1) <=> ($rank[$b['e_seal_status'] ?? 'LOCKED_GPS'] ?? 1);
+});
 $defaultXrayItem = $xray_candidates[0] ?? ($eseal_candidates[0] ?? null);
 $defaultXrayCtr  = $defaultXrayItem['no_kontainer'] ?? '';
 $latestXray      = $recent_xray_logs[0] ?? null;
@@ -614,20 +645,30 @@ $latestXray      = $recent_xray_logs[0] ?? null;
     <!-- ===================================================================== -->
     <!-- BAGIAN 3: HARDWARE #26 SMART GPS E-SEAL (JT701) & GEOPOLISI CORRIDOR  -->
     <!-- ===================================================================== -->
+    <?php
+    $esealRows = array_slice($eseal_candidates, 0, 6);
+    $esealTamperCnt = count(array_filter($esealRows, fn($x) => ($x['e_seal_status'] ?? '') === 'TAMPER_ALARM'));
+    ?>
     <div id="sectionEsealHardware" class="grid grid-cols-1 xl:grid-cols-12 gap-4">
-        <div class="xl:col-span-12 bg-white rounded-2xl border border-slate-200 shadow-2xs p-4 space-y-3">
+        <div class="xl:col-span-12 bg-white rounded-2xl border <?= $esealTamperCnt > 0 ? 'border-rose-300' : 'border-slate-200' ?> shadow-2xs p-4 space-y-3">
             <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100">
                 <div class="flex items-center gap-3">
                     <img src="assets/img/hardware/converted/item_26.png" alt="Smart GPS E-Seal JT701" class="w-12 h-12 object-contain bg-slate-50 rounded-xl p-1 border border-slate-200 shrink-0" />
                     <div>
-                        <div class="flex items-center gap-1.5">
+                        <div class="flex flex-wrap items-center gap-1.5">
                             <h3 class="text-sm font-extrabold text-slate-900">3. Smart GPS E-Seal (JT701)</h3>
                             <span class="px-2 py-0.2 rounded bg-blue-50 text-[#0170b9] border border-blue-200 text-[9.5px] font-mono font-bold">HW #26</span>
                         </div>
                     </div>
                 </div>
                 <div class="flex flex-wrap items-center gap-2 shrink-0">
-                    <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold">Geofence Aktif</span>
+                    <?php if ($esealTamperCnt > 0): ?>
+                    <span class="px-2.5 py-1 rounded-lg bg-rose-100 text-rose-800 border border-rose-300 text-[10.5px] font-extrabold animate-pulse">
+                        <i class="fa-solid fa-triangle-exclamation mr-1"></i><?= $esealTamperCnt ?> Alarm Kawat Putus
+                    </span>
+                    <?php else: ?>
+                    <span class="px-2.5 py-1 rounded-lg bg-emerald-50 text-emerald-700 border border-emerald-200 text-[10.5px] font-bold">Geofence Koridor Aktif</span>
+                    <?php endif; ?>
                     <button type="button" onclick="printCurrentEsealReport()" class="px-2.5 py-1 bg-slate-900 hover:bg-slate-800 text-white rounded-lg font-bold text-[10.5px] cursor-pointer inline-flex items-center gap-1">
                         <i class="fa-solid fa-print"></i><span>Cetak BAP E-Seal (A4)</span>
                     </button>
@@ -643,28 +684,65 @@ $latestXray      = $recent_xray_logs[0] ?? null;
                             <th class="py-2 px-2.5">Koridor &amp; Status Kawat</th>
                             <th class="py-2 px-2.5 text-center">Status Kunci</th>
                             <th class="py-2 px-2.5 whitespace-nowrap">Waktu Ping</th>
-                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Aksi Remote</th>
+                            <th class="py-2 px-2.5 text-right whitespace-nowrap">Aksi Remote Bea Cukai</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
-                        <?php $esealRows = array_slice(!empty($xray_candidates) ? $xray_candidates : $eseal_candidates, 0, 3);
-                        if (empty($esealRows)): ?>
+                        <?php if (empty($esealRows)): ?>
                             <tr><td colspan="6" class="py-4 text-center text-slate-400">Belum ada unit e-Seal aktif terpasang.</td></tr>
-                        <?php else: foreach ($esealRows as $er): ?>
-                        <tr class="hover:bg-slate-50" data-eseal-ctr="<?= htmlspecialchars($er['no_kontainer']) ?>">
+                        <?php else: foreach ($esealRows as $er):
+                            $esSt = $er['e_seal_status'] ?? 'LOCKED_GPS';
+                            $esIsTamper = ($esSt === 'TAMPER_ALARM');
+                            $esIsUnlock = ($esSt === 'UNLOCKED');
+                            $esCanUnlock = !empty($er['is_cleared']);
+                        ?>
+                        <tr class="<?= $esIsTamper ? 'bg-rose-50/60 hover:bg-rose-50' : 'hover:bg-slate-50' ?>" data-eseal-ctr="<?= htmlspecialchars($er['no_kontainer']) ?>">
                             <td class="py-2 px-2.5 font-mono font-bold text-slate-900 whitespace-nowrap"><?= htmlspecialchars($er['e_seal_id']) ?></td>
-                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87] whitespace-nowrap"><?= htmlspecialchars($er['no_kontainer']) ?></td>
-                            <td class="py-2 px-2.5 font-semibold whitespace-nowrap" data-eseal-corridor><span class="text-emerald-700"><i class="fa-solid fa-link mr-1"></i>CIDP Geofence Aman (95%)</span></td>
+                            <td class="py-2 px-2.5 font-mono font-bold text-[#004b87] whitespace-nowrap">
+                                <?= htmlspecialchars($er['no_kontainer']) ?>
+                                <?php if (!empty($er['is_cleared'])): ?>
+                                    <span class="ml-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">SPPB OK</span>
+                                <?php else: ?>
+                                    <span class="ml-1 px-1.5 py-0.2 rounded text-[9px] font-bold bg-slate-100 text-slate-600 border border-slate-200">Belum SPPB</span>
+                                <?php endif; ?>
+                            </td>
+                            <td class="py-2 px-2.5 font-semibold whitespace-nowrap" data-eseal-corridor>
+                                <?php if ($esIsTamper): ?>
+                                    <span class="text-rose-700 font-bold"><i class="fa-solid fa-scissors mr-1"></i>Kawat Putus &bull; Terkunci Jalur Merah</span>
+                                <?php elseif ($esIsUnlock): ?>
+                                    <span class="text-emerald-700 font-bold"><i class="fa-solid fa-lock-open mr-1"></i>Geofence CIDP &bull; Dibuka Sah (SPPB)</span>
+                                <?php else: ?>
+                                    <span class="text-[#0170b9]"><i class="fa-solid fa-shield-halved mr-1"></i>Koridor Aman &bull; Terkunci Pabean</span>
+                                <?php endif; ?>
+                            </td>
                             <td class="py-2 px-2.5 text-center whitespace-nowrap" data-eseal-status>
-                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $er['e_seal_status'] === 'UNLOCKED' ? 'bg-emerald-100 text-emerald-800' : 'bg-amber-100 text-amber-800' ?>">
-                                    <?= htmlspecialchars($er['e_seal_status']) ?>
+                                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $esIsTamper ? 'bg-rose-100 text-rose-800 border border-rose-300' : ($esIsUnlock ? 'bg-emerald-100 text-emerald-800 border border-emerald-200' : 'bg-amber-100 text-amber-800 border border-amber-200') ?>">
+                                    <?= htmlspecialchars($esSt) ?>
                                 </span>
                             </td>
-                            <td class="py-2 px-2.5 font-mono text-[10.5px] text-slate-600 whitespace-nowrap"><?= !empty($er['tgl_daftar']) ? date('d/m H:i:s', strtotime($er['tgl_daftar'])) . ' WIB' : date('d/m H:i:s') . ' WIB' ?></td>
+                            <td class="py-2 px-2.5 font-mono text-[10.5px] text-slate-600 whitespace-nowrap"><?= !empty($er['e_seal_ping_at']) ? date('d/m H:i:s', strtotime((string)$er['e_seal_ping_at'])) . ' WIB' : date('d/m H:i:s') . ' WIB' ?></td>
                             <td class="py-2 px-2.5 text-right whitespace-nowrap">
-                                <button type="button" onclick="remoteUnlockESeal('<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold cursor-pointer whitespace-nowrap">
-                                    Buka Kunci
-                                </button>
+                                <div class="inline-flex items-center justify-end gap-1">
+                                    <?php if ($esIsTamper): ?>
+                                        <button type="button" onclick="remoteEsealCmd('RESET_RESEAL', '<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[10.5px] font-bold cursor-pointer whitespace-nowrap">
+                                            Pasang Segel Ulang
+                                        </button>
+                                    <?php elseif ($esIsUnlock): ?>
+                                        <button type="button" onclick="remoteEsealCmd('LOCK', '<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg bg-amber-600 hover:bg-amber-700 text-white text-[10.5px] font-bold cursor-pointer whitespace-nowrap">
+                                            Kunci GPS
+                                        </button>
+                                    <?php else: ?>
+                                        <button type="button" onclick="remoteEsealCmd('UNLOCK', '<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2.5 py-1 rounded-lg <?= $esCanUnlock ? 'bg-[#0170b9] hover:bg-[#004b87] text-white' : 'bg-slate-200 hover:bg-slate-300 text-slate-700' ?> text-[10.5px] font-bold cursor-pointer whitespace-nowrap" title="<?= $esCanUnlock ? 'SPPB sudah terbit — izinkan buka segel elektronik' : 'Belum SPPB: klik untuk verifikasi aturan interlock Bea Cukai' ?>">
+                                            Buka Segel
+                                        </button>
+                                        <button type="button" onclick="remoteEsealCmd('TAMPER', '<?= htmlspecialchars($er['e_seal_id'], ENT_QUOTES) ?>', '<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>', this)" class="px-2 py-1 rounded-lg bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 text-[10.5px] font-bold cursor-pointer whitespace-nowrap" title="Uji sensor kawat putus / keluar geofence -> otomatis kunci Jalur Merah">
+                                            Uji Kawat Putus
+                                        </button>
+                                    <?php endif; ?>
+                                    <button type="button" onclick="printCurrentEsealReport('<?= htmlspecialchars($er['no_kontainer'], ENT_QUOTES) ?>')" class="px-2 py-1 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-700 text-[10.5px] font-bold cursor-pointer whitespace-nowrap" title="Cetak Berita Acara E-Seal A4">
+                                        BAP
+                                    </button>
+                                </div>
                             </td>
                         </tr>
                         <?php endforeach; endif; ?>
@@ -1155,64 +1233,60 @@ function setCustomsBtnBusy(btn, busy, busyHtml) {
     }
 }
 
-async function remoteUnlockESeal(sealId, containerNo, btnEl = null) {
-    const ok = window.cidpConfirm
-        ? await window.cidpConfirm({
-            title: 'Buka Kunci Smart GPS E-Seal',
-            target: sealId + ' • ' + containerNo,
-            message: 'Verifikasi kontainer sudah berada di Geofence CIDP dan buka segel elektronik?',
-            confirmText: 'Ya, Buka Segel',
-            cancelText: 'Batal',
+async function remoteEsealCmd(command, sealId, containerNo, btnEl = null) {
+    const cfgMap = {
+        UNLOCK: {
+            title: 'Buka Segel Smart GPS E-Seal (SPPB)',
+            msg: 'Verifikasi kontainer berada di Geofence CIDP dan buka kunci E-Seal? (Syarat Bea Cukai: SPPB / NPE harus sudah terbit).',
+            yes: 'Ya, Buka Segel',
+            tone: 'primary'
+        },
+        LOCK: {
+            title: 'Kunci Ulang Smart GPS E-Seal',
+            msg: 'Aktifkan kembali penguncian GPS E-Seal JT701 untuk pengawasan koridor pabean?',
+            yes: 'Ya, Kunci GPS',
             tone: 'warning'
-        })
-        : true;
-    if (!ok) return;
-    setCustomsBtnBusy(btnEl, true, '<i class="fa-solid fa-spinner fa-spin"></i> Membuka...');
-    try {
-        const res = await fetch('api/ingest_event.php', {
-            method: 'POST',
-            credentials: 'same-origin',
-            headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify({
-                event_type: 'ESEAL_TELEMETRY',
-                source_device: 'JT701-GATEWAY',
-                defer_twin_refresh: true,
-                payload: { container_number: containerNo, seal_id: sealId, wire_status: 'UNLOCKED', geofence_ok: true }
-            })
-        });
-        const data = await res.json();
-        syncEsealRowVisual(containerNo, 'UNLOCKED', sealId);
-        if (window.cidpToast) {
-            window.cidpToast('E-Seal Dibuka (' + sealId + ')', data.decision_summary?.reason || 'Segel elektronik kini berstatus UNLOCKED.', 'success');
+        },
+        TAMPER: {
+            title: 'Uji Alarm Kawat Putus / Deviasi Geofence',
+            msg: 'Kirim sinyal alarm kawat putus E-Seal ke sistem? Kontainer akan otomatis dikunci ke JALUR MERAH (RED_LANE_CHECK) & notifikasi Bea Cukai aktif.',
+            yes: 'Ya, Picu Alarm Tamper',
+            tone: 'danger'
+        },
+        RESET_RESEAL: {
+            title: 'Pasang Segel Ulang & Cabut Alarm Tamper',
+            msg: 'Konfirmasi pemeriksaan fisik segel selesai dan pasang ulang Smart E-Seal baru (JT701)? Alarm merah Bea Cukai akan dicabut.',
+            yes: 'Ya, Pasang Segel Ulang',
+            tone: 'primary'
         }
-    } catch (e) {
-        if (window.cidpToast) window.cidpToast('Gangguan Koneksi', e?.message || 'Gagal membuka kunci E-Seal.', 'error');
-    } finally {
-        setCustomsBtnBusy(btnEl, false);
-    }
+    };
+    const c = cfgMap[command] || cfgMap.UNLOCK;
+    return window.cidpTriggerAction({
+        title: c.title,
+        target: sealId + ' • ' + containerNo,
+        message: c.msg,
+        confirmText: c.yes,
+        cancelText: 'Batal',
+        tone: c.tone,
+        btn: btnEl,
+        payload: {
+            action: 'eseal_control',
+            command: command,
+            seal_id: sealId,
+            container_number: containerNo
+        }
+    });
+}
+
+function remoteUnlockESeal(sealId, containerNo, btnEl = null) {
+    return remoteEsealCmd('UNLOCK', sealId, containerNo, btnEl);
 }
 
 window.__cidpLastEsealReport = null;
 
-window.printCurrentEsealReport = function() {
-    const targetCtr = document.getElementById('xrayContainerSelect')?.value || customsData[0]?.no_kontainer || '<?= htmlspecialchars($defaultXrayCtr, ENT_QUOTES) ?>';
-    const rep = (window.__cidpLastEsealReport && window.__cidpLastEsealReport.container_number === targetCtr)
-        ? window.__cidpLastEsealReport
-        : {
-            container_number: targetCtr,
-            seal_id: 'JT701-ID-8821',
-            wire_status: 'INTACT',
-            geofence_ok: true,
-            verdict: 'ESEAL_GEOFENCE_VERIFIED',
-            reason: 'Ping GPS koridor aman; kawat segel elektronis JT701-ID-8821 terverifikasi utuh (INTACT).',
-            next_action: 'Kontainer siap melalui gerbang atau proses kepabeanan reguler.',
-            timestamp: new Date().toLocaleString('id-ID')
-        };
-    if (typeof CIDPPrint !== 'undefined' && typeof CIDPPrint.printESealTamperReport === 'function') {
-        CIDPPrint.printESealTamperReport(rep);
-    } else {
-        window.open('document.php?type=eseal_bap&container=' + encodeURIComponent(targetCtr), '_blank');
-    }
+window.printCurrentEsealReport = function(ctrParam = '') {
+    const targetCtr = ctrParam || document.getElementById('xrayContainerSelect')?.value || customsData[0]?.no_kontainer || '<?= htmlspecialchars($defaultXrayCtr, ENT_QUOTES) ?>';
+    window.open('document.php?type=eseal_bap&container=' + encodeURIComponent(targetCtr), '_blank');
 };
 
 function closeModal(id) { document.getElementById(id)?.classList.add('hidden'); }

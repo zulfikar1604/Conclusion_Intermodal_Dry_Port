@@ -11,10 +11,13 @@
  * action=dlq             -> daftar Dead Letter Queue
  * action=dlq_resolve|dlq_discard (id)
  */
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-cache, no-store, must-revalidate');
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store, must-revalidate');
+}
 
 require_once __DIR__ . '/../config/rbac.php';
+if (function_exists('cidp_current_role')) { cidp_current_role(); }
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
@@ -116,6 +119,9 @@ try {
     switch ($action) {
 
         case 'status':
+            if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+                cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+            }
             $odooMeta = cidp_odoo_get_sync_meta();
             $odooFailed = 0;
             try {
@@ -126,29 +132,38 @@ try {
                 'outside_scheduled' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY')")->fetchColumn(),
                 'arrived' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='ARRIVED'")->fetchColumn(),
                 'containers_in_yard' => (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status='in_yard'")->fetchColumn(),
+                'pickup_fifo_count' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE job_type='pick_up' AND COALESCE(cargo_type,'') <> 'lcl' AND status='SCHEDULED' AND COALESCE(gate_scan_locked,0) = 0")->fetchColumn(),
                 'dlq_open' => (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status='QUARANTINED'")->fetchColumn(),
                 'dlq_buffered' => (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status='BUFFERED'")->fetchColumn(),
                 'anomaly_total' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''")->fetchColumn(),
                 'hold_anomaly_count' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='HOLD_ANOMALY'")->fetchColumn(),
                 'rejected_count' => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='REJECTED'")->fetchColumn(),
                 'events_logged' => (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn(),
+                'net_sim_mode' => cidp_get_network_sim_mode($pdo),
                 'bcp' => cidp_get_bcp_state($pdo),
                 'odoo_meta' => $odooMeta,
                 'odoo_failed_count' => $odooFailed,
             ]);
 
         case 'list':
+            if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+                cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+            }
             $st = strtoupper($_GET['status'] ?? 'SCHEDULED');
             if ($st === 'ALL') {
                 $where = '';
             } elseif ($st === 'ANOMALY') {
                 $where = " WHERE anomaly_code IS NOT NULL AND anomaly_code <> ''";
+            } elseif ($st === 'PICKUP_FIFO') {
+                $where = " WHERE job_type = 'pick_up' AND COALESCE(cargo_type, '') <> 'lcl' AND status IN ('SCHEDULED','ARRIVED')";
+            } elseif ($st === 'REEFER') {
+                $where = " WHERE LOWER(COALESCE(cargo_type, '')) = 'reefer'";
             } elseif ($st === 'SCHEDULED') {
                 $where = " WHERE status IN ('SCHEDULED','HOLD_ANOMALY')";
             } else {
                 $where = " WHERE status = " . $pdo->quote($st);
             }
-            $sql = "SELECT * FROM preadvice" . $where . " ORDER BY (status = 'HOLD_ANOMALY') DESC, id ASC";
+            $sql = "SELECT * FROM preadvice" . $where . " ORDER BY (status = 'HOLD_ANOMALY') DESC, (job_type = 'pick_up' AND status = 'SCHEDULED') DESC, id ASC";
             $rows = $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
             $apptsByCtr = [];
             try {
@@ -174,6 +189,7 @@ try {
             out(['success' => true, 'count' => count($rows), 'data' => $rows]);
 
         case 'register':
+            cidp_enforce_api_capability('integration_ops', 'Registrasi Pre-Advice Gate');
             if ($_SERVER['REQUEST_METHOD'] !== 'POST') out(['success' => false, 'error' => 'Gunakan POST.'], 405);
             $in = json_decode(file_get_contents('php://input'), true) ?: $_POST;
             $plate = strtoupper(trim($in['truck_plate'] ?? ''));
@@ -223,6 +239,7 @@ try {
             out(['success' => true, 'document_type' => 'EDI-940-PREADVICE-MANIFEST', 'exported_at' => date('c'), 'count' => count($rows), 'items' => $rows]);
 
         case 'import_json':
+            cidp_enforce_api_capability('integration_ops', 'Impor Pre-Advice JSON');
             $raw = file_get_contents('php://input');
             $parsed = @json_decode($raw, true);
             $items = $parsed['items'] ?? (is_array($parsed) ? $parsed : []);
@@ -282,9 +299,17 @@ try {
                 $dr['sop_resolve']   = $meta['sop_resolve'] ?? 'Verifikasi Koreksi Dokumen / Otorisasi Supervisor & Proses Ulang Transaksi.';
             }
             unset($dr);
-            out(['success' => true, 'count' => count($rows), 'data' => $rows, 'bcp' => cidp_get_bcp_state($pdo), 'odoo_meta' => cidp_odoo_get_sync_meta()]);
+            out([
+                'success' => true,
+                'count' => count($rows),
+                'data' => $rows,
+                'net_sim_mode' => cidp_get_network_sim_mode($pdo),
+                'bcp' => cidp_get_bcp_state($pdo),
+                'odoo_meta' => cidp_odoo_get_sync_meta()
+            ]);
 
         case 'dlq_retry':
+            cidp_enforce_api_capability('integration_ops', 'Coba Ulang Antrean DLQ/Buffer');
             $in = json_decode(file_get_contents('php://input'), true) ?: array_merge($_GET, $_POST);
             $dlqId = (int)($in['id'] ?? 0);
             $retryAll = !empty($in['all']);
@@ -293,20 +318,26 @@ try {
                 $odooSync = cidp_odoo_sync_pending_queue($pdo, 20);
                 $bufRows = $pdo->query("SELECT * FROM integration_dlq WHERE status = 'BUFFERED' AND event_type <> 'ODOO_INVOICE_SYNC' ORDER BY id ASC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
                 $bufOk = 0;
+                $bufFail = 0;
                 foreach ($bufRows as $br) {
-                    $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = 'Diproses ulang via Coba Ulang Massal Integrasi.', resolved_at = NOW() WHERE id = ?")
-                        ->execute([$br['id']]);
-                    $bufOk++;
+                    $rp = cidp_replay_dlq_buffered_row($pdo, $br);
+                    if (!empty($rp['ok'])) {
+                        $bufOk++;
+                    } else {
+                        $bufFail++;
+                    }
                 }
+                cidp_invalidate_live_twin_cache();
                 cidp_record_event($pdo, 'INTEGRATION_RETRY_ALL', '-', [
                     'actor_role' => 'Tim Integrasi / ERP',
-                    'notes' => "Coba ulang massal: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} antrean buffer dipulihkan.",
+                    'notes' => "Coba ulang massal: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} buffer diputar ulang sukses" . ($bufFail > 0 ? ", {$bufFail} gagal." : '.'),
                 ]);
                 out([
-                    'success' => true,
+                    'success' => ($bufFail === 0),
                     'odoo_sync' => $odooSync,
                     'buffer_resolved' => $bufOk,
-                    'message' => "Coba ulang selesai: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} antrean buffer dipulihkan." . (!empty($odooSync['error']) ? " Catatan: {$odooSync['error']}" : ''),
+                    'buffer_failed' => $bufFail,
+                    'message' => "Coba ulang selesai: {$odooSync['pushed']} faktur Odoo tersinkron, {$bufOk} antrean buffer diputar ulang & dipulihkan" . ($bufFail > 0 ? " ({$bufFail} gagal)." : '.') . (!empty($odooSync['error']) ? " Catatan: {$odooSync['error']}" : ''),
                 ]);
             }
 
@@ -320,34 +351,13 @@ try {
                 out(['success' => false, 'message' => "Item DLQ #{$dlqId} tidak ditemukan."], 404);
             }
 
-            if (($dRow['event_type'] ?? '') === 'ODOO_INVOICE_SYNC') {
-                $pJson = @json_decode((string)($dRow['payload_json'] ?? ''), true) ?: [];
-                $invNo = (string)($pJson['invoice_number'] ?? '');
-                if ($invNo === '' && preg_match('/ODOO-SYNC-(.+)$/', (string)$dRow['event_id'], $mInv)) {
-                    $invNo = $mInv[1];
+            if (($dRow['event_type'] ?? '') === 'ODOO_INVOICE_SYNC' || ($dRow['status'] ?? '') === 'BUFFERED') {
+                $rp = cidp_replay_dlq_buffered_row($pdo, $dRow);
+                cidp_invalidate_live_twin_cache();
+                if (!empty($rp['ok'])) {
+                    out(['success' => true, 'replay' => $rp, 'message' => $rp['message'] ?? "Item #{$dlqId} berhasil diputar ulang!"]);
                 }
-                $pushRes = $invNo !== '' ? cidp_odoo_push_invoice($pdo, $invNo) : ['ok' => false, 'error' => 'Nomor invoice tidak ditemukan pada payload.'];
-                if ($pushRes['ok']) {
-                    $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_ODOO_SYNCED', resolution_notes = ?, resolved_at = NOW() WHERE id = ?")
-                        ->execute(["Berhasil dikirim ulang ke Odoo ({$pushRes['odoo_move_name']}).", $dlqId]);
-                    cidp_record_event($pdo, 'ODOO_RETRY_SUCCESS', (string)($dRow['container_number'] ?: '-'), [
-                        'actor_role' => 'Tim Integrasi / ERP',
-                        'notes' => "Retry sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']}).",
-                    ]);
-                    out(['success' => true, 'message' => "Sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']})!"]);
-                } else {
-                    $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1, reason = ? WHERE id = ?")
-                        ->execute([$pushRes['error'], $dlqId]);
-                    out(['success' => false, 'message' => "Retry Odoo gagal: " . $pushRes['error']]);
-                }
-            } elseif (($dRow['status'] ?? '') === 'BUFFERED') {
-                $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = 'Transaksi buffer dikirim ulang dan diproses sukses.', resolved_at = NOW() WHERE id = ?")
-                    ->execute([$dlqId]);
-                cidp_record_event($pdo, 'DLQ_RETRY_RESOLVED', (string)($dRow['container_number'] ?: '-'), [
-                    'actor_role' => 'Tim Integrasi / ERP',
-                    'notes' => "Event buffer #{$dlqId} ({$dRow['event_type']}) berhasil diproses ulang.",
-                ]);
-                out(['success' => true, 'message' => "Event buffer #{$dlqId} ({$dRow['event_type']}) berhasil dipulihkan dan diproses!"]);
+                out(['success' => false, 'replay' => $rp, 'message' => "Coba ulang #{$dlqId} belum berhasil: " . ($rp['error'] ?? 'Unknown')]);
             } else {
                 $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1 WHERE id = ?")->execute([$dlqId]);
                 out([
@@ -359,6 +369,7 @@ try {
         case 'dlq_resolve':
         case 'dlq_discard':
         case 'handle_anomaly':
+            cidp_enforce_api_capability('integration_ops', 'Resolusi SOP Anomali & DLQ');
             $in = json_decode(file_get_contents('php://input'), true) ?: array_merge($_GET, $_POST);
             $dlqId = (int)($in['id'] ?? ($in['dlq_id'] ?? 0));
             $pgCode = trim((string)($in['pre_gate_code'] ?? ''));
@@ -387,20 +398,31 @@ try {
                 }
             }
 
+            $dlqReasonStr = (string)($dlqRow['reason'] ?? '');
+            if ($anomCode === '' && preg_match('/^\[OAUTH_SECURITY:([^\]]+)\]/', $dlqReasonStr, $mOauth)) {
+                $anomCode = strtoupper($mOauth[1]);
+            }
+            $isSecurityOrNetFault = in_array($anomCode, [
+                'HMAC_SIGNATURE_MISMATCH', 'INSUFFICIENT_SCOPE', 'INVALID_TOKEN', 'MISSING_TOKEN',
+                'GATEWAY_TIMEOUT_504', 'IDEMPOTENT_BLOCKED', 'RATE_LIMIT_SURGE', 'UNREGISTERED_TRUCK_REJECT'
+            ], true) || strpos($dlqReasonStr, '[OAUTH_SECURITY:') === 0;
+
             // Cari baris preadvice terkait
             $pre = null;
-            if ($pgCode !== '') {
-                $qp = $pdo->prepare("SELECT * FROM preadvice WHERE pre_gate_code = ? LIMIT 1");
-                $qp->execute([$pgCode]);
-                $pre = $qp->fetch(PDO::FETCH_ASSOC);
-            } elseif ($cNo !== '') {
-                $qp = $pdo->prepare("SELECT * FROM preadvice WHERE container_number = ? ORDER BY id DESC LIMIT 1");
-                $qp->execute([$cNo]);
-                $pre = $qp->fetch(PDO::FETCH_ASSOC);
-            } elseif ($anomCode !== '' && $anomCode !== 'GATE_OUT_INTERLOCK_BLOCK' && $anomCode !== 'UNREGISTERED_TRUCK_REJECT') {
-                $qp = $pdo->prepare("SELECT * FROM preadvice WHERE anomaly_code = ? ORDER BY (status='HOLD_ANOMALY') DESC, id ASC LIMIT 1");
-                $qp->execute([$anomCode]);
-                $pre = $qp->fetch(PDO::FETCH_ASSOC);
+            if (!$isSecurityOrNetFault) {
+                if ($pgCode !== '') {
+                    $qp = $pdo->prepare("SELECT * FROM preadvice WHERE pre_gate_code = ? LIMIT 1");
+                    $qp->execute([$pgCode]);
+                    $pre = $qp->fetch(PDO::FETCH_ASSOC);
+                } elseif ($cNo !== '') {
+                    $qp = $pdo->prepare("SELECT * FROM preadvice WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+                    $qp->execute([$cNo]);
+                    $pre = $qp->fetch(PDO::FETCH_ASSOC);
+                } elseif ($anomCode !== '' && $anomCode !== 'GATE_OUT_INTERLOCK_BLOCK' && $anomCode !== 'UNREGISTERED_TRUCK_REJECT') {
+                    $qp = $pdo->prepare("SELECT * FROM preadvice WHERE anomaly_code = ? ORDER BY (status='HOLD_ANOMALY') DESC, id ASC LIMIT 1");
+                    $qp->execute([$anomCode]);
+                    $pre = $qp->fetch(PDO::FETCH_ASSOC);
+                }
             }
 
             if ($pre) {
@@ -408,12 +430,14 @@ try {
                 if ($cNo === '') $cNo = $pre['container_number'];
                 if ($anomCode === '' && !empty($pre['anomaly_code'])) $anomCode = $pre['anomaly_code'];
             }
-            $plate = $pre['truck_plate'] ?? ($dlqRow['truck_plate'] ?? ($in['truck_plate'] ?? 'B 9001 KFA'));
+            $plate = $pre['truck_plate'] ?? ($dlqRow['truck_plate'] ?? ($in['truck_plate'] ?? ($isSecurityOrNetFault ? '-' : 'B 9001 KFA')));
             $meta = cidp_get_anomaly_meta($anomCode) ?: [
                 'anomaly_code'  => $anomCode ?: 'OPERATIONAL_EXCEPTION',
-                'anomaly_title' => $pre['anomaly_title'] ?? 'Anomali Validasi Operasional & Dokumen',
-                'sop_reject'    => 'Tolak Akses & Putar Balik Truk via Jalur Darurat Gate.',
-                'sop_resolve'   => 'Koreksi Data / Otorisasi Supervisor & Lanjutkan Siklus Operasional.'
+                'anomaly_title' => $pre['anomaly_title'] ?? ($isSecurityOrNetFault ? 'Insiden Keamanan API / Gangguan Transmisi Jaringan' : 'Anomali Validasi Operasional & Dokumen'),
+                'sop_reject'    => 'Tolak Transaksi & Terbitkan Berita Acara Penolakan (Quarantine).',
+                'sop_resolve'   => $isSecurityOrNetFault
+                    ? 'Audit Tanda Tangan HMAC/Token/Gateway oleh Supervisor IT & Tutup Insiden DLQ.'
+                    : 'Koreksi Data / Otorisasi Supervisor & Lanjutkan Siklus Operasional.'
             ];
 
             $runLocalIngest = function (string $evType, array $payload, string $src = 'SOP-RESOLUTION-DESK') {
@@ -443,11 +467,34 @@ try {
                     $pdo->prepare("UPDATE preadvice SET status = 'REJECTED', gate_scan_locked = 1, resolution_status = 'REJECTED_TURNBACK', resolution_notes = ?, ba_number = ?, action_recorded_at = NOW() WHERE id = ?")
                         ->execute([$resNotes, $baNo, $pre['id']]);
                 }
-                if ($plate !== '') {
-                    $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_time = NOW() WHERE license_plate = ?")->execute([$plate]);
+                $isGateArrivalReject = in_array($anomCode, [
+                    'DOC_DO_EXPIRED', 'CONTAINER_MISMATCH', 'OCR_CHECKDIGIT_ERROR',
+                    'SEAL_TAMPERED', 'VGM_OVERWEIGHT', 'UNREGISTERED_TRUCK_REJECT'
+                ], true);
+                if ($plate !== '' && ($pre || $isGateArrivalReject)) {
+                    $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_time = NOW() WHERE license_plate = ? AND status <> 'in_yard'")->execute([$plate]);
                 }
-                if ($cNo !== '' && $anomCode !== 'GATE_OUT_INTERLOCK_BLOCK') {
-                    $pdo->prepare("UPDATE containers SET status = 'expected', block = 'OUTSIDE', bay = NULL, row = NULL, tier = NULL WHERE container_number = ?")->execute([$cNo]);
+                if ($cNo !== '' && $isGateArrivalReject) {
+                    $pdo->prepare("UPDATE containers SET status = 'expected', block = 'OUTSIDE', bay = NULL, row = NULL, tier = NULL WHERE container_number = ? AND status <> 'in_yard'")->execute([$cNo]);
+                }
+
+                if ($cNo !== '' && $anomCode === 'GATE_OUT_INTERLOCK_BLOCK') {
+                    $pjRaw = $dlqRow['payload_json'] ?? '';
+                    if ($pjRaw === '') {
+                        $qPj = $pdo->prepare("SELECT payload_json FROM integration_dlq WHERE container_number = ? AND anomaly_code = 'GATE_OUT_INTERLOCK_BLOCK' ORDER BY id DESC LIMIT 1");
+                        $qPj->execute([$cNo]);
+                        $pjRaw = (string)($qPj->fetchColumn() ?: '');
+                    }
+                    if ($pjRaw !== '') {
+                        $origDlqPayload = @json_decode($pjRaw, true);
+                        $prevCust = strtoupper(trim((string)($origDlqPayload['payload']['sim_prev_customs_status'] ?? ($origDlqPayload['sim_prev_customs_status'] ?? ''))));
+                        if ($prevCust !== '') {
+                            $pdo->prepare("UPDATE containers SET customs_status = ? WHERE container_number = ?")->execute([$prevCust, $cNo]);
+                            if (function_exists('cidp_recompute_container_holds')) {
+                                cidp_recompute_container_holds($pdo, $cNo);
+                            }
+                        }
+                    }
                 }
 
                 if ($dlqId > 0) {
@@ -503,7 +550,7 @@ try {
             $resNotes = $customNotes !== '' ? $customNotes : $meta['sop_resolve'];
             $resumeRes = null;
 
-            if ($pre) {
+            if ($pre && !$isSecurityOrNetFault) {
                 $newPreStatus = ($pre['status'] === 'HOLD_ANOMALY' || $pre['status'] === 'REJECTED') ? 'SCHEDULED' : $pre['status'];
                 $pdo->prepare("UPDATE preadvice SET status = ?, resolution_status = 'OVERRIDDEN_APPROVED', resolution_notes = ?, ba_number = ?, action_recorded_at = NOW() WHERE id = ?")
                     ->execute([$newPreStatus, $resNotes, $baNo, $pre['id']]);
@@ -583,7 +630,7 @@ try {
                 $runLocalIngest('PAYMENT_SETTLED', ['container_number' => $cNo], 'BANK-MANDIRI-H2H');
                 $runLocalIngest('CUSTOMS_CEISA', ['container_number' => $cNo, 'customs_status' => 'SPPB_CLEARED', 'force_sppb_override' => true], 'DJBC-CEISA-H2H');
                 $resumeRes = $runLocalIngest('TRUCK_GATE_OUT', ['container_number' => $cNo], 'GATE-OUT-LANE-01');
-            } elseif ($pre && $pre['status'] !== 'ARRIVED') {
+            } elseif ($pre && !$isSecurityOrNetFault && $pre['status'] !== 'ARRIVED') {
                 $resumeRes = $runLocalIngest('TRUCK_GATE_ARRIVAL', [
                     'pre_gate_code'    => $pre['pre_gate_code'],
                     'truck_plate'      => $pre['truck_plate'],
@@ -647,6 +694,7 @@ try {
             out(cidp_build_integration_bundle($pdo, (string)($_GET['status'] ?? 'ALL'), (string)($_GET['dlq_filter'] ?? 'ACTIVE')));
 
         case 'bcp_toggle':
+            cidp_enforce_api_capability('integration_ops', 'Ubah Mode Kontingensi BCP');
             $cur = cidp_get_bcp_state($pdo);
             $modeParam = strtolower(trim((string)($_GET['mode'] ?? ($_POST['mode'] ?? ''))));
             if ($modeParam === 'failover' || $modeParam === 'buffer') {
@@ -667,62 +715,9 @@ try {
             out(['success' => true, 'bcp' => cidp_get_bcp_state($pdo), 'message' => $reason]);
 
         case 'bcp_flush':
-            $t0 = microtime(true);
-            cidp_set_bcp_state(false, 'Primary pulih & antrean Edge Buffer sedang disinkronkan ulang (Zero Data Loss).');
-            $bufRows = $pdo->query("SELECT * FROM integration_dlq WHERE status = 'BUFFERED' ORDER BY id ASC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
-            $resolved = 0; $failed = 0; $details = [];
-            foreach ($bufRows as $br) {
-                $orig = @json_decode((string)$br['payload_json'], true) ?: [];
-                $evType = strtoupper((string)($br['event_type'] ?: ($orig['event_type'] ?? 'EQUIPMENT_MOVE')));
-                $evPayload = $orig['payload'] ?? $orig;
-                if (!is_array($evPayload)) $evPayload = [];
-                $env = oauth_build_signed_envelope($evType, $evPayload);
-                $_POST = [
-                    'event_id'         => $br['event_id'] ?: ('RPL-' . $br['id'] . '-' . date('His')),
-                    'source_device'    => $br['source_device'] ?: 'EDGE-BCP-REPLAY',
-                    'event_type'       => $evType,
-                    'bearer_token'     => $env['bearer_token'],
-                    'signature_hmac'   => $env['signature_hmac'],
-                    'enforce_security' => true,
-                    'bcp_replay'       => true,
-                    'payload'          => $evPayload
-                ];
-                ob_start();
-                include __DIR__ . '/ingest_event.php';
-                $rawOut = ob_get_clean();
-                http_response_code(200);
-                $res = @json_decode($rawOut, true);
-                if (!empty($res['success'])) {
-                    $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolved_at = NOW() WHERE id = ?")->execute([$br['id']]);
-                    $resolved++;
-                    $details[] = ['dlq_id' => (int)$br['id'], 'event_id' => $br['event_id'], 'event_type' => $evType, 'status' => 'RESOLVED'];
-                } else {
-                    $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1 WHERE id = ?")->execute([$br['id']]);
-                    $failed++;
-                    $details[] = ['dlq_id' => (int)$br['id'], 'event_id' => $br['event_id'], 'event_type' => $evType, 'status' => 'RETRY_FAILED', 'error' => $res['error'] ?? 'Unknown'];
-                }
-            }
-            $elapsedMs = round((microtime(true) - $t0) * 1000, 1);
-            if ($resolved > 0) {
-                try {
-                    $pdo->prepare("INSERT INTO yard_events (event_type, operator_name, notes, created_at) VALUES ('BCP_BUFFER_FLUSH', 'BCP Recovery Engine', ?, NOW())")
-                        ->execute(["Flush Edge Buffer selesai: {$resolved} transaksi dipulihkan penuh (RPO=0) dalam {$elapsedMs} ms."]);
-                } catch (Throwable $e) {}
-            }
-            cidp_invalidate_live_twin_cache();
-            out([
-                'success' => true,
-                'replayed' => count($bufRows),
-                'resolved' => $resolved,
-                'failed' => $failed,
-                'elapsed_ms' => $elapsedMs,
-                'rpo_seconds' => 0,
-                'bcp' => cidp_get_bcp_state($pdo),
-                'details' => $details,
-                'message' => $resolved > 0
-                    ? "{$resolved} event dari Edge Store-and-Forward Buffer berhasil dipulihkan (RPO = 0 dalam {$elapsedMs} ms)."
-                    : 'Antrean Edge Buffer sudah bersih (0 event tertunda).'
-            ]);
+            cidp_enforce_api_capability('integration_ops', 'Flush Edge Store-and-Forward Buffer BCP');
+            $flushRes = cidp_flush_bcp_buffer_all($pdo, 'BCP Recovery Engine');
+            out($flushRes);
 
         default:
             out(['success' => false, 'error' => 'Aksi tidak dikenal.'], 400);

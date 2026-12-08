@@ -15,8 +15,8 @@ Dokumen ini menjadi **satu-satunya acuan angka, tarif, kapasitas, dan data conto
 | Lajur gerbang (Gate) | **6 Masuk (IN-01..06) / 4 Keluar (OUT-01..04)** | Asumsi demo pembagian jalur pada halaman Gate |
 | Kapasitas jembatan timbang | **80 Ton** (rentang validasi ekspor VGM **3.000 – 38.000 kg**) | Asumsi demo validasi berat kontainer |
 | Gudang konsolidasi (CFS LCL) | **5 Pintu Rampa langsung (D1–D5)** *(tanpa layout rak bertumpuk)* | Asumsi demo operasional CFS bongkar/ambil langsung |
-| Area pendingin (Reefer) | **300 plug (kapasitas desain skenario)** | Asumsi demo pada KPI dashboard |
-| Stok awal siklus demo | **135 kontainer** (112 Pre-Gate + 18 Empty Depot + 5 Aktif Yard) | Data contoh terstruktur yang berputar ulang otomatis |
+| Area pendingin (Reefer) | **300 plug (kapasitas desain skenario)** | Dapat dikonfigurasi di Pengaturan Tab `Fasilitas & SLA` -> tersinkron ke KPI Dashboard |
+| Baseline Reset Demo Penuh | **200 Pre-Advice** (`PG-001`..`PG-200`) (`seed_200_pregate`) + **5 jadwal KA** (`scheduled`) + **6 Release Order Empty** + **15 MHE idle** | Mencakup seluruh 12 kategori proses (50 Impor Dry Truk, 45 Ekspor Dry Truk, 15 Impor KA, 15 Ekspor KA, 15 LCL Impor, 10 LCL Ekspor, 12 Reefer Impor, 8 Reefer Ekspor, 6 DG Impor, 4 DG Ekspor, 15 Empty Return, 5 Reposisi Empty); truk penjemput FIFO (`PG-PU-...`) menyusul otomatis saat kontainer di yard siap diambil |
 
 ---
 
@@ -59,5 +59,5 @@ Agar seluruh dokumen dan presentasi tidak menggunakan nomor yang berbeda-beda, g
 4. **Bea Cukai & D/O:** Status kepabeanan diproses (Jalur Hijau $\to$ **SPPB terbit**; bila Jalur Merah $\to$ ditahan untuk pemeriksaan fisik terlebih dahulu) dan pelayaran menerbitkan **D/O Released**.
 5. **Pembayaran (Billing):** Biaya handling, timbang, dan penumpukan (bila melewati *free time* 5 hari) dilunasi.
 6. **Keluar Terminal (Truk Penjemput / Kereta Rel):**
-   - *Untuk Impor:* Truk penjemput `B 9104 KLR` masuk membawa *chassis* kosong $\to$ alat berat menaikkan kontainer (*Lift-On*) $\to$ Gate-Out diizinkan karena **SPPB + D/O + Tagihan Lunas** telah terpenuhi.
+   - Untuk Impor: Truk penjemput `B 9104 KLR` masuk membawa chassis kosong -> alat berat menaikkan kontainer (Lift-On) -> Gate-Out diizinkan karena **SPPB + D/O + Tagihan Lunas** telah terpenuhi serta petugas menekan `Setujui Keluar` (lalu `Scan Out`).
    - *Untuk Ekspor:* Kontainer dimuat ke manifest kereta api menuju pelabuhan laut, bukan dijemput truk keluar gerbang.

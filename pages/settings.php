@@ -16,7 +16,14 @@ if (isset($pdo) && $pdo instanceof PDO) {
 $sys_th = isset($pdo) ? cidp_get_thresholds($pdo) : [
     'vgm_tolerance_pct' => 5.0, 'vgm_max_gross_kg' => 35000.0, 'anpr_min_confidence' => 85,
     'reefer_max_deviation_c' => 2.0, 'reefer_thermal_trip_c' => 85.0, 'free_dwell_days' => 3,
-    'rail_expected_axles' => 126, 'ats_switch_max_sec' => 10.0, 'vgm_zero_offset_kg' => 0.0
+    'rail_expected_axles' => 126, 'ats_switch_max_sec' => 10.0, 'vgm_zero_offset_kg' => 0.0,
+    'total_area_ha' => 35.0, 'yard_capacity_teus' => 12500, 'reefer_plugs_total' => 300,
+    'cfs_area_m2' => 4000, 'empty_capacity_teus' => 2500, 'annual_target_teus' => 250000,
+    'target_truck_tat_min' => 25,
+    'terminal_name' => 'Conclusion Intermodal Dry Port (CIDP)',
+    'operator_company' => 'PT Multi Terminal Indonesia (MTI) / Pelindo Group',
+    'terminal_corridor' => 'Cikarang Logistik Koridor Timur Jakarta (Jababeka / EJIP / MM2100)',
+    'rail_length_label' => '2 x 450', 'gate_lanes_label' => '6 In / 4 Out'
 ];
 
 // Ambil info user yang sedang login dari session + katalog RBAC aktif
@@ -89,15 +96,37 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
             'msg'   => "Bahasa antarmuka sistem telah diperbarui ke <strong>{$lang_names[$selected_lang]}</strong>. Pengaturan ini tersimpan di sesi dan disinkronkan ke seluruh modul CIDP DPMS."
         ];
     } elseif ($action === 'save_terminal_params') {
-        $terminal_name = trim($_POST['terminal_name'] ?? 'Conclusion Intermodal Dry Port (CIDP)');
-        $dwell_target  = max(1, (int)round(floatval($_POST['target_dwell'] ?? 3)));
-        $reefer_plugs  = intval($_POST['reefer_plugs'] ?? 300);
-        $hotspot_limit = floatval($_POST['reefer_hotspot_threshold'] ?? 85.0);
-        $vgm_tol_pct   = max(0.5, floatval($_POST['vgm_tolerance_pct'] ?? 5.0));
+        $terminal_name   = trim($_POST['terminal_name'] ?? 'Conclusion Intermodal Dry Port (CIDP)');
+        $operator_comp   = trim($_POST['operator_company'] ?? 'PT Multi Terminal Indonesia (MTI) / Pelindo Group');
+        $corridor_txt    = trim($_POST['terminal_corridor'] ?? 'Cikarang Logistik Koridor Timur Jakarta (Jababeka / EJIP / MM2100)');
+        $total_area      = max(1.0, floatval($_POST['total_area'] ?? 35.0));
+        $yard_capacity   = max(100, intval($_POST['yard_capacity'] ?? 12500));
+        $reefer_plugs    = max(10, intval($_POST['reefer_plugs'] ?? 300));
+        $cfs_area        = max(100, intval($_POST['cfs_area'] ?? 4000));
+        $rail_length     = trim($_POST['rail_length'] ?? '2 x 450');
+        $empty_capacity  = max(100, intval($_POST['empty_capacity'] ?? 2500));
+        $gate_lanes      = trim($_POST['gate_lanes'] ?? '6 In / 4 Out');
+        $annual_target   = max(1000, intval($_POST['annual_target'] ?? 250000));
+        $dwell_target    = max(1, (int)round(floatval($_POST['target_dwell'] ?? 3)));
+        $target_tat      = max(5, intval($_POST['target_truck_tat'] ?? 25));
+        $hotspot_limit   = floatval($_POST['reefer_hotspot_threshold'] ?? 85.0);
+        $vgm_tol_pct     = max(0.5, floatval($_POST['vgm_tolerance_pct'] ?? 5.0));
 
         if (isset($pdo)) {
             $sys_th = cidp_save_thresholds($pdo, [
+                'terminal_name'         => $terminal_name,
+                'operator_company'      => $operator_comp,
+                'terminal_corridor'     => $corridor_txt,
+                'total_area_ha'         => $total_area,
+                'yard_capacity_teus'    => $yard_capacity,
+                'reefer_plugs_total'    => $reefer_plugs,
+                'cfs_area_m2'           => $cfs_area,
+                'rail_length_label'     => $rail_length,
+                'empty_capacity_teus'   => $empty_capacity,
+                'gate_lanes_label'      => $gate_lanes,
+                'annual_target_teus'    => $annual_target,
                 'free_dwell_days'       => $dwell_target,
+                'target_truck_tat_min'  => $target_tat,
                 'reefer_thermal_trip_c' => $hotspot_limit,
                 'vgm_tolerance_pct'     => $vgm_tol_pct,
             ]);
@@ -371,15 +400,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 <div class="grid grid-cols-1 md:grid-cols-3 gap-4 text-xs">
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Nama Fasilitas Terminal Pelabuhan Kering:</label>
-                        <input type="text" name="terminal_name" value="Conclusion Intermodal Dry Port (CIDP)" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-bold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
+                        <input type="text" name="terminal_name" value="<?= htmlspecialchars((string)$sys_th['terminal_name']) ?>" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-bold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Entitas Badan Usaha Pengelola:</label>
-                        <input type="text" name="operator_company" value="PT Multi Terminal Indonesia (MTI) / Pelindo Group" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-semibold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
+                        <input type="text" name="operator_company" value="<?= htmlspecialchars((string)$sys_th['operator_company']) ?>" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-semibold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Kawasan Industri &amp; Koridor Logistik:</label>
-                        <input type="text" name="terminal_corridor" value="Cikarang Logistik Koridor Timur Jakarta (Jababeka / EJIP / MM2100)" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-semibold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
+                        <input type="text" name="terminal_corridor" value="<?= htmlspecialchars((string)$sys_th['terminal_corridor']) ?>" class="w-full px-3 py-2 border border-gray-300 rounded-lg font-semibold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
                     </div>
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Koordinat Geografis UTM WGS84:</label>
@@ -411,7 +440,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Total Luas Lahan</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" step="0.1" name="total_area" value="35.0" class="w-20 font-black text-lg text-gray-900 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" step="0.1" name="total_area" value="<?= htmlspecialchars((string)$sys_th['total_area_ha']) ?>" class="w-20 font-black text-lg text-gray-900 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">Hektar</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">Rencana Master Plan Penuh</span>
@@ -420,7 +449,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Daya Tampung Yard Blok A-E</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" name="yard_capacity" value="12500" class="w-24 font-black text-lg text-blue-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" name="yard_capacity" value="<?= htmlspecialchars((string)$sys_th['yard_capacity_teus']) ?>" class="w-24 font-black text-lg text-blue-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">TEUs</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">5 Blok Lapangan Penumpukan</span>
@@ -429,7 +458,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Steker Pendingin Reefer</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" name="reefer_plugs" value="300" class="w-20 font-black text-lg text-cyan-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" name="reefer_plugs" value="<?= htmlspecialchars((string)$sys_th['reefer_plugs_total']) ?>" class="w-20 font-black text-lg text-cyan-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">Soket</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">Marechal 380V/32A (HW-23)</span>
@@ -438,7 +467,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Gudang Kargo LCL (CFS)</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" name="cfs_area" value="4000" class="w-24 font-black text-lg text-indigo-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" name="cfs_area" value="<?= htmlspecialchars((string)$sys_th['cfs_area_m2']) ?>" class="w-24 font-black text-lg text-indigo-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">m²</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">5 Pintu Rampa D1–D5 &bull; Lantai Staging (Tanpa Rak)</span>
@@ -447,7 +476,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Jalur Siding Kereta Api</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="text" name="rail_length" value="2 x 450" class="w-20 font-black text-lg text-amber-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="text" name="rail_length" value="<?= htmlspecialchars((string)$sys_th['rail_length_label']) ?>" class="w-20 font-black text-lg text-amber-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">Meter</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">Dual Track (2 &times; 30 Gerbong Impor/Ekspor)</span>
@@ -456,7 +485,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Depot Boks Kosong (Empty)</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" name="empty_capacity" value="2500" class="w-20 font-black text-lg text-gray-800 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" name="empty_capacity" value="<?= htmlspecialchars((string)$sys_th['empty_capacity_teus']) ?>" class="w-20 font-black text-lg text-gray-800 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">TEUs</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">Penumpukan hingga Tier 6</span>
@@ -465,7 +494,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Jalur Gerbang (Gate Lanes)</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="text" name="gate_lanes" value="6 In / 4 Out" class="w-28 font-black text-lg text-gray-800 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="text" name="gate_lanes" value="<?= htmlspecialchars((string)$sys_th['gate_lanes_label']) ?>" class="w-28 font-black text-lg text-gray-800 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">6 Lajur Gate-In (4 Timbang 80T) + 4 Gate-Out</span>
                     </div>
@@ -473,7 +502,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div class="bg-slate-50 p-3.5 rounded-xl border border-slate-200">
                         <span class="text-[10.5px] uppercase font-bold text-gray-400 block">Target Throughput Tahunan</span>
                         <div class="flex items-baseline space-x-1 mt-1">
-                            <input type="number" name="annual_target" value="250000" class="w-28 font-black text-lg text-emerald-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
+                            <input type="number" name="annual_target" value="<?= htmlspecialchars((string)$sys_th['annual_target_teus']) ?>" class="w-28 font-black text-lg text-emerald-700 bg-white border border-gray-300 rounded px-1.5 py-0.5">
                             <span class="font-bold text-gray-600">TEUs</span>
                         </div>
                         <span class="text-[10px] text-gray-500 mt-1 block">Kapasitas Maksimal Desain</span>
@@ -505,7 +534,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     <div>
                         <label class="block font-bold text-gray-700 mb-1">Target Turnaround Truk di Gate:</label>
                         <div class="flex">
-                            <input type="number" name="target_truck_tat" value="25" class="w-full px-3 py-2 border border-gray-300 rounded-l-lg font-bold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
+                            <input type="number" name="target_truck_tat" value="<?= htmlspecialchars((string)$sys_th['target_truck_tat_min']) ?>" class="w-full px-3 py-2 border border-gray-300 rounded-l-lg font-bold text-gray-800 bg-gray-50 focus:bg-white focus:ring-2 focus:ring-[#0170b9] outline-none">
                             <span class="bg-gray-100 border border-l-0 border-gray-300 px-3 py-2 text-gray-600 font-bold rounded-r-lg">Menit</span>
                         </div>
                         <span class="text-[10px] text-gray-400 mt-1 block">Gate In s/d Gate Out</span>

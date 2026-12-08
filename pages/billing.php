@@ -8,6 +8,7 @@
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
 require_once __DIR__ . '/../api/odoo_sync_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) {
@@ -47,8 +48,25 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
             $stmtEv->execute([$ctrRef, $totVal, $actorLabel, "Pelunasan faktur $inv_num sebesar " . formatRupiah($totVal) . " via $method. Syarat komersial pengeluaran gerbang telah terpenuhi."]);
 
             // Auto-push status pelunasan ke Odoo ERP & lepas blokir HOLD kontainer
-            if ($ctrRef !== '' && $ctrRef !== '-' && function_exists('cidp_recompute_container_holds')) {
-                cidp_recompute_container_holds($pdo, $ctrRef);
+            $isRailBillCtr = false;
+            $billCtrTrain  = 'KA 2519';
+            if ($ctrRef !== '' && $ctrRef !== '-') {
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $ctrRef);
+                }
+                $stBc = $pdo->prepare("SELECT flow_direction, departure_mode, assigned_train_code FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+                $stBc->execute([strtoupper($ctrRef)]);
+                if ($bcRow = $stBc->fetch(PDO::FETCH_ASSOC)) {
+                    $bDep = strtoupper(trim((string)($bcRow['departure_mode'] ?? '')));
+                    $bFlw = strtoupper(trim((string)($bcRow['flow_direction'] ?? '')));
+                    $isRailBillCtr = ($bDep === 'RAIL') || ($bFlw === 'EXPORT_FULL' && $bDep !== 'TRUCK');
+                    if (!empty($bcRow['assigned_train_code'])) {
+                        $billCtrTrain = strtoupper(trim((string)$bcRow['assigned_train_code']));
+                    }
+                }
+                if ($isRailBillCtr && function_exists('cidp_ensure_rail_load_work_order')) {
+                    cidp_ensure_rail_load_work_order($pdo, $ctrRef, ['sync_active_train' => true]);
+                }
             }
             $odooRes = cidp_odoo_push_invoice($pdo, $inv_num);
             $odooNote = !empty($odooRes['ok'])
@@ -57,10 +75,17 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['billing_ac
 
             cidp_invalidate_live_twin_cache();
 
+            $nextCta = $isRailBillCtr
+                ? "<a href='dashboard.php?page=intermodal&search=" . urlencode($ctrRef) . "' class='inline-flex items-center gap-1.5 mt-2 mr-1.5 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Muat ke Kereta ({$billCtrTrain}) &rarr;</a><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-xs shadow-2xs'>Eksekusi WO Rel di Alat Berat &rarr;</a>"
+                : "<a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 4: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>";
+            $nextDesc = $isRailBillCtr
+                ? "Kontainer moda Kereta siap dimuat ke rangkaian <strong>{$billCtrTrain}</strong> atau dieksekusi lewat Work Order Alat Berat!"
+                : "Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!";
+
             $billing_alert = [
                 'type' => 'success',
                 'title' => 'Tahap 6 Selesai: Tagihan Terminal Lunas (PAID)',
-                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} Lanjutkan ke <strong>Alat Berat</strong> untuk mengangkat kontainer ke chassis truk keluar!<br><a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='inline-flex items-center gap-1.5 mt-2 px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-xs shadow-2xs'>Lanjut Tahap 4: Eksekusi Lift-On ke Truk ({$ctrRef}) di Alat Berat &rarr;</a>"
+                'msg' => "Faktur <strong>$inv_num</strong> untuk kontainer <strong>$ctrRef</strong> telah lunas.{$odooNote} {$nextDesc}<br>{$nextCta}"
             ];
         } catch (Exception $e) {
             $billing_alert = ['type' => 'error', 'title' => 'Gagal Pembayaran Faktur', 'msg' => $e->getMessage()];

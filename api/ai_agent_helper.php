@@ -19,6 +19,9 @@ require_once __DIR__ . '/preadvice_helper.php';
 require_once __DIR__ . '/gate_lanes_helper.php';
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/oauth_helper.php';
+if (is_file(__DIR__ . '/dryport_flow_engine.php')) {
+    require_once __DIR__ . '/dryport_flow_engine.php';
+}
 
 // =============================================================================
 // 1. SCHEMA & CONFIGURATION
@@ -59,7 +62,7 @@ function ensure_ai_agent_schema(PDO $pdo): void {
     $pdo->exec("CREATE TABLE IF NOT EXISTS ai_agent_config (
         id TINYINT PRIMARY KEY,
         provider ENUM('offline_local','gemini','openai','ollama') NOT NULL DEFAULT 'offline_local',
-        model_name VARCHAR(80) NOT NULL DEFAULT 'gemini-3-flash-preview',
+        model_name VARCHAR(80) NOT NULL DEFAULT 'gemini-3.5-flash-lite',
         endpoint_url VARCHAR(255) NOT NULL DEFAULT '',
         api_key VARCHAR(255) NOT NULL DEFAULT '',
         guardrail_policy ENUM('balanced','autonomous','strict_hitl') NOT NULL DEFAULT 'balanced',
@@ -68,9 +71,12 @@ function ensure_ai_agent_schema(PDO $pdo): void {
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
 
     $pdo->exec("INSERT IGNORE INTO ai_agent_config (id, provider, model_name, endpoint_url, api_key, guardrail_policy, auto_billing_limit_idr)
-        VALUES (1, 'offline_local', 'gemini-3-flash-preview', '', '', 'balanced', 5000000.00)");
+        VALUES (1, 'offline_local', 'gemini-3.5-flash-lite', '', '', 'balanced', 5000000.00)");
 
     try {
+        // Migrate deprecated 404 Gemini models (2.0/2.5 Flash) to healthy default without altering custom models
+        $pdo->exec("UPDATE ai_agent_config SET model_name = 'gemini-3.5-flash-lite'
+            WHERE id = 1 AND provider = 'gemini' AND model_name IN ('gemini-2.5-flash','gemini-2.0-flash','gemini-2.5-flash-lite','')");
         $colDef = $pdo->query("SHOW COLUMNS FROM ai_agent_logs LIKE 'status'")->fetch(PDO::FETCH_ASSOC);
         if ($colDef && !str_contains((string)($colDef['Type'] ?? ''), 'GUARDRAIL_BLOCKED')) {
             $pdo->exec("ALTER TABLE ai_agent_logs MODIFY COLUMN status ENUM('AUTO_EXECUTED','HITL_PENDING','HITL_APPROVED','HITL_REJECTED','INFO_ONLY','GUARDRAIL_BLOCKED','FAILED') NOT NULL DEFAULT 'AUTO_EXECUTED'");
@@ -91,7 +97,7 @@ function ai_agent_get_config(PDO $pdo, bool $maskKey = false): array {
         $row = [
             'id' => 1,
             'provider' => 'offline_local',
-            'model_name' => 'gemini-2.5-flash',
+            'model_name' => 'gemini-3.5-flash-lite',
             'endpoint_url' => '',
             'api_key' => '',
             'guardrail_policy' => 'balanced',
@@ -279,6 +285,18 @@ function ai_agent_sense_snapshot(PDO $pdo): array {
     // Pending HITL
     $pendingHitl = (int)$pdo->query("SELECT COUNT(*) FROM ai_agent_logs WHERE status = 'HITL_PENDING'")->fetchColumn();
 
+    // Live Operational History (yard_events + work_orders)
+    $recentEvents = [];
+    $recentWorkOrders = [];
+    try {
+        $recentEvents = $pdo->query("SELECT id, event_type, container_number, equipment_id, from_block, to_block, operator_name, billable_amount, notes, created_at
+            FROM yard_events ORDER BY id DESC LIMIT 20")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+    try {
+        $recentWorkOrders = $pdo->query("SELECT wo_number, container_number, wo_type, priority, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, created_at, completed_at
+            FROM work_orders ORDER BY id DESC LIMIT 12")->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {}
+
     $analytics = ai_agent_compute_analytics($pdo, $freeDwell, $cBlocks, $tStats, $reeferAlarms, $customsHolds, $dlqOpen, $paHold, $equipStats, $trains, $cfsPallets, $racksFree, $racksTotal, $billUnpaidRow, $billPaidTotal);
 
     return [
@@ -299,7 +317,8 @@ function ai_agent_sense_snapshot(PDO $pdo): array {
             'max_dwell_days' => (int)$analytics['dwelling']['yard_max_days'],
             'reefer_total' => count($reefers),
             'reefer_alarm_count' => count($reeferAlarms),
-            'trucks_queuing' => (int)($tStats['queuing'] ?? 0) + (int)($tStats['scheduled'] ?? 0),
+            'trucks_queuing' => (int)($tStats['queuing'] ?? 0),
+            'trucks_scheduled' => (int)($tStats['scheduled'] ?? 0),
             'trucks_at_gate' => (int)($tStats['at_gate'] ?? 0),
             'trucks_in_yard' => (int)($tStats['in_yard'] ?? 0),
             'customs_hold_count' => count($customsHolds),
@@ -329,6 +348,8 @@ function ai_agent_sense_snapshot(PDO $pdo): array {
             'cfs_pallets' => $cfsPallets,
             'dlq_open' => $dlqOpen,
             'preadvice_holds' => $paHold,
+            'recent_events' => $recentEvents,
+            'recent_work_orders' => $recentWorkOrders,
         ],
     ];
 }
@@ -409,7 +430,8 @@ function ai_agent_compute_analytics(
 
     // 4. Ranked Bottleneck Engine
     $unslottedCnt = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_transit','on_rail')")->fetchColumn();
-    $queuingTrucks = (int)($tStats['queuing'] ?? 0) + (int)($tStats['scheduled'] ?? 0);
+    $queuingTrucks = (int)($tStats['queuing'] ?? 0);
+    $scheduledTrucks = (int)($tStats['scheduled'] ?? 0);
     $atGateTrucks = (int)($tStats['at_gate'] ?? 0);
     $idleEq = (int)($equipStats['idle'] ?? 0);
     $unpaidCnt = (int)($billUnpaidRow['cnt'] ?? 0);
@@ -461,10 +483,10 @@ function ai_agent_compute_analytics(
     if ($queuingTrucks > 0 || $atGateTrucks >= 3) {
         $bottlenecks[] = [
             'score' => ($queuingTrucks * 3) + ($atGateTrucks * 2),
-            'severity' => $queuingTrucks >= 5 ? 'TINGGI' : 'SEDANG',
+            'severity' => ($queuingTrucks + $atGateTrucks) >= 5 ? 'TINGGI' : 'SEDANG',
             'area' => 'Antrean Gate Plaza (6-In / 4-Out)',
-            'metric' => "{$atGateTrucks} truk di gardu Gate, {$queuingTrucks} truk terjadwal/antre",
-            'root_cause' => 'Penumpukan kedatangan pada jam sibuk atau alokasi lajur IN-01..IN-06 belum seimbang dengan jenis kargo (Reefer/Express/Heavy VGM).',
+            'metric' => "{$atGateTrucks} truk di gardu Gate, {$queuingTrucks} truk antre langsung ({$scheduledTrucks} Pre-Advice terjadwal)",
+            'root_cause' => 'Penumpukan kedatangan di lajur fisik Gate Plaza atau alokasi gardu IN-01..IN-06 belum seimbang dengan jenis kargo (Reefer/Express/Heavy VGM).',
             'recommendation' => 'Jalankan Rebalance Gate Plaza agar truk didistribusikan merata ke gardu kosong.',
             'suggested_prompt' => 'Rebalance antrean gate 6-in agar jalur truk seimbang',
             'action_label' => 'Rebalance Jalur Gate Plaza',
@@ -487,7 +509,17 @@ function ai_agent_compute_analytics(
     $topBlock = $blockUtil[0] ?? ['block' => '-', 'pct' => 0];
     $cfsUsed = max(0, $racksTotal - $racksFree);
 
+    // Health score (100 = optimal zero-bottleneck; deducted per severity/score)
+    $riskPenalty = 0;
+    foreach ($bottlenecks as $bn) {
+        $riskPenalty += min(30, max(5, (int)round(((int)$bn['score']) * 0.45)));
+    }
+    $healthScore = max(15, min(100, 100 - $riskPenalty));
+    $healthLevel = $healthScore >= 85 ? 'OPTIMAL' : ($healthScore >= 60 ? 'WASPADA' : 'KRITIS');
+
     return [
+        'health_score' => $healthScore,
+        'health_level' => $healthLevel,
         'dwelling' => [
             'free_dwell_days' => $freeDwell,
             'by_status' => $dwellByStatus,
@@ -782,6 +814,22 @@ function ai_agent_tool_declarations(): array {
             ],
         ],
         [
+            'name' => 'run_sop_workflow',
+            'description' => 'Execute full CIDP Dry Port Standard Operating Procedure (SOP) matching real Gate/Yard/Equipment/Customs/Billing/Rail workflows either End-to-End (Stage 1 Pre-Advice/Gate-In -> Stage 2 Lift-Off Yard/Reefer/CFS -> Stage 3 CEISA/DO Release -> Stage 4 Billing Settlement + Gate-Out/Rail) OR in Parallel Batch across multiple trucks, work orders, rail cars, and blocks simultaneously.',
+            'parameters' => [
+                'type' => 'object',
+                'properties' => [
+                    'mode' => ['type' => 'string', 'description' => 'parallel_batch | end_to_end | execute_work_orders'],
+                    'count' => ['type' => 'integer', 'description' => 'Number of containers/trucks/work-orders to orchestrate (1-8)'],
+                    'cargo_type' => ['type' => 'string', 'description' => 'Optional filter: mixed|dry|reefer|dg|lcl|empty'],
+                    'preferred_block' => ['type' => 'string', 'description' => 'Optional target yard block A|B|C|D|E|DG|REEFER|EMPTY|CFS'],
+                    'include_gate_out' => ['type' => 'boolean', 'description' => 'For end_to_end: whether to complete CEISA SPPB + settlement + Gate-Out/Rail (default true)'],
+                    'container_number' => ['type' => 'string', 'description' => 'Optional specific ISO container number'],
+                ],
+                'required' => ['mode'],
+            ],
+        ],
+        [
             'name' => 'search_google_web',
             'description' => 'Search Google and the live internet in real time for ANY external information outside the CIDP database: people/developer profiles, companies, universities, latest news, currency exchange rates, weather, maritime/logistics regulations, global shipping rates, technology, or general real-world facts.',
             'parameters' => [
@@ -855,6 +903,19 @@ function ai_agent_widgets_for_preset(array $sense, string $preset, string $chart
                 'title' => 'Matriks Akar Masalah & Solusi Bottleneck',
                 'columns' => ['Level', 'Area Hambatan', 'Data Aktual'],
                 'rows' => array_map(static fn($b) => [$b['severity'], $b['area'], $b['metric']], $bns),
+            ];
+        } else {
+            $widgets[] = [
+                'type' => 'chart',
+                'chart_type' => $chartType === 'auto' ? 'bar' : $chartType,
+                'title' => 'Status Beban Risiko per Sektor Terminal (Skor = 0 Aman)',
+                'subtitle' => 'Seluruh zona operasi bebas hambatan (Skor Kesiapan ' . ($an['health_score'] ?? 100) . '/100)',
+                'labels' => ['Gate Plaza', 'Backlog Yard', 'Pabean & DLQ', 'Reefer Cold-Chain', 'Billing Overstay'],
+                'datasets' => [[
+                    'label' => 'Skor Hambatan',
+                    'data' => [0, 0, 0, 0, 0],
+                    'colors' => ['#10b981', '#10b981', '#10b981', '#10b981', '#10b981'],
+                ]],
             ];
         }
         return $widgets;
@@ -1123,7 +1184,19 @@ function ai_agent_collect_widgets(string $prompt, array $execLogs, array $sense)
     }
 
     if (!empty($collected)) {
-        return array_slice($collected, 0, 3);
+        $dedup = [];
+        $seenW = [];
+        foreach ($collected as $w) {
+            $k = strtolower((string)($w['type'] ?? '') . '|' . (string)($w['chart_type'] ?? '') . '|' . trim((string)($w['title'] ?? '')));
+            if ($k === '||') {
+                $k = md5(json_encode($w));
+            }
+            if (!isset($seenW[$k])) {
+                $seenW[$k] = true;
+                $dedup[] = $w;
+            }
+        }
+        return array_slice($dedup, 0, 3);
     }
 
     // Fallback: if LLM wrote pure prose for a clear visual/metric prompt, attach matching live preset chart
@@ -1250,6 +1323,75 @@ function ai_agent_build_analytics_report(PDO $pdo, array $sense, string $topic, 
         }
         if ($unpaidSum > 0) {
             $actions[] = ['label' => "Lunasi Tagihan {$c['container_number']}", 'prompt' => "Lunasi tagihan kontainer {$c['container_number']}", 'tone' => 'emerald'];
+        }
+        return ['narrative' => implode("\n", $lines), 'suggested_actions' => $actions];
+    }
+
+    // 1b. Owner / Customer Top Ranking
+    if ($topicLow === 'owners') {
+        $yardOwners = $extra['yard_owners'] ?? [];
+        $allOwners = $extra['active_owners'] ?? [];
+        if (!empty($yardOwners)) {
+            $lines = ["🏢 PERINGKAT PEMILIK KONTAINER TERBANYAK DI CONTAINER YARD (`in_yard`: {$s['containers_in_yard']} box)"];
+            foreach ($yardOwners as $idx => $ow) {
+                $lines[] = ($idx + 1) . ". **{$ow['owner']}**: {$ow['cnt']} kontainer di Yard";
+            }
+        } else {
+            $lines = ["🏢 PERINGKAT PEMILIK KONTAINER AKTIF CIDP (Yard saat ini: 0 box `in_yard`)"];
+            if (empty($allOwners)) {
+                $lines[] = "• Belum ada kontainer aktif di sistem saat ini.";
+            } else {
+                $lines[] = "• Belum ada kontainer berstatus `in_yard`. Berikut top pemilik pada antrean aktif (`expected`/`in_transit`/`on_rail`):";
+                foreach ($allOwners as $idx => $ow) {
+                    $lines[] = ($idx + 1) . ". **{$ow['owner']}**: {$ow['cnt']} kontainer (Expected: {$ow['expected_cnt']}, Transit/Rail: {$ow['transit_rail_cnt']})";
+                }
+            }
+        }
+        $actions[] = ['label' => 'Cek Okupansi Blok Yard', 'prompt' => 'Tampilkan grafik okupansi blok Yard', 'tone' => 'blue'];
+        return ['narrative' => implode("\n", $lines), 'suggested_actions' => $actions];
+    }
+
+    // 1c. Blok D (Buffer Siding KA) & Rail Load Readiness (Section 2A)
+    if ($topicLow === 'blok_d_rail') {
+        $dRows = $extra['block_containers'] ?? [];
+        $readyRows = $extra['rail_ready_containers'] ?? [];
+        $plugReefers = (int)($extra['rail_plugged_reefers'] ?? 0);
+        $lines = [
+            "🚆 ANALISIS BLOK D (BUFFER KA) & KESIAPAN MUAT KERETA EKSPOR",
+            "• Kontainer berada di Blok D (`in_yard`): **" . count($dRows) . " box** | Di gerbong (`on_rail`): **{$s['containers_on_rail']} box**.",
+            "• Total siap muat ke KA Outbound (`in_yard` SPPB_CLEARED kategori EXPORT_FULL & EMPTY): **" . count($readyRows) . " box**.",
+        ];
+        if ($plugReefers > 0) {
+            $lines[] = "• Catatan Interlock Reefer: Terdapat **{$plugReefers} kontainer reefer** yang masih terpasang listrik (`plug_in`). Harap lakukan **Plug-Out** di halaman Reefer sebelum dimuat ke kereta.";
+        }
+        if (!empty($dRows)) {
+            $lines[] = "• Daftar Kontainer di Blok D Saat Ini:";
+            foreach (array_slice($dRows, 0, 8) as $dc) {
+                $pos = "D-B{$dc['bay']}-R{$dc['row']}-T{$dc['tier']}";
+                $lines[] = "  - **{$dc['container_number']}** ({$dc['cargo_type']}, {$dc['size_type']}) | Slot {$pos} | Pabean: `{$dc['customs_status']}`";
+            }
+        } elseif (!empty($readyRows)) {
+            $lines[] = "• Contoh Kontainer Siap Muat / Alih Rel:";
+            foreach (array_slice($readyRows, 0, 6) as $rc) {
+                $lines[] = "  - **{$rc['container_number']}** ({$rc['cargo_type']}, Blok {$rc['block']}) | `{$rc['customs_status']}`";
+            }
+        }
+        $actions[] = ['label' => 'Muat KA 2519', 'prompt' => 'Muat kontainer ekspor SPPB_CLEARED ke kereta outbound KA 2519', 'tone' => 'purple'];
+        $actions[] = ['label' => 'Cek Status Kereta', 'prompt' => 'Bagaimana status rangkaian kereta KA 2518 dan KA 2519?', 'tone' => 'blue'];
+        return ['narrative' => implode("\n", $lines), 'suggested_actions' => $actions];
+    }
+
+    // 1d. Specific Yard Block Detail
+    if ($topicLow === 'block_detail' && !empty($extra['requested_block'])) {
+        $blkCode = $extra['requested_block'];
+        $bRows = $extra['block_containers'] ?? [];
+        $lines = ["📍 RINCIAN KONTAINER BLOK {$blkCode} (" . count($bRows) . " box `in_yard`)"];
+        if (empty($bRows)) {
+            $lines[] = "• Blok {$blkCode} saat ini kosong (0 kontainer `in_yard`).";
+        } else {
+            foreach (array_slice($bRows, 0, 10) as $br) {
+                $lines[] = "  - **{$br['container_number']}** ({$br['cargo_type']}, {$br['size_type']}) | Bay {$br['bay']}-Row {$br['row']}-Tier {$br['tier']} | `{$br['customs_status']}`";
+            }
         }
         return ['narrative' => implode("\n", $lines), 'suggested_actions' => $actions];
     }
@@ -1390,10 +1532,11 @@ function ai_agent_build_analytics_report(PDO $pdo, array $sense, string $topic, 
     }
 
     if ($topicLow === 'gate') {
+        $sched = (int)($s['trucks_scheduled'] ?? 0);
         $lines = [
             "🚛 ANALISIS GATE PLAZA (6 GATE-IN & 4 GATE-OUT)",
-            "• Truk di Gardu Gate Plaza: {$s['trucks_at_gate']} unit | Terjadwal/Antre: {$s['trucks_queuing']} unit | Anomali Pre-Advice Hold: {$s['preadvice_hold_count']}.",
-            "• Antrean DLQ Integrasi: {$s['dlq_open_count']} event terbuka.",
+            "• Truk di Gardu Gate Plaza: {$s['trucks_at_gate']} unit | Antrean fisik langsung: {$s['trucks_queuing']} unit | Pre-Advice Terjadwal: {$sched} unit.",
+            "• Anomali Pre-Advice Hold: {$s['preadvice_hold_count']} | Antrean DLQ Integrasi: {$s['dlq_open_count']} event terbuka.",
             "• Rekomendasi Keputusan: Gunakan Rebalance Gate Plaza untuk mendistribusikan truk merata ke IN-01..IN-06 (jalur berat VGM, express, dan reefer IN-06).",
         ];
         $actions[] = ['label' => 'Rebalance Gate Plaza', 'prompt' => 'Rebalance antrean gate 6-in agar jalur truk seimbang', 'tone' => 'orange'];
@@ -1450,7 +1593,7 @@ function ai_agent_build_analytics_report(PDO $pdo, array $sense, string $topic, 
     $lines = [
         "📊 RINGKASAN EKSEKUTIF & KEPUTUSAN CONTROL TOWER CIDP",
         "• Yard & Dwelling Time: {$s['containers_in_yard']} box di CY (Rata-rata Dwell: {$dw['yard_avg_days']} hari, Max: {$dw['yard_max_days']} hari | {$dw['overstay_yard_cnt']} box melebihi free dwell {$dw['free_dwell_days']} hr).",
-        "• Backlog & Antrean: {$s['unslotted_count']} box menunggu slotting (in_transit/on_rail) | Gate {$s['trucks_at_gate']} di gardu & {$s['trucks_queuing']} terjadwal.",
+        "• Backlog & Antrean: {$s['unslotted_count']} box menunggu slotting (in_transit/on_rail) | Gate {$s['trucks_at_gate']} di gardu, {$s['trucks_queuing']} antre fisik (" . (int)($s['trucks_scheduled'] ?? 0) . " Pre-Advice terjadwal).",
         "• Cold-Chain Reefer: {$s['reefer_alarm_count']} ALARM dari {$s['reefer_total']} socket aktif.",
         "• Kepatuhan & Integrasi: {$s['customs_hold_count']} kontainer Hold/Red-Lane | {$s['dlq_open_count']} antrean DLQ terbuka.",
         "• Finansial & Gudang LCL: Piutang {$s['billing_unpaid_count']} inv (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . ") | Rampa D1–D5 aktif " . (int)($s['cfs_ramps_active'] ?? 0) . "/5, kargo siap ambil " . (int)($s['cfs_ready_cargo'] ?? 0) . " partai.",
@@ -1500,7 +1643,44 @@ function ai_tool_query_snapshot(PDO $pdo, array $args): array {
     if ($blk !== '') {
         $sb = $pdo->prepare("SELECT container_number, cargo_type, size_type, customs_status, bay, `row`, tier, status FROM containers WHERE status = 'in_yard' AND block = ? ORDER BY bay, `row`, tier");
         $sb->execute([$blk]);
+        $out['requested_block'] = $blk;
         $out['block_containers'] = $sb->fetchAll(PDO::FETCH_ASSOC);
+    }
+
+    if ($topic === 'owners') {
+        $out['yard_owners'] = $pdo->query("SELECT COALESCE(NULLIF(owner_company,''),'Tanpa Nama') AS owner, COUNT(*) AS cnt
+            FROM containers WHERE status = 'in_yard'
+            GROUP BY owner ORDER BY cnt DESC LIMIT 5")->fetchAll(PDO::FETCH_ASSOC);
+        $out['active_owners'] = $pdo->query("SELECT COALESCE(NULLIF(owner_company,''),'Tanpa Nama') AS owner, COUNT(*) AS cnt,
+                SUM(status = 'expected') AS expected_cnt,
+                SUM(status IN ('in_transit','on_rail')) AS transit_rail_cnt
+            FROM containers WHERE status <> 'gate_out'
+            GROUP BY owner ORDER BY cnt DESC LIMIT 5")->fetchAll(PDO::FETCH_ASSOC);
+    } elseif ($topic === 'blok_d_rail') {
+        $out['requested_block'] = 'D';
+        if (empty($out['block_containers'])) {
+            $out['block_containers'] = $pdo->query("SELECT container_number, cargo_type, size_type, customs_status, flow_direction, load_status, bay, `row`, tier, status
+                FROM containers WHERE status = 'in_yard' AND block = 'D' ORDER BY bay, `row`, tier")->fetchAll(PDO::FETCH_ASSOC);
+        }
+        $out['rail_ready_containers'] = $pdo->query("SELECT container_number, cargo_type, size_type, customs_status, block, flow_direction, load_status
+            FROM containers
+            WHERE status = 'in_yard'
+              AND UPPER(COALESCE(block,'')) <> 'CFS'
+              AND (UPPER(COALESCE(load_status,'')) = 'EMPTY' OR UPPER(COALESCE(customs_status,'')) IN ('SPPB_CLEARED','NPE_ISSUED'))
+              AND UPPER(COALESCE(customs_status,'')) NOT IN ('RED_LANE_CHECK','INSPECTION','RED_LINE','DOC_HOLD','VGM_HOLD')
+              AND (
+                  UPPER(COALESCE(block,'')) = 'D'
+                  OR UPPER(COALESCE(departure_mode,'')) = 'RAIL'
+                  OR UPPER(COALESCE(flow_direction,'')) IN ('EXPORT_FULL','EMPTY_RETURN','REPOSITION')
+                  OR UPPER(COALESCE(load_status,'')) = 'EMPTY'
+              )
+            ORDER BY (block = 'D') DESC, id ASC LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+        $out['rail_plugged_reefers'] = (int)$pdo->query("SELECT COUNT(DISTINCT c.container_number)
+            FROM containers c
+            INNER JOIN reefer_telemetry rt ON UPPER(rt.container_number) = UPPER(c.container_number)
+            INNER JOIN (SELECT container_number, MAX(id) AS mid FROM reefer_telemetry GROUP BY container_number) l ON rt.id = l.mid
+            WHERE c.status = 'in_yard' AND (c.cargo_type = 'reefer' OR c.block = 'REEFER')
+              AND UPPER(COALESCE(rt.status,'')) IN ('NORMAL','ALARM','PLUGGED')")->fetchColumn();
     }
 
     if ($domain === 'all' || in_array($domain, ['overview', 'dwelling', 'bottleneck'], true)) {
@@ -1539,6 +1719,24 @@ function ai_tool_query_snapshot(PDO $pdo, array $args): array {
     return $out;
 }
 
+function ai_agent_update_equipment_coords(PDO $pdo, string $eqId, string $block, int $bay = 1, int $row = 1, string $status = 'operating', ?string $ctr = null): void {
+    $blk = strtoupper(trim($block));
+    $blkMap = [
+        'A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0], 'D' => [490.0, 470.0],
+        'E' => [770.0, 470.0], 'DG' => [770.0, 470.0], 'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0],
+        'RAIL' => [490.0, 635.0], 'CFS' => [135.0, 315.0],
+    ];
+    $bc = $blkMap[$blk] ?? [270.0, 250.0];
+    $gx = in_array($blk, ['RAIL', 'CFS'], true) ? $bc[0] : round($bc[0] + ((max(1, $bay) - 1) % 3 - 1) * 51.18, 1);
+    $gy = in_array($eqId, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05', 'RTG-01'], true) || in_array($blk, ['RAIL', 'CFS'], true)
+        ? $bc[1]
+        : round($bc[1] + ((max(1, $row) - 1) % 4 - 1.5) * 33.58, 1);
+    try {
+        $pdo->prepare("UPDATE equipment SET status = ?, last_block = ?, current_container = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+            ->execute([$status, $blk, $ctr, $gx, $gy, $eqId]);
+    } catch (Throwable $e) {}
+}
+
 function ai_tool_auto_slot_or_relocate(PDO $pdo, array $args): array {
     $ctr = strtoupper(trim((string)($args['container_number'] ?? '')));
     if ($ctr === '') {
@@ -1571,24 +1769,87 @@ function ai_tool_auto_slot_or_relocate(PDO $pdo, array $args): array {
     }
 
     $fromCoords = trim(($cur['block'] ?: '-') . '-B' . ($cur['bay'] ?: '00') . '-R' . ($cur['row'] ?: '00') . '-T' . ($cur['tier'] ?: '00'));
-    $eqId = strtoupper(trim((string)($args['equipment_id'] ?? ($slot['block'] === 'REEFER' ? 'RS-03' : ($slot['block'] === 'E' || $slot['block'] === 'DG' ? 'RS-02' : 'RS-01')))));
+    $blkRule = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($pdo, (string)$slot['block']) : null;
+    $eqDefault = $blkRule['equipment_id'] ?? ($slot['block'] === 'REEFER' ? 'RS-03' : ($slot['block'] === 'E' || $slot['block'] === 'DG' ? 'RS-02' : 'RS-01'));
+    $eqId = strtoupper(trim((string)($args['equipment_id'] ?? $eqDefault)));
 
-    $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE id = ?")
+    // If container was still 'expected', ensure Gate-In audit trail + Pre-Advice lock exist before stacking
+    if (($cur['status'] ?? '') === 'expected') {
+        $giLane = cidp_pick_gate_lane($pdo, 'IN', ['target_block' => $slot['block'], 'cargo_type' => $cur['cargo_type'] ?? 'dry']);
+        $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = COALESCE(arrived_at, NOW()), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW() WHERE container_number = ? AND status = 'SCHEDULED'")
+            ->execute([$ctr]);
+        $eirAuto = 'EIR-IN-' . date('His') . '-' . mt_rand(10, 99);
+        try {
+            $pdo->prepare("INSERT INTO gate_eir (eir_number, container_number, truck_plate, direction, load_status, flow_type, shipping_line, vgm_weight_kg, structural_condition, cleanliness_condition, door_gasket_ok, classification_result, damage_notes, inspector_name)
+                VALUES (?, ?, '-', 'IN', ?, ?, ?, ?, 'GOOD', 'CLEAN', 1, 'FULL_OK', 'Auto Gate-In AI Pre-Slotting', 'AI Agent')")
+                ->execute([$eirAuto, $ctr, ($cur['load_status'] ?? 'FULL'), ($cur['flow_direction'] ?? 'IMPORT_FULL'), ($cur['shipping_line'] ?? 'CIDP'), (float)($cur['gross_weight_kg'] ?: 24500)]);
+        } catch (Throwable $e) {}
+        if (function_exists('cidp_record_event')) {
+            cidp_record_event($pdo, 'GATE_IN', $ctr, [
+                'equipment_id' => $giLane, 'from_block' => 'OUTSIDE', 'to_block' => $slot['block'],
+                'flow_type' => $cur['flow_direction'] ?? 'IMPORT_FULL', 'actor_role' => 'AI Gate Inbound',
+                'operator_name' => 'AI Agent', 'notes' => "[AI GATE-IN {$giLane}] Otonom pra-penumpukan ke {$slot['code']} | EIR {$eirAuto}",
+            ]);
+        }
+    }
+
+    $pdo->prepare("UPDATE containers SET status = 'in_yard', lifecycle_state = CASE WHEN load_status = 'EMPTY' THEN 'AVAILABLE' ELSE 'IN_YARD' END, block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE id = ?")
         ->execute([$slot['block'], $slot['bay'], $slot['row'], $slot['tier'], $cur['id']]);
-    $pdo->prepare("UPDATE trucks SET status = 'in_yard' WHERE container_number = ? AND status IN ('at_gate','queuing','scheduled')")
-        ->execute([$ctr]);
-    $pdo->prepare("UPDATE equipment SET status = 'operating', last_block = ?, current_container = NULL, last_updated = NOW() WHERE equipment_id = ?")
-        ->execute([$slot['block'], $eqId]);
+    if (function_exists('cidp_recompute_container_holds')) {
+        cidp_recompute_container_holds($pdo, $ctr);
+    }
+    if (strtoupper((string)$slot['block']) === 'REEFER' && function_exists('cidp_reefer_auto_plugin')) {
+        cidp_reefer_auto_plugin($pdo, $ctr, ['source' => "AI {$eqId} -> Blok REEFER"]);
+    }
+    $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, to_block = ?, to_bay = ?, to_row = ?, to_tier = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','SHIFTING_YARD') AND status IN ('QUEUED','IN_PROGRESS')")
+        ->execute([$eqId, $slot['block'], (int)$slot['bay'], (int)$slot['row'], (int)$slot['tier'], $ctr]);
+    if (function_exists('cidp_advance_truck_after_yard_op')) {
+        $trkJob = (string)($pdo->query("SELECT COALESCE(job_type,'drop_off') FROM trucks WHERE container_number = " . $pdo->quote($ctr) . " AND status <> 'gate_out' ORDER BY id DESC LIMIT 1")->fetchColumn() ?: 'drop_off');
+        if ($trkJob === 'drop_off') {
+            $autoOutLn = cidp_pick_gate_lane($pdo, 'OUT', ['empty_chassis_out' => true, 'job_type' => 'drop_off']);
+            cidp_advance_truck_after_yard_op($pdo, $ctr, 'drop_off', ['gate_out_lane' => $autoOutLn]);
+        } else {
+            $pdo->prepare("UPDATE trucks SET status = 'in_yard', target_block = ?, destination = ? WHERE container_number = ? AND status IN ('scheduled','queuing','at_gate','in_yard')")
+                ->execute([$slot['block'], "Ambil di Blok {$slot['block']} ({$slot['code']})", $ctr]);
+        }
+    } else {
+        $pdo->prepare("UPDATE trucks SET status = 'in_yard', target_block = ?, destination = ? WHERE container_number = ? AND status IN ('at_gate','queuing','scheduled')")
+            ->execute([$slot['block'], "Menuju Blok {$slot['block']} ({$slot['code']})", $ctr]);
+    }
+    ai_agent_update_equipment_coords($pdo, $eqId, (string)$slot['block'], (int)$slot['bay'], (int)$slot['row'], 'operating', null);
+
+    if (strtoupper((string)$slot['block']) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+        cidp_mark_block_d_rail_buffer($pdo, $ctr);
+    }
 
     $evType = ($cur['status'] === 'in_yard') ? 'AI_YARD_RELOCATE' : 'AI_AUTO_PUTAWAY';
-    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at)
-        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AI Agent', 0, ?, NOW())")
-        ->execute([
-            $evType, $ctr, $eqId,
-            $cur['block'], $cur['bay'], $cur['row'], $cur['tier'],
-            $slot['block'], $slot['bay'], $slot['row'], $slot['tier'],
-            "AI Auto-Slotting ({$eqId}): {$fromCoords} -> {$slot['code']} | {$slot['reason']}",
+    if (function_exists('cidp_record_event')) {
+        cidp_record_event($pdo, $evType, $ctr, [
+            'equipment_id'  => $eqId,
+            'from_block'    => $cur['block'] ?: 'GATE',
+            'to_block'      => $slot['block'],
+            'flow_type'     => $cur['flow_direction'] ?? 'IMPORT_FULL',
+            'actor_role'    => 'AI Yard Planner',
+            'operator_name' => 'AI Agent',
+            'notes'         => "AI Auto-Slotting ({$eqId}): {$fromCoords} -> {$slot['code']} | {$slot['reason']}",
         ]);
+        try {
+            $lastEvId = (int)$pdo->lastInsertId();
+            if ($lastEvId > 0) {
+                $pdo->prepare("UPDATE yard_events SET from_bay=?, from_row=?, from_tier=?, to_bay=?, to_row=?, to_tier=? WHERE id = ?")
+                    ->execute([$cur['bay'], $cur['row'], $cur['tier'], $slot['bay'], $slot['row'], $slot['tier'], $lastEvId]);
+            }
+        } catch (Throwable $e) {}
+    } else {
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 'AI Agent', 0, ?, NOW())")
+            ->execute([
+                $evType, $ctr, $eqId,
+                $cur['block'], $cur['bay'], $cur['row'], $cur['tier'],
+                $slot['block'], $slot['bay'], $slot['row'], $slot['tier'],
+                "AI Auto-Slotting ({$eqId}): {$fromCoords} -> {$slot['code']} | {$slot['reason']}",
+            ]);
+    }
 
     cidp_invalidate_live_twin_cache();
     return [
@@ -1596,6 +1857,11 @@ function ai_tool_auto_slot_or_relocate(PDO $pdo, array $args): array {
         'container_number' => $ctr,
         'from' => $fromCoords,
         'to' => $slot['code'],
+        'from_block' => $cur['block'],
+        'block' => $slot['block'],
+        'bay' => (int)$slot['bay'],
+        'row' => (int)$slot['row'],
+        'tier' => (int)$slot['tier'],
         'equipment_id' => $eqId,
         'message' => "Kontainer {$ctr} berhasil ditempatkan di {$slot['code']} menggunakan {$eqId} ({$slot['reason']}).",
     ];
@@ -1636,26 +1902,32 @@ function ai_tool_create_preadvice(PDO $pdo, array $args): array {
         $ctr = ai_agent_generate_iso6346('CIDU');
     }
     $jobType = (($args['job_type'] ?? 'drop_off') === 'pick_up') ? 'pick_up' : 'drop_off';
-    $cargo = in_array(strtolower((string)($args['cargo_type'] ?? 'dry')), ['dry', 'reefer', 'dg', 'empty'], true)
+    $cargo = in_array(strtolower((string)($args['cargo_type'] ?? 'dry')), ['dry', 'reefer', 'dg', 'lcl', 'empty'], true)
         ? strtolower((string)$args['cargo_type']) : 'dry';
-    $targetBlk = strtoupper(trim((string)($args['target_block'] ?? ($cargo === 'reefer' ? 'REEFER' : ($cargo === 'dg' ? 'DG' : ($cargo === 'empty' ? 'EMPTY' : 'A'))))));
+    $targetBlk = strtoupper(trim((string)($args['target_block'] ?? ($cargo === 'reefer' ? 'REEFER' : ($cargo === 'dg' ? 'DG' : ($cargo === 'empty' ? 'EMPTY' : ($cargo === 'lcl' ? 'CFS' : 'A')))))));
     $weight = max(2500.0, (float)($args['declared_weight_kg'] ?? ($cargo === 'empty' ? 3850.0 : 24800.0)));
     $driver = trim((string)($args['driver_name'] ?? 'Ahmad Fauzi'));
     $company = trim((string)($args['company'] ?? 'PT Samudra Logistik Intermodal'));
+    $flowDir = ($cargo === 'empty') ? 'EMPTY_RETURN' : (($targetBlk === 'D' || $jobType === 'pick_up') ? 'EXPORT_FULL' : 'IMPORT_FULL');
+    $loadStat = ($cargo === 'empty') ? 'EMPTY' : 'FULL';
+    $depMode = ($targetBlk === 'D') ? 'RAIL' : 'TRUCK';
+    $trainAss = ($depMode === 'RAIL') ? 'KA 2519' : null;
     $pgCode = 'PA-' . date('Ymd') . '-' . str_pad((string)mt_rand(100, 999), 3, '0', STR_PAD_LEFT);
     $doNo = 'DO-AI-' . date('mdHi');
     $rfid = 'UHF-' . substr(md5($ctr . $plate), 0, 8);
+    $seal = ($loadStat === 'FULL') ? ('SL-AI-' . mt_rand(10000, 99999)) : null;
 
-    $pdo->prepare("INSERT INTO preadvice (pre_gate_code, truck_plate, rfid_tag, driver_name, company, job_type, do_number, container_number, iso_code, size_type, cargo_type, owner_company, target_block, eta, status, source, declared_weight_kg, resolution_status)
-        VALUES (?,?,?,?,?,?,?,?, '45G1', '40FT HIGH CUBE', ?, ?, ?, DATE_ADD(NOW(), INTERVAL 30 MINUTE), 'SCHEDULED', 'AI-EDI-940', ?, 'NONE')")
-        ->execute([$pgCode, $plate, $rfid, $driver, $company, $jobType, $doNo, $ctr, $cargo, $company, $targetBlk, $weight]);
+    $pdo->prepare("INSERT INTO preadvice (pre_gate_code, truck_plate, rfid_tag, driver_name, company, job_type, flow_direction, do_number, container_number, iso_code, size_type, cargo_type, owner_company, target_block, departure_mode, assigned_train_code, eta, status, source, declared_weight_kg, resolution_status)
+        VALUES (?,?,?,?,?,?,?,?,?, '45G1', '40FT HIGH CUBE', ?, ?, ?, ?, ?, DATE_ADD(NOW(), INTERVAL 30 MINUTE), 'SCHEDULED', 'AI-EDI-940', ?, 'NONE')")
+        ->execute([$pgCode, $plate, $rfid, $driver, $company, $jobType, $flowDir, $doNo, $ctr, $cargo, $company, $targetBlk, $depMode, $trainAss, $weight]);
 
     $existsC = $pdo->prepare("SELECT id FROM containers WHERE container_number = ? LIMIT 1");
     $existsC->execute([$ctr]);
     if (!$existsC->fetchColumn()) {
-        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, rfid_tag, gross_weight_kg, owner_company, customs_status, status)
-            VALUES (?, '45G1', '40FT HIGH CUBE', ?, ?, ?, ?, 'SPPB_CLEARED', 'expected')")
-            ->execute([$ctr, $cargo, $rfid, $weight, $company]);
+        $cDoc = ($flowDir === 'EXPORT_FULL') ? 'PEB' : (($flowDir === 'IMPORT_FULL') ? 'PIB' : 'NONE');
+        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, flow_direction, load_status, lifecycle_state, shipping_line, booking_bl_number, consignee_shipper, seal_number, rfid_tag, gross_weight_kg, owner_company, departure_mode, assigned_train_code, customs_doc_type, customs_status, status)
+            VALUES (?, '45G1', '40FT HIGH CUBE', ?, ?, ?, 'PRE_GATE', 'Maersk Line', ?, ?, ?, ?, ?, ?, ?, ?, ?, 'PENDING', 'expected')")
+            ->execute([$ctr, $cargo, $flowDir, $loadStat, $doNo, $company, $seal, $rfid, $weight, $company, $depMode, $trainAss, $cDoc]);
     }
 
     $existsT = $pdo->prepare("SELECT id FROM trucks WHERE license_plate = ? AND status IN ('scheduled','queuing','at_gate') LIMIT 1");
@@ -1718,6 +1990,16 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
             $st->execute([$plate]);
             $ctr = (string)($st->fetchColumn() ?: '');
         }
+        if ($plate === '' && $ctr !== '') {
+            $stPl = $pdo->prepare("SELECT license_plate FROM trucks WHERE status <> 'gate_out' AND (UPPER(container_number) = ? OR UPPER(destination) LIKE ?) ORDER BY FIELD(status,'at_gate','in_yard','loading','queuing'), id DESC LIMIT 1");
+            $stPl->execute([$ctr, "%{$ctr}%"]);
+            $plate = strtoupper(trim((string)($stPl->fetchColumn() ?: '')));
+            if ($plate === '') {
+                $stPaPl = $pdo->prepare("SELECT truck_plate FROM preadvice WHERE UPPER(container_number) = ? AND truck_plate IS NOT NULL AND truck_plate <> '' ORDER BY id DESC LIMIT 1");
+                $stPaPl->execute([$ctr]);
+                $plate = strtoupper(trim((string)($stPaPl->fetchColumn() ?: '')));
+            }
+        }
         if ($ctr === '' && $plate === '') {
             $ctr = (string)($pdo->query("SELECT container_number FROM containers WHERE status = 'in_yard' AND customs_status = 'SPPB_CLEARED' ORDER BY id DESC LIMIT 1")->fetchColumn() ?: '');
         }
@@ -1731,6 +2013,9 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
         ]);
         if (!$evalAiOut['allowed']) {
             return ['ok' => false, 'blocked_reason' => $evalAiOut['blocked_reason'], 'message' => 'Interlock Gate-Out aktif: ' . implode(' • ', $evalAiOut['reasons'])];
+        }
+        if ($plate === '' && !empty($evalAiOut['license_plate'])) {
+            $plate = strtoupper(trim((string)$evalAiOut['license_plate']));
         }
         $c = null;
         if ($ctr !== '') {
@@ -1746,16 +2031,40 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
         }
         $outLane = cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $c['cargo_type'] ?? 'empty', 'target_block' => $c['block'] ?? 'EMPTY']);
         if ($c) {
-            $pdo->prepare("UPDATE containers SET status = 'gate_out', gate_out_time = NOW(), block = NULL, bay = NULL, `row` = NULL, tier = NULL WHERE id = ?")->execute([$c['id']]);
-        }
-        if ($plate !== '') {
-            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW() WHERE license_plate = ? AND status <> 'gate_out'")->execute([$outLane, $plate]);
-        } else {
-            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW() WHERE container_number = ? AND status != 'gate_out'")->execute([$outLane, $ctr]);
+            $pdo->prepare("UPDATE containers SET status = 'gate_out', lifecycle_state = 'GATE_OUT', gate_out_time = NOW(), block = NULL, bay = NULL, `row` = NULL, tier = NULL WHERE id = ?")->execute([$c['id']]);
         }
         $refLog = $ctr !== '' ? $ctr : ($evalAiOut['primary_container'] ?: '-');
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('AI_GATE_OUT', ?, ?, ?, NOW())")
-            ->execute([$refLog, $outLane, "Gate-Out otonom lolos tagihan lunas & persetujuan Gate-Out via {$outLane}"]);
+        if ($refLog !== '' && $refLog !== '-') {
+            $pdo->prepare("UPDATE preadvice SET gate_out_completed_at = COALESCE(gate_out_completed_at, NOW()), action_recorded_at = NOW() WHERE container_number = ?")->execute([$refLog]);
+            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = COALESCE(completed_at, NOW()) WHERE container_number = ? AND status <> 'COMPLETED'")->execute([$refLog]);
+            try {
+                $eirOut = 'EIR-OUT-' . date('His') . '-' . mt_rand(10, 99);
+                $pdo->prepare("INSERT INTO gate_eir (eir_number, container_number, truck_plate, direction, load_status, flow_type, vgm_weight_kg, structural_condition, cleanliness_condition, door_gasket_ok, classification_result, damage_notes, inspector_name)
+                    VALUES (?, ?, ?, 'OUT', 'FULL', 'IMPORT_FULL', 22000, 'GOOD', 'CLEAN', 1, 'FULL_OK', 'Gate-Out Otonom AI Agent', 'AI Gate Outbound')")
+                    ->execute([$eirOut, $refLog, $plate ?: ($evalAiOut['license_plate'] ?: '-')]);
+            } catch (Throwable $e) {}
+        }
+        if (!empty($evalAiOut['truck_id'])) {
+            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), destination = ? WHERE id = ?")->execute([$outLane, "Selesai Gate-Out ({$outLane})", (int)$evalAiOut['truck_id']]);
+        } elseif ($plate !== '') {
+            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), destination = ? WHERE license_plate = ? AND status <> 'gate_out'")->execute([$outLane, "Selesai Gate-Out ({$outLane})", $plate]);
+        } else {
+            $pdo->prepare("UPDATE trucks SET status = 'gate_out', gate_out_lane = ?, gate_out_time = NOW(), destination = ? WHERE container_number = ? AND status != 'gate_out'")->execute([$outLane, "Selesai Gate-Out ({$outLane})", $ctr]);
+        }
+        if (function_exists('cidp_record_event')) {
+            cidp_record_event($pdo, 'GATE_OUT', $refLog, [
+                'equipment_id'  => $outLane,
+                'from_block'    => $c['block'] ?? 'YARD',
+                'to_block'      => 'OUTSIDE',
+                'flow_type'     => $c['flow_direction'] ?? 'IMPORT_FULL',
+                'actor_role'    => 'AI Gate Outbound',
+                'operator_name' => 'AI Agent',
+                'notes'         => "Gate-Out otonom lolos tagihan lunas & persetujuan Gate-Out via {$outLane}",
+            ]);
+        } else {
+            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('GATE_OUT', ?, ?, ?, NOW())")
+                ->execute([$refLog, $outLane, "Gate-Out otonom lolos tagihan lunas & persetujuan Gate-Out via {$outLane}"]);
+        }
         cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
@@ -1766,7 +2075,7 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
         ];
     }
 
-    // Default: gate_in
+    // Default: gate_in (Complete full Gate-In -> Advance Truck into Yard -> Create EIR, Billing, Work Order & GATE_IN Operational History!)
     $trk = null;
     if ($plate !== '') {
         $st = $pdo->prepare("SELECT * FROM trucks WHERE license_plate = ? ORDER BY id DESC LIMIT 1");
@@ -1783,30 +2092,173 @@ function ai_tool_trigger_gate_or_rebalance(PDO $pdo, array $args): array {
     if (!$trk) {
         return ['ok' => false, 'message' => 'Tidak ada truk scheduled/queuing untuk diproses Gate-In. Buat Pre-Advice terlebih dahulu.'];
     }
+    $cn = strtoupper(trim((string)($trk['container_number'] ?: $ctr)));
+    $trkPlate = strtoupper(trim((string)$trk['license_plate']));
+    $pa = null;
+    if ($cn !== '') {
+        $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE UPPER(container_number) = ? ORDER BY id DESC LIMIT 1");
+        $stPa->execute([$cn]);
+        $pa = $stPa->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+    $cRow = null;
+    if ($cn !== '') {
+        $stCr = $pdo->prepare("SELECT * FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+        $stCr->execute([$cn]);
+        $cRow = $stCr->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    $cargo = strtolower(trim((string)($cRow['cargo_type'] ?? ($pa['cargo_type'] ?? 'dry'))));
+    $flow = strtoupper(trim((string)($cRow['flow_direction'] ?? ($pa['flow_direction'] ?? 'IMPORT_FULL'))));
+    $loadStat = (in_array($flow, ['EMPTY_RETURN', 'REPOSITION'], true) || $cargo === 'empty') ? 'EMPTY' : 'FULL';
+    $prefBlk = strtoupper(trim((string)($trk['target_block'] ?: ($pa['target_block'] ?? ''))));
+    if (in_array($prefBlk, ['OUTSIDE', 'GATE', 'NONE'], true)) {
+        $prefBlk = '';
+    }
+
     $lane = !empty($args['lane'])
         ? cidp_normalize_gate_lane((string)$args['lane'], 'IN')
-        : cidp_pick_gate_lane($pdo, 'IN', ['job_type' => $trk['job_type'], 'target_block' => $trk['target_block']]);
-    $weight = isset($args['weight_kg']) ? (float)$args['weight_kg'] : max(4000.0, (float)($trk['weight_gross'] ?: 25400.0));
+        : cidp_pick_gate_lane($pdo, 'IN', ['job_type' => $trk['job_type'], 'target_block' => $prefBlk, 'cargo_type' => $cargo]);
+    $weight = isset($args['weight_kg']) ? (float)$args['weight_kg'] : max(4000.0, (float)($trk['weight_gross'] ?: ($cRow['gross_weight_kg'] ?? 25400.0)));
 
-    $pdo->prepare("UPDATE trucks SET status = 'at_gate', gate_lane = ?, weight_gross = ?, gate_in_time = NOW() WHERE id = ?")
-        ->execute([$lane, $weight, $trk['id']]);
-    if (!empty($trk['container_number'])) {
-        $pdo->prepare("UPDATE containers SET status = 'in_transit', gross_weight_kg = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ? AND status = 'expected'")
-            ->execute([$weight, $trk['container_number']]);
-        $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED', arrived_at = NOW(), actual_weight_kg = ? WHERE container_number = ? AND status = 'SCHEDULED'")
-            ->execute([$weight, $trk['container_number']]);
+    if (function_exists('cidp_recommend_smart_slot')) {
+        $recSlot = cidp_recommend_smart_slot($pdo, [
+            'load_status'     => $loadStat,
+            'cargo_type'      => $cargo,
+            'flow_direction'  => $flow,
+            'shipping_line'   => $cRow['shipping_line'] ?? 'Maersk Line',
+            'size_type'       => $cRow['size_type'] ?? ($pa['size_type'] ?? '40FT HC'),
+            'customs_lane'    => $cRow['customs_lane'] ?? 'GREEN',
+            'customs_status'  => $cRow['customs_status'] ?? 'PENDING',
+            'preferred_block' => $prefBlk,
+        ]);
+    } else {
+        $recSlot = cidp_recommend_yard_slot($pdo, $cRow ?: ['cargo_type' => $cargo], $prefBlk !== '' ? $prefBlk : null);
     }
-    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('AI_GATE_IN', ?, ?, ?, NOW())")
-        ->execute([$trk['container_number'] ?: null, $lane, "ANPR & VGM Gate-In otomatis untuk {$trk['license_plate']} ({$weight} kg) di {$lane}"]);
+    if (empty($recSlot['ok'])) {
+        $recSlot = ['block' => $prefBlk ?: 'A', 'bay' => 1, 'row' => 1, 'tier' => 1, 'code' => ($prefBlk ?: 'A') . '-01-01-T1', 'reason' => 'Auto-Assign Gate-In AI'];
+    }
+
+    $isPickUp = (($trk['job_type'] ?? 'drop_off') === 'pick_up');
+    $isCfs = (strtoupper((string)$recSlot['block']) === 'CFS' || $cargo === 'lcl');
+    $eirNo = 'EIR-IN-' . date('His') . '-' . mt_rand(10, 99);
+    if ($cn !== '') {
+        try {
+            $pdo->prepare("INSERT INTO gate_eir (eir_number, container_number, truck_plate, direction, load_status, flow_type, shipping_line, vgm_weight_kg, structural_condition, cleanliness_condition, door_gasket_ok, classification_result, damage_notes, inspector_name)
+                VALUES (?, ?, ?, 'IN', ?, ?, ?, ?, 'GOOD', 'CLEAN', 1, 'FULL_OK', ?, 'AI Gate Control')")
+                ->execute([$eirNo, $cn, $trkPlate, $loadStat, $flow, $cRow['shipping_line'] ?? ($pa['owner_company'] ?? 'CIDP'), $weight, "AI ANPR & VGM Gate-In ({$lane})"]);
+        } catch (Throwable $e) {}
+
+        $lifeState = ($loadStat === 'EMPTY') ? 'EMPTY_GATE_IN' : 'GATE_IN';
+        $pdo->prepare("UPDATE containers SET status = 'in_transit', lifecycle_state = ?, gross_weight_kg = ?, block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ? AND status IN ('expected','in_transit')")
+            ->execute([$lifeState, $weight, $recSlot['block'], (int)$recSlot['bay'], (int)$recSlot['row'], (int)$recSlot['tier'], $cn]);
+        $pdo->prepare("UPDATE preadvice SET truck_plate = ?, status = 'ARRIVED', arrived_at = NOW(), gate_scan_locked = 1, gate_in_scanned_at = COALESCE(gate_in_scanned_at, NOW()), action_recorded_at = NOW(), actual_weight_kg = ? WHERE container_number = ? AND status = 'SCHEDULED'")
+            ->execute([$trkPlate, $weight, $cn]);
+
+        // SOP Customs Doc (PIB/PEB), Delivery Order, & CEISA 4.0 Risk Engine
+        $partyName = (string)($cRow['consignee_shipper'] ?? ($trk['company'] ?: 'Customer Terminal CIDP'));
+        $lineName = (string)($cRow['shipping_line'] ?? 'Maersk Line');
+        if ($flow === 'IMPORT_FULL' && !$isPickUp) {
+            try {
+                $pdo->prepare("INSERT IGNORE INTO customs_docs (container_number, doc_type, doc_number, booking_bl_number, consignee_shipper, lane, tax_amount, tax_paid, clearance_type, status)
+                    VALUES (?, 'PIB', ?, ?, ?, 'GREEN', 14200000, 0, 'NONE', 'SUBMITTED')")
+                    ->execute([$cn, 'PIB-' . date('Y') . '-' . mt_rand(1000, 9999), 'BL-' . substr($cn, 0, 8), $partyName]);
+                $pdo->prepare("INSERT IGNORE INTO delivery_orders (do_number, bl_number, container_number, shipping_line, consignee, valid_until, status)
+                    VALUES (?, ?, ?, ?, ?, CURDATE() + INTERVAL 7 DAY, 'PENDING')")
+                    ->execute(['DO-' . substr($cn, 0, 4) . '-' . mt_rand(100, 999), 'BL-' . substr($cn, 0, 8), $cn, $lineName, $partyName]);
+            } catch (Throwable $e) {}
+        } elseif ($flow === 'EXPORT_FULL') {
+            try {
+                $pdo->prepare("INSERT IGNORE INTO customs_docs (container_number, doc_type, doc_number, booking_bl_number, consignee_shipper, lane, tax_paid, clearance_type, status)
+                    VALUES (?, 'PEB', ?, ?, ?, 'GREEN', 1, 'NONE', 'SUBMITTED')")
+                    ->execute([$cn, 'PEB-' . date('Y') . '-' . mt_rand(1000, 9999), 'BK-' . substr($cn, 0, 8), $partyName]);
+            } catch (Throwable $e) {}
+        }
+        if ($loadStat === 'FULL' && !$isPickUp && function_exists('cidp_apply_ceisa_risk_decision')) {
+            cidp_apply_ceisa_risk_decision($pdo, $cn, ['source' => 'GATE_IN_AUTO']);
+        }
+        if ($loadStat === 'FULL' && !$isCfs && function_exists('cidp_accrue_smart_invoice')) {
+            $is20Ai = stripos((string)($cRow['size_type'] ?? ''), '20') !== false;
+            cidp_accrue_smart_invoice($pdo, $cn, [
+                'billable_party' => $partyName,
+                'category'       => 'TERMINAL_HANDLING',
+                'service_type'   => $is20Ai ? 'Jasa Lift-Off Peti Kemas 20ft' : 'Jasa Lift-Off Peti Kemas 40ft',
+                'column'         => 'lolo_amount',
+                'amount'         => $is20Ai ? 275000 : 425000,
+                'skip_odoo_sync' => true,
+            ]);
+        }
+    }
+
+    $destText = $isCfs ? 'Menuju Rampa Gudang LCL (CFS)' : "Menuju Blok {$recSlot['block']} ({$recSlot['code']})";
+    cidp_claim_or_upsert_gate_in_truck($pdo, [
+        'license_plate'    => $trkPlate,
+        'driver_name'      => $trk['driver_name'] ?? '',
+        'company'          => $trk['company'] ?? '',
+        'job_type'         => $isPickUp ? 'pick_up' : 'drop_off',
+        'mission_type'     => $trk['mission_type'] ?: ($isPickUp ? 'pick_import' : 'drop_import'),
+        'container_number' => $cn,
+        'target_block'     => $recSlot['block'],
+        'destination'      => $destText,
+        'weight_gross'     => $weight,
+        'weight_tare'      => (float)($trk['weight_tare'] ?: 12000.0),
+        'gate_lane'        => $lane,
+        'status'           => 'in_yard',
+        'overwrite_meta'   => false,
+    ]);
+
+    $woNo = '-';
+    if ($cn !== '') {
+        $woRule = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($pdo, (string)$recSlot['block']) : ['equipment_id' => 'RTG-02', 'operator_name' => 'Operator Yard'];
+        if ($isCfs && function_exists('cidp_cfs_assign_free_ramp_auto')) {
+            $cfsRes = cidp_cfs_assign_free_ramp_auto($pdo, [
+                'container_number'  => $cn,
+                'truck_plate'       => $trkPlate,
+                'job_type'          => $isPickUp ? 'STUFFING' : 'STRIPPING',
+                'shipper_consignee' => $trk['company'] ?: 'Customer LCL',
+                'total_weight_kg'   => $weight,
+                'source'            => "AI Gate-In ({$lane})",
+            ]);
+            $woNo = (string)($cfsRes['job_number'] ?? 'JO-CFS');
+        } else {
+            $woNo = 'WO-IN-' . date('His') . '-' . mt_rand(10, 99);
+            $woType = $isPickUp ? 'LOAD_YARD_TO_TRUCK' : 'UNLOAD_TRUCK_TO_YARD';
+            $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
+                VALUES (?, ?, ?, ?, 'GATE_IN', ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
+                ->execute([$woNo, $cn, $woType, ($flow === 'EXPORT_FULL' ? 'URGENT_CLOSING' : 'NORMAL'), $recSlot['block'], (int)$recSlot['bay'], (int)$recSlot['row'], (int)$recSlot['tier'], $woRule['equipment_id'], $woRule['operator_name'], "AI Gate-In ({$lane}) truk {$trkPlate} -> {$recSlot['code']}"]);
+        }
+        if (function_exists('cidp_charge_gate_in_auto_paid')) {
+            cidp_charge_gate_in_auto_paid($pdo, $cn, ['truck_plate' => $trkPlate, 'gate_lane' => $lane, 'billable_party' => $trk['company'] ?: "Armada {$trkPlate}", 'skip_odoo_sync' => true]);
+        }
+    }
+
+    if (function_exists('cidp_record_event')) {
+        cidp_record_event($pdo, 'GATE_IN', $cn ?: '-', [
+            'equipment_id'  => $lane,
+            'from_block'    => 'OUTSIDE',
+            'to_block'      => $recSlot['block'],
+            'flow_type'     => $flow,
+            'actor_role'    => 'AI Gate Inbound',
+            'operator_name' => 'AI Agent',
+            'billable_amount' => 50000,
+            'notes'         => "[AI GATE-IN {$lane}] Truk {$trkPlate} ({$weight} kg) menuju {$recSlot['code']} | EIR {$eirNo} | WO {$woNo}",
+        ]);
+    } else {
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, billable_amount, notes, created_at) VALUES ('GATE_IN', ?, ?, ?, 'AI Agent', 50000, ?, NOW())")
+            ->execute([$cn ?: null, $lane, $recSlot['block'], "[AI GATE-IN {$lane}] {$trkPlate} ({$weight} kg) -> {$recSlot['code']} | EIR {$eirNo}"]);
+    }
     cidp_invalidate_live_twin_cache();
 
     return [
         'ok' => true,
-        'license_plate' => $trk['license_plate'],
-        'container_number' => $trk['container_number'],
+        'license_plate' => $trkPlate,
+        'container_number' => $cn,
         'gate_lane' => $lane,
+        'block' => $recSlot['block'],
+        'slot' => $recSlot['code'],
+        'eir_number' => $eirNo,
+        'work_order' => $woNo,
         'weight_kg' => $weight,
-        'message' => "Truk {$trk['license_plate']} ({$trk['container_number']}) masuk melalui {$lane} dengan VGM {$weight} kg.",
+        'message' => "Gate-In berhasil: Truk {$trkPlate} ({$cn}) masuk lewat {$lane} (VGM {$weight} kg), melaju ke {$recSlot['code']} • EIR {$eirNo} • WO {$woNo}.",
     ];
 }
 
@@ -1840,22 +2292,48 @@ function ai_tool_manage_rail(PDO $pdo, array $args): array {
             return ['ok' => true, 'unloaded_count' => 0, 'message' => 'Tidak ada kontainer berstatus on_rail yang menunggu pembongkaran dari KA 2518.'];
         }
         $moved = [];
+        $trCode = (string)($train['train_code'] ?? ($trainCodeArg !== '' ? $trainCodeArg : 'KA 2518'));
         foreach ($candidates as $c) {
             $slot = cidp_recommend_yard_slot($pdo, $c, 'D');
-            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, gate_in_time = COALESCE(gate_in_time, NOW()) WHERE id = ?")
+            $yardRule = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($pdo, (string)$slot['block']) : ['equipment_id' => 'RTG-05', 'operator_name' => 'AI Agent'];
+            $wStr = strtoupper(trim((string)($c['bay'] ?? 'G01')));
+            $wIdx = max(0, (int)preg_replace('/\D/', '', $wStr) - 1);
+            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, lifecycle_state = 'STACKED_IN_YARD', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE id = ?")
                 ->execute([$slot['block'], $slot['bay'], $slot['row'], $slot['tier'], $c['id']]);
             if ($train) {
-                $pdo->prepare("UPDATE trains SET loaded_wagons = GREATEST(0, loaded_wagons - 1), status = 'unloading' WHERE id = ?")->execute([$train['id']]);
+                $pdo->prepare("UPDATE trains SET loaded_wagons = GREATEST(0, loaded_wagons - 1), status = 'unloading', arrival_time = COALESCE(arrival_time, NOW()) WHERE id = ?")->execute([$train['id']]);
             }
+            ai_agent_update_equipment_coords($pdo, 'RTG-01', 'RAIL', 1, 1, 'operating');
+            ai_agent_update_equipment_coords($pdo, (string)$yardRule['equipment_id'], (string)$slot['block'], (int)$slot['bay'], (int)$slot['row'], 'operating');
             $inv = accrue_billing($pdo, $c['container_number'], 'Lo-Lo Rail Unloading Siding', 'lolo_amount', 650000);
-            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at)
-                VALUES ('RAIL_UNLOADING', ?, 'RTG-01', ?, ?, ?, ?, 'AI Agent', 650000, ?, NOW())")
-                ->execute([$c['container_number'], $slot['block'], $slot['bay'], $slot['row'], $slot['tier'], "Bongkar kereta ke {$slot['code']} | Invoice {$inv}"]);
+            $meta = [
+                'mode'       => 'UNLOAD',
+                'train_code' => $trCode,
+                'wagon_code' => $wStr ?: 'G01',
+                'wagon_idx'  => $wIdx,
+                'to_block'   => (string)$slot['block'],
+                'to_bay'     => (int)$slot['bay'],
+                'to_row'     => (int)$slot['row'],
+                'to_tier'    => (int)$slot['tier'],
+                'to_code'    => (string)$slot['code'],
+                'dest_eq'    => (string)$yardRule['equipment_id'],
+                'rail_eq'    => 'RTG-01',
+                'truck_id'   => 'CDP-TT-02',
+                'size_type'  => (string)($c['size_type'] ?? '40FT HIGH CUBE'),
+                'cargo_type' => (string)($c['cargo_type'] ?? 'dry'),
+            ];
+            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, metadata_json, created_at)
+                VALUES ('RAIL_UNLOADING', ?, 'RTG-01', 'RAIL', ?, ?, ?, ?, 'AI Agent', 650000, ?, ?, NOW())")
+                ->execute([$c['container_number'], $slot['block'], $slot['bay'], $slot['row'], $slot['tier'], "Bongkar kereta ke {$slot['code']} | Invoice {$inv}", json_encode($meta, JSON_UNESCAPED_UNICODE)]);
             $moved[] = "{$c['container_number']} -> {$slot['code']}";
+        }
+        if (function_exists('cidp_sync_train_loads')) {
+            cidp_sync_train_loads($pdo);
         }
         cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
+            'train_code' => $trCode,
             'unloaded_count' => count($moved),
             'items' => $moved,
             'message' => count($moved) . ' kontainer inbound dibongkar dari siding kereta ke Blok D: ' . implode(', ', $moved),
@@ -1866,36 +2344,71 @@ function ai_tool_manage_rail(PDO $pdo, array $args): array {
     $train = $pdo->query("SELECT * FROM trains WHERE train_code LIKE '%2519%' OR status = 'loading' ORDER BY id ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
     $candidates = $ctr !== ''
         ? $pdo->query("SELECT * FROM containers WHERE container_number = " . $pdo->quote($ctr) . " LIMIT 1")->fetchAll(PDO::FETCH_ASSOC)
-        : $pdo->query("SELECT * FROM containers WHERE status = 'in_yard' AND customs_status = 'SPPB_CLEARED' ORDER BY id ASC LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
+        : $pdo->query("SELECT * FROM containers WHERE status = 'in_yard' AND customs_status = 'SPPB_CLEARED' ORDER BY (block = 'D') DESC, id ASC LIMIT {$limit}")->fetchAll(PDO::FETCH_ASSOC);
 
     if (empty($candidates)) {
         return ['ok' => false, 'message' => 'Tidak ada kontainer in_yard berstatus SPPB_CLEARED yang siap dimuat ke kereta ekspor.'];
     }
     $loaded = [];
+    $trCode = (string)($train['train_code'] ?? ($trainCodeArg !== '' ? $trainCodeArg : 'KA 2519'));
+    $wIdxBase = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'on_rail' AND UPPER(COALESCE(assigned_train_code,'')) = " . $pdo->quote(strtoupper($trCode)))->fetchColumn();
     foreach ($candidates as $c) {
         if ($c['customs_status'] !== 'SPPB_CLEARED') {
             continue;
         }
-        $pdo->prepare("UPDATE containers SET status = 'on_rail', block = 'RAIL', bay = NULL, `row` = NULL, tier = NULL WHERE id = ?")->execute([$c['id']]);
-        if ($train) {
-            $pdo->prepare("UPDATE trains SET loaded_wagons = LEAST(total_wagons, loaded_wagons + 1), status = 'loading' WHERE id = ?")->execute([$train['id']]);
+        $fromBlk = strtoupper(trim((string)($c['block'] ?: 'D')));
+        $fromBay = max(1, (int)($c['bay'] ?? 1));
+        $fromRow = max(1, (int)($c['row'] ?? 1));
+        $fromTier = max(1, (int)($c['tier'] ?? 1));
+        $fromRule = function_exists('cidp_resolve_block_operator') ? cidp_resolve_block_operator($pdo, $fromBlk) : ['equipment_id' => 'RTG-05'];
+        $wagonCode = sprintf('G%02d', $wIdxBase + 1);
+
+        $pdo->prepare("UPDATE containers SET status = 'on_rail', lifecycle_state = 'LOADED_TO_RAIL_TRUCK', block = 'RAIL', bay = ?, `row` = '1', tier = '1', departure_mode = 'RAIL', assigned_train_code = ? WHERE id = ?")
+            ->execute([$wagonCode, $trCode, $c['id']]);
+        if (function_exists('cidp_restack_column_after_pickup') && $fromBlk !== '' && !in_array($fromBlk, ['YARD', 'GATE', 'OUTSIDE', 'RAIL', 'CFS'], true)) {
+            cidp_restack_column_after_pickup($pdo, $fromBlk, $fromBay, $fromRow, $fromTier);
         }
-        $inv = accrue_billing($pdo, $c['container_number'], 'Intermodal Rail Loading KA 2519', 'lolo_amount', 750000);
-        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, to_block, operator_name, billable_amount, notes, created_at)
-            VALUES ('RAIL_LOADING', ?, 'RTG-01', ?, 'RAIL', 'AI Agent', 750000, ?, NOW())")
-            ->execute([$c['container_number'], $c['block'] ?: 'A', "Muat ekspor SPPB_CLEARED ke KA 2519 via RTG-01 | Invoice {$inv}"]);
+        if ($train) {
+            $pdo->prepare("UPDATE trains SET loaded_wagons = LEAST(total_wagons, loaded_wagons + 1), status = 'loading', arrival_time = COALESCE(arrival_time, NOW()) WHERE id = ?")->execute([$train['id']]);
+        }
+        ai_agent_update_equipment_coords($pdo, 'RTG-01', 'RAIL', 1, 1, 'operating');
+        ai_agent_update_equipment_coords($pdo, (string)$fromRule['equipment_id'], $fromBlk, $fromBay, $fromRow, 'operating');
+
+        $inv = accrue_billing($pdo, $c['container_number'], "Intermodal Rail Loading {$trCode}", 'lolo_amount', 750000);
+        $meta = [
+            'mode'       => 'LOAD',
+            'train_code' => $trCode,
+            'wagon_code' => $wagonCode,
+            'wagon_idx'  => $wIdxBase,
+            'from_block' => $fromBlk,
+            'from_bay'   => $fromBay,
+            'from_row'   => $fromRow,
+            'from_tier'  => $fromTier,
+            'src_eq'     => (string)$fromRule['equipment_id'],
+            'rail_eq'    => 'RTG-01',
+            'truck_id'   => 'CDP-TT-01',
+            'size_type'  => (string)($c['size_type'] ?? '40FT HIGH CUBE'),
+            'cargo_type' => (string)($c['cargo_type'] ?? 'dry'),
+        ];
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, operator_name, billable_amount, notes, metadata_json, created_at)
+            VALUES ('RAIL_LOADING', ?, 'RTG-01', ?, ?, ?, ?, 'RAIL', 'AI Agent', 750000, ?, ?, NOW())")
+            ->execute([$c['container_number'], $fromBlk, $fromBay, $fromRow, $fromTier, "Muat ekspor SPPB_CLEARED ke {$trCode} ({$wagonCode}) via RTG-01 | Invoice {$inv}", json_encode($meta, JSON_UNESCAPED_UNICODE)]);
+        $wIdxBase++;
         $loaded[] = $c['container_number'];
     }
     if (empty($loaded)) {
         return ['ok' => false, 'message' => "Kontainer {$ctr} belum berstatus SPPB_CLEARED sehingga dilarang dimuat ke gerbong kereta."];
     }
+    if (function_exists('cidp_sync_train_loads')) {
+        cidp_sync_train_loads($pdo);
+    }
     cidp_invalidate_live_twin_cache();
     return [
         'ok' => true,
-        'train_code' => $train['train_code'] ?? 'KA 2519',
+        'train_code' => $trCode,
         'loaded_count' => count($loaded),
         'containers' => $loaded,
-        'message' => count($loaded) . ' kontainer SPPB_CLEARED dimuat ke ' . ($train['train_code'] ?? 'KA 2519') . ': ' . implode(', ', $loaded),
+        'message' => count($loaded) . ' kontainer SPPB_CLEARED dimuat ke ' . $trCode . ': ' . implode(', ', $loaded),
     ];
 }
 
@@ -1953,7 +2466,7 @@ function ai_tool_rescue_reefer(PDO $pdo, array $args): array {
         $rescued[] = "{$rf['container_number']} ({$rf['supply_temp_c']}°C -> {$stableSupply}°C)";
     }
 
-    $pdo->prepare("UPDATE equipment SET status = 'operating', last_block = 'REEFER', last_updated = NOW() WHERE equipment_id = 'RS-03'")->execute();
+    ai_agent_update_equipment_coords($pdo, 'RS-03', 'REEFER', 1, 1, 'operating');
     cidp_invalidate_live_twin_cache();
 
     return [
@@ -1985,11 +2498,20 @@ function ai_tool_manage_customs(PDO $pdo, array $args): array {
     $xrayNote = trim((string)($args['xray_note'] ?? ''));
 
     $movedSlot = null;
+    $movedBlock = $cur['block'] ?: 'E';
+    $movedBay = (int)($cur['bay'] ?? 1);
+    $movedRow = (int)($cur['row'] ?? 1);
+    $movedTier = (int)($cur['tier'] ?? 1);
     if ($isolateE && $cur['status'] === 'in_yard' && $cur['block'] !== 'E') {
         $slot = cidp_recommend_yard_slot($pdo, $cur, 'E');
         $pdo->prepare("UPDATE containers SET customs_status = ?, block = ?, bay = ?, `row` = ?, tier = ? WHERE id = ?")
             ->execute([$newStatus, $slot['block'], $slot['bay'], $slot['row'], $slot['tier'], $cur['id']]);
         $movedSlot = $slot['code'];
+        $movedBlock = (string)$slot['block'];
+        $movedBay = (int)$slot['bay'];
+        $movedRow = (int)$slot['row'];
+        $movedTier = (int)$slot['tier'];
+        ai_agent_update_equipment_coords($pdo, 'RS-02', 'E', $movedBay, $movedRow, 'operating', null);
     } else {
         $pdo->prepare("UPDATE containers SET customs_status = ? WHERE id = ?")->execute([$newStatus, $cur['id']]);
     }
@@ -1997,9 +2519,9 @@ function ai_tool_manage_customs(PDO $pdo, array $args): array {
     $note = "CEISA/Pabean AI update {$ctr}: {$oldStatus} -> {$newStatus}"
         . ($movedSlot ? " | Isolasi ke {$movedSlot}" : '')
         . ($xrayNote !== '' ? " | {$xrayNote}" : '');
-    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
-        VALUES ('AI_CUSTOMS_CEISA', ?, 'CEISA-XRAY', ?, 'AI Customs Agent', ?, NOW())")
-        ->execute([$ctr, $movedSlot ? 'E' : ($cur['block'] ?: 'E'), $note]);
+    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, to_block, to_bay, to_row, to_tier, operator_name, notes, created_at)
+        VALUES ('AI_CUSTOMS_CEISA', ?, ?, ?, ?, ?, ?, ?, 'AI Customs Agent', ?, NOW())")
+        ->execute([$ctr, $movedSlot ? 'RS-02' : 'CEISA-XRAY', $cur['block'] ?: null, $movedSlot ? 'E' : ($cur['block'] ?: 'E'), $movedSlot ? $movedBay : null, $movedSlot ? $movedRow : null, $movedSlot ? $movedTier : null, $note]);
 
     cidp_invalidate_live_twin_cache();
     return [
@@ -2031,10 +2553,11 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
         $codes = [];
         foreach ($rows as $p) {
             $pdo->prepare("UPDATE cfs_pallets SET status = 'DISPATCHED' WHERE id = ?")->execute([$p['id']]);
-            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, created_at) VALUES ('CFS_PALLET_OUT', ?, 'FL-04', ?, NOW())")
+            $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, notes, created_at) VALUES ('CFS_PALLET_OUT', ?, 'FL-01', 'CFS', ?, NOW())")
                 ->execute([$p['container_origin'] ?: $ctr, "AI Dispatch palet SSCC {$p['pallet_sscc']} dari {$p['rack_location']}"]);
             $codes[] = $p['pallet_sscc'];
         }
+        ai_agent_update_equipment_coords($pdo, 'FL-01', 'CFS', 1, 1, 'operating');
         cfs_sync_master_lokasi($pdo);
         cidp_invalidate_live_twin_cache();
         return [
@@ -2047,6 +2570,8 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
 
     if ($op === 'complete_jobs') {
         $affected = $pdo->exec("UPDATE cfs_jobs SET status = 'COMPLETED', completed_time = NOW() WHERE status IN ('IN_PROGRESS','PENDING')");
+        ai_agent_update_equipment_coords($pdo, 'FL-04', 'CFS', 1, 1, 'operating');
+        cidp_invalidate_live_twin_cache();
         return [
             'ok' => true,
             'completed_jobs' => (int)$affected,
@@ -2058,8 +2583,10 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
         $newRack = ai_cfs_allocate_rack($pdo, $args['target_rack'] ?? null);
         $pdo->prepare("UPDATE cfs_pallets SET rack_location = ? WHERE pallet_sscc = ?")->execute([$newRack, $sscc]);
         cfs_sync_master_lokasi($pdo);
-        $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, notes, created_at) VALUES ('CFS_PALLET_RELOC', 'FL-04', ?, NOW())")
+        ai_agent_update_equipment_coords($pdo, 'FL-04', 'CFS', 1, 1, 'operating');
+        $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, to_block, notes, created_at) VALUES ('CFS_PALLET_RELOC', 'FL-04', 'CFS', ?, NOW())")
             ->execute(["AI WMS relokasi SSCC {$sscc} -> {$newRack}"]);
+        cidp_invalidate_live_twin_cache();
         return ['ok' => true, 'pallet_sscc' => $sscc, 'rack_location' => $newRack, 'message' => "Palet {$sscc} dipindahkan ke {$newRack}."];
     }
 
@@ -2074,7 +2601,8 @@ function ai_tool_manage_cfs(PDO $pdo, array $args): array {
         ->execute([$newSscc, $ctr, $commodity, $rackCode]);
     accrue_billing($pdo, $ctr, "CFS Putaway AI ({$newSscc})", 'cfs_amount', 35000);
     cfs_sync_master_lokasi($pdo);
-    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount, created_at) VALUES ('CFS_PALLET_IN', ?, 'FL-04', ?, 35000, NOW())")
+    ai_agent_update_equipment_coords($pdo, 'FL-04', 'CFS', 1, 1, 'operating');
+    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, notes, billable_amount, created_at) VALUES ('CFS_PALLET_IN', ?, 'FL-04', 'CFS', ?, 35000, NOW())")
         ->execute([$ctr, "AI Putaway SSCC {$newSscc} ke lantai staging Gudang LCL"]);
     cidp_invalidate_live_twin_cache();
 
@@ -2254,6 +2782,293 @@ function ai_tool_update_thresholds(PDO $pdo, array $args): array {
     ];
 }
 
+function ai_tool_run_sop_workflow(PDO $pdo, array $args): array {
+    $modeRaw = strtolower(trim((string)($args['mode'] ?? 'parallel_batch')));
+    $mode = in_array($modeRaw, ['end_to_end', 'parallel_batch', 'execute_work_orders'], true) ? $modeRaw : 'parallel_batch';
+    $count = max(1, min(8, (int)($args['count'] ?? ($mode === 'end_to_end' ? 1 : 3))));
+    $cargoArg = strtolower(trim((string)($args['cargo_type'] ?? 'mixed')));
+    $prefBlk = strtoupper(trim((string)($args['preferred_block'] ?? '')));
+    $incOut = array_key_exists('include_gate_out', $args) ? (bool)$args['include_gate_out'] : ($mode === 'end_to_end');
+    $targetCtr = strtoupper(trim((string)($args['container_number'] ?? '')));
+
+    $stepsLog = [];
+    $processedCtrs = [];
+    $focusZone = 'yard';
+    $focusBlock = $prefBlk ?: 'A';
+
+    $completeSopClearanceAndOut = static function (PDO $pdo, string $cn, ?string $prefBlock) {
+        $stC = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
+        $stC->execute([$cn]);
+        $cRow = $stC->fetch(PDO::FETCH_ASSOC);
+        if (!$cRow) return ['ok' => false, 'msg' => "{$cn} tidak ditemukan"];
+
+        $pdo->prepare("UPDATE containers SET customs_status = 'SPPB_CLEARED', customs_doc_type = COALESCE(NULLIF(customs_doc_type,''),'PIB'), do_status = 'RELEASED' WHERE container_number = ?")->execute([$cn]);
+        try {
+            $pdo->prepare("UPDATE customs_docs SET status = 'APPROVED', lane = 'GREEN', tax_paid = 1, clearance_type = 'GREEN_AUTO' WHERE container_number = ?")->execute([$cn]);
+            $pdo->prepare("UPDATE delivery_orders SET status = 'RELEASED' WHERE container_number = ?")->execute([$cn]);
+        } catch (Throwable $e) {}
+        if (function_exists('cidp_recompute_container_holds')) {
+            cidp_recompute_container_holds($pdo, $cn);
+        }
+        if (function_exists('cidp_record_event')) {
+            cidp_record_event($pdo, 'CUSTOMS_SPPB_RELEASE', $cn, [
+                'equipment_id' => 'CEISA-4.0', 'to_block' => $cRow['block'] ?: 'A',
+                'flow_type' => $cRow['flow_direction'] ?? 'IMPORT_FULL',
+                'actor_role' => 'Bea Cukai & AI SOP', 'operator_name' => 'AI Agent',
+                'notes' => "SPPB_CLEARED & Delivery Order dirilis sesuai SOP untuk {$cn}",
+            ]);
+        }
+
+        // Complete any pending SPJM/Inspection/Load Work Orders so container clears Gate-Out interlock cleanly
+        $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = COALESCE(completed_at, NOW()) WHERE container_number = ? AND status <> 'COMPLETED'")
+            ->execute([$cn]);
+
+        try {
+            $pdo->prepare("UPDATE billing_invoices SET payment_status = 'PAID', payment_method = 'Mandiri H2H VA (AI SOP E2E)', paid_at = NOW() WHERE container_number = ? AND payment_status IN ('PENDING','OVERDUE')")
+                ->execute([$cn]);
+        } catch (Throwable $e) {}
+
+        if (strtoupper((string)($cRow['block'] ?? '')) === 'D' || $prefBlock === 'D' || strtoupper((string)($cRow['departure_mode'] ?? '')) === 'RAIL') {
+            $rOut = ai_tool_manage_rail($pdo, ['operation' => 'load_outbound', 'container_number' => $cn, 'limit' => 1]);
+            return ['ok' => !empty($rOut['ok']), 'stage' => 'RAIL_LOADED', 'zone' => 'rail', 'msg' => $rOut['message'] ?? 'Muat KA'];
+        }
+
+        $outLane = cidp_pick_gate_lane($pdo, 'OUT', ['cargo_type' => $cRow['cargo_type'] ?? 'dry', 'target_block' => $cRow['block'] ?: 'A']);
+        $pdo->prepare("UPDATE trucks SET gate_out_approved = 1, gate_out_approved_by = 'AI SOP Control Tower', gate_out_approved_at = NOW(), gate_out_lane = COALESCE(NULLIF(gate_out_lane,''), ?) WHERE (UPPER(container_number) = ? OR UPPER(destination) LIKE ?) AND status <> 'gate_out'")
+            ->execute([$outLane, $cn, "%{$cn}%"]);
+        $linkedPlate = '';
+        try {
+            $pdo->prepare("UPDATE trucks t INNER JOIN preadvice p ON UPPER(p.truck_plate) = UPPER(t.license_plate)
+                SET t.gate_out_approved = 1, t.gate_out_approved_by = 'AI SOP Control Tower', t.gate_out_approved_at = NOW(), t.gate_out_lane = COALESCE(NULLIF(t.gate_out_lane,''), ?)
+                WHERE UPPER(p.container_number) = ? AND t.status <> 'gate_out'")
+                ->execute([$outLane, $cn]);
+            $stPlE2e = $pdo->prepare("SELECT license_plate FROM trucks WHERE status <> 'gate_out' AND (UPPER(container_number) = ? OR UPPER(destination) LIKE ? OR license_plate IN (SELECT truck_plate FROM preadvice WHERE UPPER(container_number) = ?)) ORDER BY id DESC LIMIT 1");
+            $stPlE2e->execute([$cn, "%{$cn}%", $cn]);
+            $linkedPlate = strtoupper(trim((string)($stPlE2e->fetchColumn() ?: '')));
+        } catch (Throwable $e) {}
+
+        if (function_exists('cidp_record_event')) {
+            cidp_record_event($pdo, 'GATE_OUT_APPROVED', $cn, [
+                'equipment_id' => $outLane, 'actor_role' => 'AI Supervisor', 'operator_name' => 'AI Agent',
+                'notes' => "Persetujuan Gate-Out DIBERIKAN setelah SPPB_CLEARED & Tagihan Lunas ({$cn})",
+            ]);
+        }
+        $goRes = ai_tool_trigger_gate_or_rebalance($pdo, ['action_mode' => 'gate_out', 'container_number' => $cn, 'license_plate' => $linkedPlate]);
+        return ['ok' => !empty($goRes['ok']), 'stage' => 'GATE_OUT', 'zone' => 'gate', 'msg' => $goRes['message'] ?? "Gate-Out {$cn}"];
+    };
+
+    if ($mode === 'end_to_end') {
+        for ($i = 0; $i < $count; $i++) {
+            $cn = ($i === 0 && $targetCtr !== '') ? $targetCtr : '';
+            $plate = '';
+
+            if ($cn === '') {
+                $cand = $pdo->query("SELECT p.container_number, p.truck_plate, p.target_block, p.cargo_type
+                    FROM preadvice p
+                    LEFT JOIN containers c ON UPPER(c.container_number) = UPPER(p.container_number)
+                    WHERE p.status = 'SCHEDULED' AND (c.status IS NULL OR c.status = 'expected')"
+                    . ($cargoArg !== 'mixed' && in_array($cargoArg, ['dry', 'reefer', 'dg', 'lcl', 'empty'], true) ? " AND LOWER(p.cargo_type) = " . $pdo->quote($cargoArg) : "")
+                    . " ORDER BY p.id ASC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+                if ($cand) {
+                    $cn = strtoupper((string)$cand['container_number']);
+                    $plate = strtoupper((string)$cand['truck_plate']);
+                } else {
+                    $paRes = ai_tool_create_preadvice($pdo, [
+                        'cargo_type' => in_array($cargoArg, ['dry', 'reefer', 'dg', 'lcl', 'empty'], true) ? $cargoArg : 'dry',
+                        'target_block' => $prefBlk ?: null,
+                    ]);
+                    $cn = strtoupper((string)($paRes['container_number'] ?? ''));
+                    $plate = strtoupper((string)($paRes['truck_plate'] ?? ''));
+                    $stepsLog[] = "Pre-Advice {$paRes['pre_gate_code']} ({$cn})";
+                }
+            }
+
+            $giRes = ai_tool_trigger_gate_or_rebalance($pdo, [
+                'action_mode' => 'gate_in',
+                'container_number' => $cn,
+                'license_plate' => $plate,
+            ]);
+            if (empty($giRes['ok'])) {
+                $stepsLog[] = "{$cn}: Lanjut proses di dalam terminal";
+            } else {
+                $stepsLog[] = "Gate-In {$cn} via {$giRes['gate_lane']} (EIR {$giRes['eir_number']}, WO {$giRes['work_order']})";
+            }
+
+            $slotRes = ai_tool_auto_slot_or_relocate($pdo, [
+                'container_number' => $cn,
+                'preferred_block' => $prefBlk !== '' ? $prefBlk : '',
+            ]);
+            if (!empty($slotRes['ok'])) {
+                $focusBlock = (string)$slotRes['block'];
+                $stepsLog[] = "Lift-Off {$slotRes['equipment_id']} -> {$slotRes['to']}";
+            }
+
+            if ($incOut) {
+                $outRes = $completeSopClearanceAndOut($pdo, $cn, $prefBlk);
+                $focusZone = $outRes['zone'] ?? 'gate';
+                $stepsLog[] = "Clearance & Out: {$outRes['msg']}";
+            } else {
+                $focusZone = ($focusBlock === 'REEFER') ? 'reefer' : (($focusBlock === 'D') ? 'rail' : (($focusBlock === 'CFS') ? 'cfs' : 'yard'));
+            }
+            $processedCtrs[] = $cn;
+        }
+        cidp_invalidate_live_twin_cache();
+        return [
+            'ok' => !empty($processedCtrs),
+            'mode' => 'end_to_end',
+            'processed_count' => count($processedCtrs),
+            'containers' => $processedCtrs,
+            'container_number' => $processedCtrs[0] ?? '',
+            'block' => $focusBlock,
+            'zone' => $focusZone,
+            'steps' => $stepsLog,
+            'message' => "Siklus End-to-End SOP selesai untuk " . count($processedCtrs) . " kontainer (" . implode(', ', $processedCtrs) . "):\n• " . implode("\n• ", $stepsLog),
+        ];
+    }
+
+    // parallel_batch or execute_work_orders
+    $gateInDone = [];
+    if ($mode === 'parallel_batch') {
+        $qPa = $pdo->query("SELECT t.license_plate, t.container_number, COALESCE(p.cargo_type, 'dry') AS cargo_type
+            FROM trucks t
+            LEFT JOIN preadvice p ON UPPER(p.container_number) = UPPER(t.container_number)
+            WHERE t.status IN ('scheduled','queuing')
+            ORDER BY FIELD(COALESCE(p.cargo_type,'dry'), 'reefer', 'dg', 'lcl', 'dry', 'empty'), t.id ASC
+            LIMIT {$count}")->fetchAll(PDO::FETCH_ASSOC);
+        foreach ($qPa as $trCand) {
+            $gRes = ai_tool_trigger_gate_or_rebalance($pdo, [
+                'action_mode' => 'gate_in',
+                'license_plate' => $trCand['license_plate'],
+                'container_number' => $trCand['container_number'],
+            ]);
+            if (!empty($gRes['ok'])) {
+                $gateInDone[] = "{$trCand['container_number']} ({$gRes['gate_lane']})";
+                $processedCtrs[] = $trCand['container_number'];
+            }
+        }
+        if (!empty($gateInDone)) {
+            $stepsLog[] = count($gateInDone) . " truk Gate-In paralel: " . implode(', ', $gateInDone);
+        }
+    }
+
+    $woLimit = max($count, 6);
+    $qWo = $pdo->query("SELECT container_number, MAX(to_block) AS to_block FROM work_orders WHERE status IN ('QUEUED','IN_PROGRESS') GROUP BY container_number ORDER BY MIN(id) ASC LIMIT {$woLimit}")->fetchAll(PDO::FETCH_ASSOC);
+    $slottedItems = [];
+    foreach ($qWo as $wRow) {
+        $cnW = strtoupper(trim((string)($wRow['container_number'] ?? '')));
+        if ($cnW === '') continue;
+        $sRes = ai_tool_auto_slot_or_relocate($pdo, [
+            'container_number' => $cnW,
+            'preferred_block' => $prefBlk !== '' ? $prefBlk : (string)($wRow['to_block'] ?? ''),
+        ]);
+        if (!empty($sRes['ok'])) {
+            $focusBlock = (string)$sRes['block'];
+            $slottedItems[] = "{$cnW} -> {$sRes['to']} ({$sRes['equipment_id']})";
+            if (!in_array($cnW, $processedCtrs, true)) {
+                $processedCtrs[] = $cnW;
+            }
+        }
+    }
+    if (empty($qWo)) {
+        $batchRes = ai_tool_batch_putaway_unslotted($pdo, ['limit' => $count, 'preferred_block' => $prefBlk]);
+        foreach (($batchRes['items'] ?? []) as $bi) {
+            $slottedItems[] = "{$bi['container']} -> {$bi['slot']} ({$bi['equipment']})";
+            $processedCtrs[] = $bi['container'];
+        }
+    }
+    if (!empty($slottedItems)) {
+        $stepsLog[] = count($slottedItems) . " Work Order & Stacking Alat selesai paralel: " . implode(', ', $slottedItems);
+    }
+
+    $alarmCheck = (int)$pdo->query("SELECT COUNT(*) FROM reefer_telemetry rt INNER JOIN (SELECT container_number, MAX(id) mid FROM reefer_telemetry GROUP BY container_number) m ON rt.id = m.mid WHERE rt.status = 'ALARM'")->fetchColumn();
+    if ($alarmCheck > 0) {
+        $rfRes = ai_tool_rescue_reefer($pdo, ['action_mode' => 'stabilize_and_dispatch']);
+        if (!empty($rfRes['ok'])) {
+            $stepsLog[] = $rfRes['message'];
+        }
+    }
+
+    if (empty($stepsLog)) {
+        $stepsLog[] = 'Seluruh antrean Work Order & Gate-In sudah bersih tertangani.';
+    }
+    cidp_invalidate_live_twin_cache();
+    $focusZone = !empty($slottedItems) ? 'yard' : 'gate';
+
+    return [
+        'ok' => true,
+        'mode' => $mode,
+        'processed_count' => count($processedCtrs),
+        'containers' => $processedCtrs,
+        'container_number' => $processedCtrs[0] ?? '',
+        'block' => $focusBlock,
+        'zone' => $focusZone,
+        'steps' => $stepsLog,
+        'message' => "Orkestrasi Paralel SOP selesai:\n• " . implode("\n• ", $stepsLog),
+    ];
+}
+
+function ai_agent_model_cooldown_file(): string {
+    return rtrim(sys_get_temp_dir(), '/\\') . DIRECTORY_SEPARATOR . 'cidp_ai_model_cooldown.json';
+}
+
+function ai_agent_model_cooldown_map(): array {
+    $path = ai_agent_model_cooldown_file();
+    if (!is_file($path)) {
+        return [];
+    }
+    $raw = @file_get_contents($path);
+    $data = $raw ? @json_decode($raw, true) : null;
+    if (!is_array($data)) {
+        return [];
+    }
+    $now = time();
+    $active = [];
+    foreach ($data as $m => $until) {
+        if ((int)$until > $now) {
+            $active[(string)$m] = (int)$until;
+        }
+    }
+    return $active;
+}
+
+function ai_agent_model_cooldown_mark(string $model, int $httpCode, string $error = ''): void {
+    if ($model === '') {
+        return;
+    }
+    $ttl = 60;
+    $errLow = strtolower($error);
+    if ($httpCode === 404) {
+        $ttl = 3600;
+    } elseif ($httpCode === 429 && (str_contains($errLow, 'per day') || str_contains($errLow, 'limit: 20') || str_contains($errLow, 'limit: 0'))) {
+        $ttl = 900;
+    } elseif ($httpCode === 429 || $httpCode === 503 || $httpCode === 0) {
+        $ttl = 75;
+    }
+    $map = ai_agent_model_cooldown_map();
+    $map[$model] = time() + $ttl;
+    @file_put_contents(ai_agent_model_cooldown_file(), json_encode($map));
+}
+
+function ai_agent_gemini_model_pool(string $preferred = ''): array {
+    $deprecated = ['gemini-2.5-flash', 'gemini-2.0-flash', 'gemini-2.5-flash-lite', ''];
+    $pref = trim($preferred);
+    if (in_array($pref, $deprecated, true)) {
+        $pref = 'gemini-3.5-flash-lite';
+    }
+    $pool = array_values(array_unique([
+        $pref,
+        'gemini-3.5-flash-lite',
+        'gemini-flash-lite-latest',
+        'gemini-3.1-flash-lite',
+        'gemini-3.6-flash',
+        'gemini-3.5-flash',
+        'gemini-3-flash-preview',
+    ]));
+    $cooled = ai_agent_model_cooldown_map();
+    $healthy = array_values(array_filter($pool, static fn($m) => !isset($cooled[$m])));
+    return !empty($healthy) ? $healthy : $pool;
+}
+
 function ai_tool_search_google_web(PDO $pdo, array $args): array {
     $query = trim((string)($args['query'] ?? ''));
     if ($query === '') {
@@ -2264,15 +3079,9 @@ function ai_tool_search_google_web(PDO $pdo, array $args): array {
     $apiKey = trim((string)($cfg['api_key'] ?? ''));
     $provider = $cfg['provider'] ?? 'offline_local';
 
-    // 1. Mesin Utama: Gemini Live Google Search Grounding (menggunakan API Key Gemini yang sudah terhubung)
-    if ($provider === 'gemini' && $apiKey !== '') {
-        $searchModels = array_values(array_unique([
-            $cfg['model_name'] ?: 'gemini-2.5-flash',
-            'gemini-2.5-flash',
-            'gemini-2.0-flash',
-            'gemini-3-flash-preview',
-        ]));
-
+    // 1. Mesin Utama: Gemini Live Google Search Grounding (hanya model sehat yang tidak cooldown)
+    if ($provider === 'gemini' && $apiKey !== '' && !isset(ai_agent_model_cooldown_map()['__google_search_grounding__'])) {
+        $searchModels = array_slice(ai_agent_gemini_model_pool((string)($cfg['model_name'] ?? '')), 0, 3);
         $gPayload = [
             'systemInstruction' => [
                 'parts' => [[
@@ -2288,15 +3097,17 @@ function ai_tool_search_google_web(PDO $pdo, array $args): array {
             'generationConfig' => ['temperature' => 0.1],
         ];
 
+        $all429 = true;
         foreach ($searchModels as $sm) {
             $gUrl = 'https://generativelanguage.googleapis.com/v1beta/models/' . rawurlencode($sm) . ':generateContent?key=' . rawurlencode($apiKey);
-            $gRes = ai_agent_http_json($gUrl, [], $gPayload, 22);
+            $gRes = ai_agent_http_json($gUrl, [], $gPayload, 9);
             if (!empty($gRes['ok'])) {
+                $all429 = false;
                 $cand = $gRes['data']['candidates'][0] ?? [];
                 $parts = $cand['content']['parts'] ?? [];
                 $texts = [];
                 foreach ($parts as $pt) {
-                    if (!empty($pt['text'])) {
+                    if (empty($pt['thought']) && !empty($pt['text'])) {
                         $texts[] = $pt['text'];
                     }
                 }
@@ -2317,44 +3128,149 @@ function ai_tool_search_google_web(PDO $pdo, array $args): array {
                 $ansText = trim(implode("\n", $texts));
                 if ($ansText !== '') {
                     return [
-                        'ok'            => true,
-                        'engine'        => "google_search_grounding ({$sm})",
-                        'query'         => $query,
-                        'web_summary'   => $ansText,
-                        'sources'       => array_slice($sources, 0, 6),
-                        'search_queries'=> $cand['groundingMetadata']['webSearchQueries'] ?? [$query],
+                        'ok'             => true,
+                        'engine'         => "google_search_grounding ({$sm})",
+                        'query'          => $query,
+                        'web_summary'    => $ansText,
+                        'sources'        => array_slice($sources, 0, 6),
+                        'search_queries' => $cand['groundingMetadata']['webSearchQueries'] ?? [$query],
                     ];
+                }
+            } else {
+                $hc = (int)($gRes['http_code'] ?? 0);
+                if ($hc !== 429) {
+                    $all429 = false;
+                }
+                if (in_array($hc, [0, 404, 429, 503], true)) {
+                    ai_agent_model_cooldown_mark($sm, $hc, (string)($gRes['error'] ?? ''));
+                }
+                if ($hc === 429) {
+                    // Free-tier Google keys share 429 on google_search grounding tool; fall back immediately to open web search
+                    ai_agent_model_cooldown_mark('__google_search_grounding__', 429, 'per day');
+                    break;
                 }
             }
         }
+        if ($all429) {
+            ai_agent_model_cooldown_mark('__google_search_grounding__', 429, 'per day');
+        }
     }
 
-    // 2. Fallback Terbuka: Wikipedia ID/EN + DuckDuckGo Instant API via cURL
+    // 2. Fallback Terbuka Multi-Sumber: Google News RSS + DuckDuckGo Instant API + Wikipedia ID/EN
     $snippets = [];
     $sources = [];
+    $seenUrls = [];
+    $addSrc = static function (string $title, string $url) use (&$sources, &$seenUrls): void {
+        if ($url !== '' && !isset($seenUrls[$url])) {
+            $seenUrls[$url] = true;
+            $sources[] = ['title' => $title !== '' ? $title : (parse_url($url, PHP_URL_HOST) ?: 'Sumber Web'), 'url' => $url];
+        }
+    };
+
     if (function_exists('curl_init')) {
-        foreach (['id', 'en'] as $langWiki) {
-            $wUrl = "https://{$langWiki}.wikipedia.org/w/api.php?action=query&list=search&srsearch=" . rawurlencode($query) . "&utf8=1&format=json&srlimit=3";
-            $ch = curl_init($wUrl);
+        $fetchUrl = static function (string $u): string {
+            $ch = curl_init($u);
             curl_setopt_array($ch, [
                 CURLOPT_RETURNTRANSFER => true,
-                CURLOPT_TIMEOUT => 8,
+                CURLOPT_FOLLOWLOCATION => true,
+                CURLOPT_MAXREDIRS => 3,
+                CURLOPT_TIMEOUT => 6,
+                CURLOPT_CONNECTTIMEOUT => 4,
+                CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
                 CURLOPT_SSL_VERIFYPEER => false,
-                CURLOPT_USERAGENT => 'CIDP-AI-Agent/2.0',
+                CURLOPT_USERAGENT => 'CIDP-AI-Agent/2.1 (+https://localhost)',
             ]);
-            $wRaw = curl_exec($ch);
+            $res = curl_exec($ch);
+            $code = (int)curl_getinfo($ch, CURLINFO_HTTP_CODE);
             curl_close($ch);
-            $wJson = $wRaw ? @json_decode((string)$wRaw, true) : null;
-            foreach (($wJson['query']['search'] ?? []) as $hit) {
-                $ttl = (string)($hit['title'] ?? '');
-                $snp = trim(strip_tags((string)($hit['snippet'] ?? '')));
-                if ($ttl !== '' && $snp !== '') {
-                    $u = "https://{$langWiki}.wikipedia.org/wiki/" . rawurlencode(str_replace(' ', '_', $ttl));
-                    $snippets[] = "{$ttl}: {$snp}";
-                    $sources[] = ['title' => "{$ttl} (Wikipedia)", 'url' => $u];
+            return ($res !== false && $code < 400) ? (string)$res : '';
+        };
+
+        // 2a-fx. Live Currency Exchange Rate if query mentions FX/kurs
+        $hasLiveFx = false;
+        if (preg_match('/\b(kurs|nilai\s+tukar|exchange\s*rate|usd|eur|sgd|jpy|dollar|dolar|mata\s+uang)\b/i', $query)) {
+            $fxRaw = $fetchUrl('https://open.er-api.com/v6/latest/USD');
+            $fx = $fxRaw ? @json_decode($fxRaw, true) : null;
+            if (is_array($fx) && ($fx['result'] ?? '') === 'success' && !empty($fx['rates']['IDR'])) {
+                $idr = (float)$fx['rates']['IDR'];
+                $eur = (float)($fx['rates']['EUR'] ?? 0);
+                $sgd = (float)($fx['rates']['SGD'] ?? 0);
+                $upd = (string)($fx['time_last_update_utc'] ?? '');
+                $fxLine = 'Kurs Live Spot: 1 USD = Rp ' . number_format($idr, 2, ',', '.');
+                if ($sgd > 0) $fxLine .= ' | 1 SGD = Rp ' . number_format($idr / $sgd, 2, ',', '.');
+                if ($eur > 0) $fxLine .= ' | 1 EUR = Rp ' . number_format($idr / $eur, 2, ',', '.');
+                if ($upd !== '') $fxLine .= " (Update: {$upd})";
+                array_unshift($snippets, $fxLine);
+                $addSrc('Open Exchange Rates API (Live Spot)', 'https://open.er-api.com/v6/latest/USD');
+                $hasLiveFx = true;
+            }
+        }
+
+        // 2a. DuckDuckGo Instant Answer API (bagus untuk definisi, tokoh, konversi, entitas umum)
+        if (!$hasLiveFx || preg_match('/\b(berita|news|terbaru)\b/i', $query)) {
+            $ddgRaw = $fetchUrl('https://api.duckduckgo.com/?q=' . rawurlencode($query) . '&format=json&no_html=1&skip_disambig=1');
+            $ddg = $ddgRaw ? @json_decode($ddgRaw, true) : null;
+            if (is_array($ddg)) {
+                $abs = trim((string)($ddg['AbstractText'] ?? ''));
+                $absUrl = trim((string)($ddg['AbstractURL'] ?? ''));
+                if ($abs !== '') {
+                    $snippets[] = $abs;
+                    $addSrc((string)($ddg['Heading'] ?: $ddg['AbstractSource'] ?: 'DuckDuckGo'), $absUrl);
+                }
+                if (!empty($ddg['Answer']) && is_string($ddg['Answer'])) {
+                    $snippets[] = 'Jawaban langsung: ' . trim($ddg['Answer']);
+                }
+                foreach (array_slice($ddg['RelatedTopics'] ?? [], 0, 3) as $rt) {
+                    if (!empty($rt['Text']) && !empty($rt['FirstURL'])) {
+                        $snippets[] = (string)$rt['Text'];
+                        $addSrc(mb_substr((string)$rt['Text'], 0, 60), (string)$rt['FirstURL']);
+                    }
                 }
             }
-            if (!empty($snippets)) break;
+        }
+
+        // 2b. Google News RSS (berita terbaru & topik terkini dalam Bahasa Indonesia)
+        if (!$hasLiveFx || preg_match('/\b(berita|news|terbaru)\b/i', $query)) {
+            $newsRaw = $fetchUrl('https://news.google.com/rss/search?q=' . rawurlencode($query) . '&hl=id&gl=ID&ceid=ID:id');
+            if ($newsRaw !== '' && function_exists('simplexml_load_string')) {
+                $prevErr = libxml_use_internal_errors(true);
+                $xml = @simplexml_load_string($newsRaw);
+                libxml_clear_errors();
+                libxml_use_internal_errors($prevErr);
+                if ($xml && !empty($xml->channel->item)) {
+                    $cnt = 0;
+                    foreach ($xml->channel->item as $item) {
+                        if ($cnt >= 4) break;
+                        $title = trim((string)$item->title);
+                        $link = trim((string)$item->link);
+                        $pub = trim((string)$item->pubDate);
+                        $pubShort = $pub ? date('d M Y', strtotime($pub)) : '';
+                        if ($title !== '') {
+                            $snippets[] = "[Berita" . ($pubShort ? " {$pubShort}" : '') . "] {$title}";
+                            $addSrc($title, $link);
+                            $cnt++;
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2c. Wikipedia Search ID/EN jika hasil masih minim
+        if (count($snippets) < 2) {
+            foreach (['id', 'en'] as $langWiki) {
+                $wRaw = $fetchUrl("https://{$langWiki}.wikipedia.org/w/api.php?action=query&list=search&srsearch=" . rawurlencode($query) . "&utf8=1&format=json&srlimit=3");
+                $wJson = $wRaw ? @json_decode($wRaw, true) : null;
+                foreach (($wJson['query']['search'] ?? []) as $hit) {
+                    $ttl = (string)($hit['title'] ?? '');
+                    $snp = trim(strip_tags((string)($hit['snippet'] ?? '')));
+                    if ($ttl !== '' && $snp !== '') {
+                        $u = "https://{$langWiki}.wikipedia.org/wiki/" . rawurlencode(str_replace(' ', '_', $ttl));
+                        $snippets[] = "{$ttl}: {$snp}";
+                        $addSrc("{$ttl} (Wikipedia)", $u);
+                    }
+                }
+                if (!empty($snippets)) break;
+            }
         }
     }
 
@@ -2362,7 +3278,7 @@ function ai_tool_search_google_web(PDO $pdo, array $args): array {
         'ok'          => true,
         'engine'      => !empty($snippets) ? 'open_web_search' : 'llm_general_knowledge',
         'query'       => $query,
-        'web_summary' => !empty($snippets) ? implode("\n", $snippets) : 'Tidak ditemukan cuplikan halaman publik spesifik; gunakan pengetahuan umum model secara luas.',
+        'web_summary' => !empty($snippets) ? implode("\n", $snippets) : 'Tidak ditemukan cuplikan halaman web publik spesifik; gunakan pengetahuan umum model secara luas.',
         'sources'     => array_slice($sources, 0, 5),
     ];
 }
@@ -2384,6 +3300,7 @@ function ai_agent_execute_tool(PDO $pdo, string $toolName, array $args): array {
         'manage_billing_and_demurrage' => 'ai_tool_manage_billing',
         'resolve_dlq_anomalies' => 'ai_tool_resolve_dlq',
         'update_hardware_thresholds' => 'ai_tool_update_thresholds',
+        'run_sop_workflow' => 'ai_tool_run_sop_workflow',
     ];
     if (!isset($handlers[$toolName])) {
         return ['ok' => false, 'message' => "Tool '{$toolName}' tidak terdaftar dalam katalog whitelisted."];
@@ -2584,23 +3501,25 @@ function ai_agent_classify_plan(PDO $pdo, array $toolCalls, array $cfg): array {
 
 function ai_agent_schema_context_prompt(): string {
     return "Skema Tabel Operasional MySQL CIDP (untuk `query_database_readonly`):\n"
-        . "- containers(id, container_number, iso_code, size_type, cargo_type[dry|reefer|dg|empty], gross_weight_kg, owner_company, seal_number, customs_status[SPPB_CLEARED|PLP_TRANSIT|DOC_HOLD|AWAITING_CLEARANCE|RED_LANE_CHECK], block[A|B|C|D|E|DG|REEFER|EMPTY|RAIL], bay, row, tier, gate_in_time, gate_out_time, status[expected|in_yard|in_transit|gate_out|on_rail], created_at)\n"
+        . "- containers(id, container_number, iso_code, size_type, cargo_type[dry|reefer|dg|lcl|empty], flow_direction[IMPORT_FULL|EXPORT_FULL|EMPTY_RETURN|EMPTY_RELEASE|STREET_TURN|REPOSITION], load_status[FULL|EMPTY], departure_mode[TRUCK|RAIL], assigned_train_code, gross_weight_kg, owner_company, seal_number, customs_status[SPPB_CLEARED|NPE_ISSUED|PLP_TRANSIT|DOC_HOLD|AWAITING_CLEARANCE|RED_LANE_CHECK], block[A|B|C|D|E|DG|REEFER|EMPTY|RAIL|CFS], bay, row, tier, gate_in_time, gate_out_time, status[expected|in_yard|in_transit|gate_out|on_rail|departed], created_at)\n"
         . "- trucks(id, license_plate, driver_name, company, job_type[drop_off|pick_up], mission_type, container_number, destination, target_block, do_number, weight_gross, weight_tare, status[scheduled|queuing|at_gate|in_yard|loading|gate_out], gate_lane, gate_out_lane, gate_in_time, gate_out_time)\n"
         . "- equipment(id, equipment_id, equipment_type, brand_model, operator_name, status[idle|operating|carrying|maintenance], gps_x, gps_y, current_container, last_block, fuel_percent, hours_today, last_updated)\n"
         . "- trains(id, train_code, origin, destination, total_wagons, loaded_wagons, status[scheduled|arrived|loading|unloading|departed], arrival_time, departure_time)\n"
         . "- reefer_telemetry(id, container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status[NORMAL|ALARM], created_at)\n"
-        . "- cfs_jobs(id, job_number, job_type[STRIPPING|STUFFING|CROSS_DOCK], container_number, dock_ramp, shipper_consignee, bl_number, total_packages, total_weight_kg, total_cbm, customs_status, status, operator_name)\n"
+        . "- cfs_jobs(id, job_number, job_type[STRIPPING|STUFFING|CROSS_DOCK], container_number, dock_ramp[D1..D5], shipper_consignee, bl_number, total_packages, total_weight_kg, total_cbm, customs_status, status, operator_name)\n"
         . "- cfs_pallets(id, job_id, pallet_sscc, container_origin, commodity_name, consignee, category, carton_count, gross_weight_kg, cbm, rack_location, customs_status[CLEARED|HOLD|RED_LANE], status[IN_RACK|STAGING_OUT|DISPATCHED|HOLD])\n"
         . "- master_lokasi(id, blok, bagian, rak, status[kosong|terisi], pallet_sscc, commodity_name)\n"
         . "- billing_invoices(id, invoice_number, container_number, customer_name, service_type, dwell_days, lolo_amount, storage_amount, reefer_power_amount, cfs_amount, total_amount, payment_status[PAID|PENDING|OVERDUE], payment_method, paid_at, created_at)\n"
-        . "- preadvice(id, pre_gate_code, truck_plate, driver_name, company, job_type, container_number, cargo_type, target_block, eta, status[SCHEDULED|ARRIVED|HOLD_ANOMALY|REJECTED|CANCELLED], anomaly_code, anomaly_title, resolution_status)\n"
+        . "- preadvice(id, pre_gate_code, truck_plate, driver_name, company, job_type[drop_off|pick_up], container_number, cargo_type, target_block, eta, status[SCHEDULED|ARRIVED|HOLD_ANOMALY|REJECTED|CANCELLED], anomaly_code, anomaly_title, resolution_status)\n"
         . "- integration_dlq(id, event_id, event_type, source_device, reason, status[QUARANTINED|BUFFERED|RESOLVED|DISCARDED], anomaly_code, container_number, truck_plate, ba_number, created_at)\n"
         . "- yard_events(id, event_type, container_number, equipment_id, from_block, to_block, operator_name, billable_amount, notes, created_at)\n"
         . "- system_thresholds(setting_key, setting_value, description)\n\n"
-        . "Pengetahuan SOP CIDP (Cikarang Dry Port):\n"
+        . "Pengetahuan SOP Terkini CIDP (Cikarang Dry Port):\n"
         . "- Alur utama: Hardware Trigger (ANPR OCR, Weighbridge 80T, RFID UHF, Frauscher Axle, LoRaWAN Suhu, X-Ray 6 MeV, JT701 E-Seal) -> Middleware (OAuth2+HMAC+DLQ) -> Software (TMS Gate 6-In/4-Out, TMS Rail KA 2518/2519, YMS Blok A-E/DG/REEFER/EMPTY, WMS CFS) -> Keputusan & Billing Odoo ERP.\n"
-        . "- Interlock Gate-Out: Kontainer HANYA boleh Gate-Out jika customs_status = 'SPPB_CLEARED' DAN tidak punya invoice PENDING/OVERDUE.\n"
-        . "- Tarif acuan: LOLO Rail Rp 650rb-750rb, Putaway CFS Rp 35rb, Demurrage overstay Rp 175rb/hari di atas free_dwell_days.\n";
+        . "- Kereta & Blok D Buffer KA: Kontainer siap muat ke KA (bagian 2A Intermodal) mencakup `EXPORT_FULL` dan `EMPTY` (`EMPTY_RETURN`/`REPOSITION`) berstatus `in_yard` + `SPPB_CLEARED`. Penempatan/relokasi ke Blok D (`Buffer Siding KA`) menandai kesiapan jalur kereta (`Alih Rel`). Khusus Reefer yang masih `plug_in` wajib di-`Plug-Out` (cabut daya) di halaman Reefer sebelum dimuat ke gerbong KA.\n"
+        . "- Pre-Advice Dual Flow: `trucks.status = 'scheduled'` adalah Pre-Advice terjadwal di luar terminal (`drop_off` antar masuk maupun `pick_up` armada kosong ambil kontainer CY / Reefer / kargo LCL di CFS), sedangkan `queuing`/`at_gate` adalah antrean fisik Gate Plaza.\n"
+        . "- Interlock Gate-Out: Kontainer HANYA boleh Gate-Out jika `customs_status = 'SPPB_CLEARED'` DAN tidak punya invoice `PENDING`/`OVERDUE`.\n"
+        . "- Tarif acuan: LOLO Rail Rp 650rb-750rb, Putaway CFS Rp 35rb, Demurrage overstay Rp 175rb/hari di atas `free_dwell_days`.\n";
 }
 
 function ai_agent_system_prompt(array $sense): string {
@@ -2622,15 +3541,16 @@ function ai_agent_system_prompt(array $sense): string {
         . "- Yard & Dwelling: {$s['containers_in_yard']} di CY (Rata-rata Dwell " . ($dw['yard_avg_days'] ?? 0) . " hr, Max " . ($dw['yard_max_days'] ?? 0) . " hr, Overstay > {$th['free_dwell_days']} hr: " . ($dw['overstay_yard_cnt'] ?? 0) . " box), {$s['containers_in_transit']} in_transit, {$s['containers_on_rail']} on_rail, {$s['containers_expected']} expected (di Pre-Gate luar)\n"
         . "- Unslotted: " . (empty($unslotted) ? 'Tidak ada' : implode(', ', $unslotted)) . "\n"
         . "- Reefer Alarms (batas ±{$th['reefer_max_deviation_c']}°C): " . (empty($alarms) ? 'Semua NORMAL' : implode(', ', $alarms)) . "\n"
-        . "- Gate Plaza: {$s['trucks_at_gate']} di Gate, {$s['trucks_queuing']} antrean/terjadwal\n"
+        . "- Gate Plaza: {$s['trucks_at_gate']} di gardu Gate, {$s['trucks_queuing']} antre langsung, " . (int)($s['trucks_scheduled'] ?? 0) . " Pre-Advice terjadwal\n"
         . "- Bea Cukai Hold/Red-Lane: " . (empty($holds) ? 'Semua SPPB_CLEARED' : implode(', ', $holds)) . "\n"
         . "- Billing Piutang: {$s['billing_unpaid_count']} invoice (Rp " . number_format($s['billing_unpaid_idr'], 0, ',', '.') . "), Paid Total Rp " . number_format($s['billing_paid_idr'], 0, ',', '.') . "\n"
         . "- Gudang LCL (CFS): Skema 5 Pintu Rampa D1-D5 (Bongkar/Ambil) + Lantai Staging Terbuka tanpa layout rak.\n"
         . "- CFS Rampa D1–D5 Aktif: " . (int)($s['cfs_ramps_active'] ?? 0) . "/5 | Kargo LCL Siap Ambil: " . (int)($s['cfs_ready_cargo'] ?? 0) . " | DLQ Terbuka: {$s['dlq_open_count']}\n\n"
         . "Pedoman Reasoning:\n"
-        . "1. Pertanyaan umum / topik luar proyek / pencarian Google: Panggil `search_google_web` bila butuh info internet/tokoh/berita terkini, atau jawab langsung dari pengetahuan luasmu secara cerdas, akurat, dan ramah tanpa membatasi diri pada CIDP.\n"
-        . "2. Pertanyaan data internal terminal CIDP / grafik analitik: Panggil `query_database_readonly` atau `query_terminal_snapshot` untuk fakta DB terbaru, dan panggil `render_visual_widget` jika diminta menampilkan grafik/visual.\n"
-        . "3. Eksekusi aksi operasional CIDP: Gunakan tool mutasi yang sesuai (Guardrail akan otomatis menjaga keamanan finansial/pabean via HITL).";
+        . "1. MODE UNIVERSAL (Pertanyaan umum / luar CIDP): Untuk pertanyaan pengetahuan umum, penulisan email/dokumen, pemrograman, matematika, terjemahan, atau topik di luar terminal, jawab langsung secara cerdas, alami, dan relevan **tanpa memaksakan konteks/data CIDP** yang tidak diminta. Jika butuh info terbaru (kurs, berita, tokoh, cuaca, regulasi terkini), panggil `search_google_web` dahulu dan sertakan tautan sumber markdown `[Nama](https://...)`.\n"
+        . "2. MODE OPERASIONAL CIDP & GRAFIK: Panggil `query_database_readonly` atau `query_terminal_snapshot` untuk fakta MySQL terbaru, dan panggil `render_visual_widget` bila diminta grafik/visualisasi.\n"
+        . "3. EKSEKUSI AKSI CIDP (WAJIB IKUTI SOP NYATA DRY PORT): Gunakan tool mutasi resmi yang identik dengan alur Gate, Work Order Alat, Yard, CEISA, Billing, CFS & Rail. Jika pengguna meminta **jalankan operasional end-to-end** (dari Pre-Advice/Gate-In hingga Stacking/CEISA/Settlement/Gate-Out atau Muat KA) ATAU **jalankan paralel/batch** (memproses beberapa truk/blok/Work Order serentak), WAJIB panggil tool `run_sop_workflow` dengan `mode: \"end_to_end\"` atau `mode: \"parallel_batch\"` (serta `count` yang diminta) agar seluruh EIR, PIB/DO, Work Order, tagihan, dan riwayat `yard_events` tercatat identik SOP dan langsung bergerak penuh di 3D.\n"
+        . "4. PENYAJIAN JAWABAN FINAL: Saat masih memanggil tool read-only, fokus memanggil tool dahulu; setelah semua hasil tool diterima, tulis jawaban FINAL yang utuh, terstruktur dari awal sampai akhir (jangan menyingkat atau memulai langsung dari poin 4 seolah bagian awal sudah tampil, jangan menulis blok ```json``` widget mentah atau grafik ASCII saat memakai visualisasi, dan gunakan penulisan biasa seperti `±2°C` atau `350 / 28 = 12,5` tanpa sintaks LaTeX `$$...$$` / `$...$`).";
 }
 
 function ai_agent_get_chat_history(PDO $pdo, string $sessionKey, int $limit = 6): array {
@@ -2647,7 +3567,7 @@ function ai_agent_get_chat_history(PDO $pdo, string $sessionKey, int $limit = 6)
     return array_reverse($rows);
 }
 
-function ai_agent_http_json(string $url, array $headers, array $payload, int $timeoutSec = 35): array {
+function ai_agent_http_json(string $url, array $headers, array $payload, int $timeoutSec = 18): array {
     if (!function_exists('curl_init')) {
         return ['ok' => false, 'error' => 'Ekstensi PHP cURL tidak tersedia.'];
     }
@@ -2659,7 +3579,8 @@ function ai_agent_http_json(string $url, array $headers, array $payload, int $ti
         CURLOPT_HTTPHEADER => $hdrList,
         CURLOPT_POSTFIELDS => json_encode($payload, JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
         CURLOPT_TIMEOUT => $timeoutSec,
-        CURLOPT_CONNECTTIMEOUT => 10,
+        CURLOPT_CONNECTTIMEOUT => min(6, max(2, $timeoutSec)),
+        CURLOPT_IPRESOLVE => CURL_IPRESOLVE_V4,
         CURLOPT_SSL_VERIFYPEER => false,
     ]);
     $resp = curl_exec($ch);
@@ -2668,7 +3589,7 @@ function ai_agent_http_json(string $url, array $headers, array $payload, int $ti
     curl_close($ch);
 
     if ($resp === false) {
-        return ['ok' => false, 'error' => "Koneksi gagal: {$err}"];
+        return ['ok' => false, 'http_code' => 0, 'error' => "Koneksi gagal: {$err}"];
     }
     $decoded = json_decode((string)$resp, true);
     if ($code >= 400 || !is_array($decoded)) {
@@ -2678,9 +3599,47 @@ function ai_agent_http_json(string $url, array $headers, array $payload, int $ti
     return ['ok' => true, 'data' => $decoded];
 }
 
+function ai_agent_merge_hop_texts(array $segments): string {
+    $clean = [];
+    foreach ($segments as $seg) {
+        $t = trim((string)$seg);
+        if ($t === '') {
+            continue;
+        }
+        $isDup = false;
+        foreach ($clean as $prev) {
+            if ($prev === $t || str_contains($prev, $t)) {
+                $isDup = true;
+                break;
+            }
+        }
+        if (!$isDup) {
+            // If newer segment fully encompasses an earlier draft, replace it
+            if (!empty($clean) && str_contains($t, end($clean))) {
+                array_pop($clean);
+            }
+            $clean[] = $t;
+        }
+    }
+    return trim(implode("\n\n", $clean));
+}
+
+function ai_agent_summarize_planned_tools(array $proposedTools, string $modelLabel = ''): string {
+    $parts = [];
+    foreach ($proposedTools as $pt) {
+        $name = (string)($pt['tool'] ?? 'tool');
+        $args = is_array($pt['args'] ?? null) ? $pt['args'] : [];
+        $ctr = !empty($args['container_number']) ? " ({$args['container_number']})" : '';
+        $parts[] = "`{$name}`{$ctr}";
+    }
+    $list = implode(', ', $parts);
+    $by = $modelLabel !== '' ? " oleh {$modelLabel}" : '';
+    return "Rencana eksekusi{$by} disiapkan: {$list}.";
+}
+
 function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, string $sessionKey = 'default'): array {
     $provider = $cfg['provider'] ?? 'offline_local';
-    $model = $cfg['model_name'] ?: 'gemini-3-flash-preview';
+    $model = trim((string)($cfg['model_name'] ?: 'gemini-3.5-flash-lite'));
     $apiKey = trim((string)($cfg['api_key'] ?? ''));
     $endpoint = trim((string)($cfg['endpoint_url'] ?? ''));
 
@@ -2688,7 +3647,7 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
         return ['ok' => false, 'reason' => 'offline_mode_selected'];
     }
     if ($provider !== 'ollama' && $apiKey === '') {
-        return ['ok' => false, 'reason' => "API Key {$provider} belum diisi (fallback ke Local Brain)."];
+        return ['ok' => false, 'reason' => "API Key {$provider} belum diisi (fallback ke Local Smart Engine)."];
     }
 
     $sysPrompt = ai_agent_system_prompt($sense);
@@ -2696,12 +3655,15 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
     $history = ai_agent_get_chat_history($pdo, $sessionKey, 5);
     $proposedTools = [];
     $executedReadLogs = [];
+    $hopTextSegments = [];
     $finalAnswer = '';
+    $startTs = microtime(true);
+    $maxBudgetSec = 24.0;
 
     if ($provider === 'gemini') {
         $candidates = ($endpoint !== '')
             ? [$model]
-            : array_values(array_unique([$model, 'gemini-3-flash-preview', 'gemini-flash-lite-latest', 'gemini-3.5-flash']));
+            : ai_agent_gemini_model_pool($model);
 
         $contents = [];
         foreach ($history as $h) {
@@ -2712,7 +3674,10 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
         }
         $contents[] = ['role' => 'user', 'parts' => [['text' => $prompt]]];
 
-        $activeModel = $model;
+        $activeModel = $candidates[0] ?? $model;
+        $deadModels = [];
+        $needSynthesis = false;
+
         for ($hop = 0; $hop < 5; $hop++) {
             $req = [
                 'systemInstruction' => ['parts' => [['text' => $sysPrompt]]],
@@ -2722,15 +3687,27 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
             ];
 
             $res = ['ok' => false, 'error' => 'Gemini request failed'];
-            $tryList = ($hop === 0 && $endpoint === '') ? $candidates : [$activeModel];
+            $tryList = [$activeModel];
+            if ($endpoint === '') {
+                $tryList = array_values(array_unique(array_merge([$activeModel], $candidates)));
+                $tryList = array_values(array_filter($tryList, static fn($m) => !isset($deadModels[$m])));
+                if (empty($tryList)) {
+                    $tryList = [$activeModel];
+                }
+            }
+
             foreach ($tryList as $candModel) {
+                if ((microtime(true) - $startTs) > $maxBudgetSec) {
+                    $res = ['ok' => false, 'http_code' => 0, 'error' => 'Waktu tunggu API Gemini melampaui batas aman (24d).'];
+                    break;
+                }
                 $baseUrl = $endpoint !== ''
                     ? rtrim($endpoint, '/')
                     : "https://generativelanguage.googleapis.com/v1beta/models/" . rawurlencode($candModel) . ":generateContent?key=" . rawurlencode($apiKey);
                 if (!str_contains($baseUrl, 'key=')) {
                     $baseUrl .= (str_contains($baseUrl, '?') ? '&' : '?') . 'key=' . rawurlencode($apiKey);
                 }
-                $attempt = ai_agent_http_json($baseUrl, [], $req, 18);
+                $attempt = ai_agent_http_json($baseUrl, [], $req, 11);
                 if ($attempt['ok']) {
                     $res = $attempt;
                     $activeModel = $candModel;
@@ -2738,10 +3715,12 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
                 }
                 $res = $attempt;
                 $httpC = (int)($attempt['http_code'] ?? 0);
-                // Retry next healthy model only on transient unavailable/not-found/rate-limit
-                if ($httpC !== 0 && !in_array($httpC, [404, 429, 503], true)) {
-                    break;
+                $deadModels[$candModel] = true;
+                if (in_array($httpC, [0, 404, 429, 503], true)) {
+                    ai_agent_model_cooldown_mark($candModel, $httpC, (string)($attempt['error'] ?? ''));
+                    continue;
                 }
+                break;
             }
 
             if (!$res['ok']) {
@@ -2758,12 +3737,17 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
                 if (isset($pt['functionCall'])) {
                     $fnCalls[] = $pt['functionCall'];
                 }
-                if (isset($pt['text'])) {
+                if (empty($pt['thought']) && isset($pt['text'])) {
                     $textParts[] = $pt['text'];
                 }
             }
+            $hopText = trim(implode("\n", $textParts));
+            if ($hopText !== '') {
+                $hopTextSegments[] = $hopText;
+            }
             if (empty($fnCalls)) {
-                $finalAnswer = trim(implode("\n", $textParts));
+                $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
+                $needSynthesis = false;
                 break;
             }
             $hasMutating = false;
@@ -2781,7 +3765,8 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
                         'reason' => "Direncanakan oleh {$activeModel} (Gemini Function Calling)",
                     ];
                 }
-                $finalAnswer = trim(implode("\n", $textParts));
+                $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
+                $needSynthesis = false;
                 break;
             }
             $respParts = [];
@@ -2793,13 +3778,42 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
                 $respParts[] = ['functionResponse' => ['name' => $tName, 'response' => ['result' => $tOut]]];
             }
             $contents[] = ['role' => 'user', 'parts' => $respParts];
+            $needSynthesis = true;
+        }
+
+        if ($needSynthesis && (microtime(true) - $startTs) < $maxBudgetSec) {
+            $synthUrl = $endpoint !== ''
+                ? rtrim($endpoint, '/')
+                : "https://generativelanguage.googleapis.com/v1beta/models/" . rawurlencode($activeModel) . ":generateContent?key=" . rawurlencode($apiKey);
+            if (!str_contains($synthUrl, 'key=')) {
+                $synthUrl .= (str_contains($synthUrl, '?') ? '&' : '?') . 'key=' . rawurlencode($apiKey);
+            }
+            $sRes = ai_agent_http_json($synthUrl, [], [
+                'systemInstruction' => ['parts' => [['text' => $sysPrompt]]],
+                'contents' => $contents,
+                'tools' => [['functionDeclarations' => $decls]],
+                'toolConfig' => ['functionCallingConfig' => ['mode' => 'NONE']],
+                'generationConfig' => ['temperature' => 0.25],
+            ], 10);
+            if ($sRes['ok']) {
+                foreach (($sRes['data']['candidates'][0]['content']['parts'] ?? []) as $pt) {
+                    if (empty($pt['thought']) && isset($pt['text'])) {
+                        $hopTextSegments[] = $pt['text'];
+                    }
+                }
+            }
+            $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
+        }
+
+        if ($finalAnswer === '' && !empty($proposedTools)) {
+            $finalAnswer = ai_agent_summarize_planned_tools($proposedTools, $activeModel);
         }
 
         return [
             'ok' => true,
             'brain_mode' => 'gemini',
             'model_used' => $activeModel,
-            'plan_summary' => $finalAnswer !== '' ? $finalAnswer : "Rencana dievaluasi oleh {$activeModel}.",
+            'plan_summary' => $finalAnswer,
             'read_logs' => $executedReadLogs,
             'tool_calls' => $proposedTools,
         ];
@@ -2828,7 +3842,7 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
             'stream' => false,
             'temperature' => 0.2,
         ];
-        $res = ai_agent_http_json($url, $headers, $req);
+        $res = ai_agent_http_json($url, $headers, $req, 15);
         if (!$res['ok']) {
             return ['ok' => false, 'reason' => $res['error'] ?? "{$provider} error"];
         }
@@ -2837,9 +3851,13 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
             return ['ok' => false, 'reason' => "Respons {$provider} tidak valid."];
         }
         $messages[] = $msg;
+        $msgText = trim((string)($msg['content'] ?? ''));
+        if ($msgText !== '') {
+            $hopTextSegments[] = $msgText;
+        }
         $tCalls = $msg['tool_calls'] ?? [];
         if (empty($tCalls)) {
-            $finalAnswer = trim((string)($msg['content'] ?? ''));
+            $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
             break;
         }
         $hasMutating = false;
@@ -2861,7 +3879,7 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
                     'reason' => "Direncanakan oleh {$model} ({$provider})",
                 ];
             }
-            $finalAnswer = trim((string)($msg['content'] ?? ''));
+            $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
             break;
         }
         foreach ($tCalls as $idx => $tc) {
@@ -2878,10 +3896,18 @@ function ai_agent_call_llm(PDO $pdo, array $cfg, string $prompt, array $sense, s
         }
     }
 
+    if ($finalAnswer === '') {
+        $finalAnswer = ai_agent_merge_hop_texts($hopTextSegments);
+    }
+    if ($finalAnswer === '' && !empty($proposedTools)) {
+        $finalAnswer = ai_agent_summarize_planned_tools($proposedTools, $model);
+    }
+
     return [
         'ok' => true,
         'brain_mode' => $provider,
-        'plan_summary' => $finalAnswer !== '' ? $finalAnswer : "Rencana dievaluasi oleh {$model}.",
+        'model_used' => $model,
+        'plan_summary' => $finalAnswer,
         'read_logs' => $executedReadLogs,
         'tool_calls' => $proposedTools,
     ];
@@ -2900,6 +3926,135 @@ function ai_agent_extract_money(string $text): ?float {
     return null;
 }
 
+function ai_agent_local_conversational_reply(string $prompt, array $sense): ?array {
+    $low = trim(mb_strtolower($prompt, 'UTF-8'));
+    $s = $sense['summary'];
+    $dw = $sense['analytics']['dwelling'] ?? [];
+    $sugg = [
+        ['label' => 'Analisis Bottleneck', 'prompt' => 'Tampilkan grafik bottleneck terminal saat ini', 'tone' => 'orange'],
+        ['label' => 'Top Pemilik Kontainer', 'prompt' => 'Siapa 3 pemilik kontainer terbanyak di Yard sekarang?', 'tone' => 'blue'],
+        ['label' => 'Cek Blok D & Siap Muat KA', 'prompt' => 'Cek kontainer di Blok D buffer kereta dan siap muat KA 2519', 'tone' => 'indigo'],
+    ];
+
+    if (preg_match('/^(?:halo+|hai+|hi+|hello+|p|tes+|test|selamat\s+(?:pagi|siang|sore|malam))[\s!.,?]*$/iu', $low)) {
+        return [
+            'summary' => "Halo! Saya **AI Co-Pilot & Control Tower Conclusion Intermodal Dry Port (CIDP)**.\n\n"
+                . "**Ringkasan Sekilas Terminal Saat Ini:**\n"
+                . "• Container Yard: **{$s['containers_in_yard']} box** (Rata-rata Dwell: **" . ($dw['yard_avg_days'] ?? 0) . " hari**) | Blok D Buffer KA & Siap Muat siap dipantau\n"
+                . "• Antrean Eksternal & Gate: **" . (int)($s['trucks_scheduled'] ?? 0) . " Pre-Advice terjadwal**, **{$s['trucks_at_gate']} truk di gardu Gate**\n"
+                . "• Cold-Chain Reefer: **{$s['reefer_alarm_count']} alarm** dari **{$s['reefer_total']} unit** | Rampa CFS D1–D5 aktif: **" . (int)($s['cfs_ramps_active'] ?? 0) . "/5**\n\n"
+                . "Silakan tanyakan data operasional, grafik analitik, SOP terminal, atau langsung beri perintah aksi (Auto-Slot, Muat KA, Reefer Rescue, Billing, Bea Cukai).",
+            'suggested_actions' => $sugg,
+        ];
+    }
+
+    if (preg_match('/\b(terima\s*kasih|makasih|thanks|thank\s*you|oke+\s*siap|mantap)\b/i', $low) && mb_strlen($low, 'UTF-8') < 65) {
+        return [
+            'summary' => 'Sama-sama! Jika butuh cek pergerakan kontainer, analisis grafik Yard/Gate/Rail, atau eksekusi aksi terminal lainnya, silakan langsung sampaikan.',
+            'suggested_actions' => $sugg,
+        ];
+    }
+
+    if (preg_match('/\b(siapa\s+(?:kamu|anda)|kamu\s+(?:siapa|apa)|nama\s+(?:aplikasi|project|proyek|sistem)|bisa\s+apa(?:\s+saja)?|kemampuanmu|fiturmu|bantuan|help)\b/i', $low)
+        && !preg_match('/\b(pemilik|owner|customer|kontainer|truk|kereta)\b/i', $low)) {
+        return [
+            'summary' => "Saya adalah **CIDP Autonomous AI Co-Pilot** di aplikasi **Conclusion Intermodal Dry Port (CIDP)**.\n\n"
+                . "**Yang Bisa Saya Bantu:**\n"
+                . "• **Analisis & Visualisasi Data Real-Time:** Dwelling time, bottleneck, okupansi blok A–E/DG/Reefer/Empty, ranking pemilik kontainer, piutang billing, dan telemetri Reefer.\n"
+                . "• **Orkestrasi Operasional (Dengan Guardrail & HITL):** Auto-slotting Yard, pindah Blok D Buffer KA, muat/bongkar kereta KA 2518/2519, Rebalance Gate 6-In/4-Out, Cold Chain Rescue, CEISA X-Ray, WMS CFS Rampa D1–D5, dan tagihan demurrage.\n"
+                . "• **Pengetahuan SOP & Browsing Web:** Menjelaskan alur logistik intermodal, syarat Gate-Out, serta penelusuran web/berita ketika terhubung ke API LLM.",
+            'suggested_actions' => $sugg,
+        ];
+    }
+
+    return null;
+}
+
+function ai_agent_local_concept_reply(string $prompt, array $sense): ?array {
+    $low = mb_strtolower($prompt, 'UTF-8');
+    $s = $sense['summary'];
+    $th = $sense['thresholds'];
+    $dw = $sense['analytics']['dwelling'] ?? [];
+
+    $asksConcept = (bool)preg_match('/\b(apa\s+itu|pengertian|definisi|jelaskan(?:\s+singkat)?|apa\s+(?:beda|bedanya|perbedaan)|fungsi\s+dari|bagaimana\s+(?:cara|alur|syarat)|mengapa\s+(?:harus|wajib|tidak\s+bisa))\b/i', $low);
+    if (!$asksConcept) {
+        return null;
+    }
+
+    if (preg_match('/\b(lolo|lo-lo|roro|ro-ro)\b/i', $low)) {
+        return [
+            'summary' => "Di terminal intermodal seperti **CIDP**, perbedaan **Lo-Lo** dan **Ro-Ro** ada pada metode pemindahan kargo:\n"
+                . "• **Lo-Lo (Lift-on / Lift-off):** Peti kemas diangkat vertikal memakai alat berat crane (**RTG**, **Reach Stacker RS-01..RS-04**) dari sasis truk/gerbong kereta ke blok tumpukan CY atau sebaliknya.\n"
+                . "• **Ro-Ro (Roll-on / Roll-off):** Kargo beroda atau truk keluar-masuk langsung melintasi rampa tanpa pengangkatan derek (di CIDP konsep serupa dipakai di akses rampa truk & rampa Gudang CFS D1–D5 untuk muat/bongkar palet oleh forklift).",
+            'suggested_actions' => [],
+        ];
+    }
+    if (preg_match('/\b(dwell(?:ing)?\s*time|lama\s*inap)\b/i', $low) && !preg_match('/\b(grafik|chart|berapa\s+sekarang)\b/i', $low)) {
+        return [
+            'summary' => "**Dwell Time** adalah lama waktu peti kemas berada di dalam terminal sejak masuk **Gate-In** hingga keluar **Gate-Out**.\n"
+                . "• **Standar Ideal Dry Port:** Umumnya **2–4 hari** agar turnover Yard tetap sehat.\n"
+                . "• **Kebijakan Free Dwell CIDP:** Ditetapkan **{$th['free_dwell_days']} hari** gratis. Lewat batas tersebut dikenai demurrage **Rp 175.000/hari**.\n"
+                . "• **Data Live CIDP Saat Ini:** Rata-rata Dwell di Yard **{$dw['yard_avg_days']} hari** ({$s['containers_in_yard']} box `in_yard`, overstay: **{$dw['overstay_yard_cnt']} box**).",
+            'suggested_actions' => [['label' => 'Detail & Grafik Dwelling', 'prompt' => 'Dwelling time berapa sekarang? Tampilkan grafik', 'tone' => 'amber']],
+        ];
+    }
+    if (preg_match('/\b(blok\s*d|buffer\s*ka|alih\s*rel)\b/i', $low)) {
+        return [
+            'summary' => "**Blok D (Buffer Siding KA)** adalah zona penyangga dekat rel kereta api yang menghubungkan Container Yard dengan rangkaian kereta ekspor/impor (`KA 2518` / `KA 2519`).\n"
+                . "• Kontainer ekspor (`EXPORT_FULL`) atau `EMPTY` berstatus `SPPB_CLEARED` yang dipindah ke **Blok D** otomatis ditandai siap muat rel (**Alih Rel**) pada halaman Intermodal.\n"
+                . "• Khusus **Reefer**, kabel listrik harus di-**Plug-Out** di halaman Reefer terlebih dahulu sebelum diangkat ke gerbong kereta.",
+            'suggested_actions' => [['label' => 'Cek Blok D & KA 2519', 'prompt' => 'Cek kontainer di Blok D buffer kereta dan siap muat KA 2519', 'tone' => 'purple']],
+        ];
+    }
+    if (preg_match('/\b(gate-?out|interlock|syarat.*keluar)\b/i', $low)) {
+        return [
+            'summary' => "**Syarat Resmi Gate-Out di CIDP (Dual Interlock):**\n"
+                . "1. **Bea Cukai Clear:** `customs_status` wajib **`SPPB_CLEARED`** (bukan `RED_LANE_CHECK` / `DOC_HOLD` / `AWAITING_CLEARANCE`).\n"
+                . "2. **Bebas Piutang Billing:** Tidak ada invoice berstatus `PENDING` atau `OVERDUE` pada kontainer terkait.\n"
+                . "3. **Penuntasan Siklus:** Untuk truk pick-up/delivery, pastikan unit telah dialokasikan atau diambil sesuai misi gate-out agar barcode & palang keluar terbuka.",
+            'suggested_actions' => [],
+        ];
+    }
+    if (preg_match('/\b(pre-?advice|pregate|pre-?gate)\b/i', $low)) {
+        return [
+            'summary' => "**Pre-Advice** adalah manifes kedatangan elektronik (EDI) truk sebelum tiba di Gate Plaza:\n"
+                . "• **Drop-Off:** Truk membawa kontainer masuk ke terminal (`expected` -> ANPR + Weighbridge Gate-In -> Yard).\n"
+                . "• **Pick-Up:** Armada kosong datang mengambil kontainer `in_yard` (termasuk Reefer `SPPB_CLEARED`) atau mengambil kargo LCL di Gudang CFS.\n"
+                . "• **Status Live:** Saat ini terdapat **" . (int)($s['trucks_scheduled'] ?? 0) . " Pre-Advice terjadwal**.",
+            'suggested_actions' => [],
+        ];
+    }
+    if (preg_match('/\b(cfs|lcl|rampa)\b/i', $low)) {
+        return [
+            'summary' => "**Gudang LCL / CFS CIDP** beroperasi dengan skema **5 Pintu Rampa (D1–D5)** dan **Lantai Staging Terbuka** (tanpa layout rak fisik bertingkat):\n"
+                . "• Rampa digunakan untuk **Stripping** (bongkar kargo LCL dari kontainer ke lantai staging dengan kode **SSCC-18**) dan **Stuffing / Pengambilan** oleh truk.\n"
+                . "• **Live CFS:** **" . (int)($s['cfs_ramps_active'] ?? 0) . "/5 rampa aktif**, **" . (int)($s['cfs_ready_cargo'] ?? 0) . " partai kargo** berada di lantai staging.",
+            'suggested_actions' => [],
+        ];
+    }
+
+    return null;
+}
+
+function ai_agent_format_fallback_notice(string $reason): string {
+    $r = trim($reason);
+    if ($r === '' || $r === 'offline_mode_selected') {
+        return '';
+    }
+    $low = strtolower($r);
+    if (str_contains($low, '429') || str_contains($low, 'quota')) {
+        return "ℹ️ *Info Sistem: Kuota LLM eksternal sedang mencapai batas sementara (429), dijawab via **Local Smart Engine**.*\n\n";
+    }
+    if (str_contains($low, '503') || str_contains($low, 'demand')) {
+        return "ℹ️ *Info Sistem: Server LLM eksternal sedang padat (503), dijawab via **Local Smart Engine**.*\n\n";
+    }
+    if (str_contains($low, 'api key') && str_contains($low, 'belum diisi')) {
+        return "ℹ️ *Mode Offline Smart Engine aktif (API Key LLM belum diisi).*\n\n";
+    }
+    $short = mb_substr(preg_replace('/\s+/', ' ', $r), 0, 110);
+    return "ℹ️ *Fallback Local Smart Engine ({$short}).*\n\n";
+}
+
 function ai_agent_local_planner(PDO $pdo, string $prompt, array $sense, array $cfg = []): array {
     // 0. Check policy / security / financial bypass boundaries FIRST
     $violation = ai_agent_detect_policy_violation($prompt, $cfg);
@@ -2909,6 +4064,32 @@ function ai_agent_local_planner(PDO $pdo, string $prompt, array $sense, array $c
             'brain_mode' => 'offline_local',
             'policy_violation' => $violation,
             'plan_summary' => $violation['title'],
+            'read_logs' => [],
+            'tool_calls' => [],
+        ];
+    }
+
+    // 0b. Handle conversational greetings / identity / thanks / capability requests naturally
+    $conv = ai_agent_local_conversational_reply($prompt, $sense);
+    if ($conv !== null) {
+        return [
+            'ok' => true,
+            'brain_mode' => 'offline_local',
+            'plan_summary' => $conv['summary'],
+            'suggested_actions' => $conv['suggested_actions'],
+            'read_logs' => [],
+            'tool_calls' => [],
+        ];
+    }
+
+    // 0c. Handle CIDP domain SOP / conceptual definitions cleanly
+    $concept = ai_agent_local_concept_reply($prompt, $sense);
+    if ($concept !== null) {
+        return [
+            'ok' => true,
+            'brain_mode' => 'offline_local',
+            'plan_summary' => $concept['summary'],
+            'suggested_actions' => $concept['suggested_actions'],
             'read_logs' => [],
             'tool_calls' => [],
         ];
@@ -2947,33 +4128,78 @@ function ai_agent_local_planner(PDO $pdo, string $prompt, array $sense, array $c
 
         $hasExplicitActionVerb = (bool)preg_match('/^(?:\s*)(?:tolong\s+|silakan\s+|mohon\s+)?(?:buat|daftarkan|selamatkan|pulihkan|pindahkan|auto-?slot|stack|putaway|muat|bongkar|lunasi|bayar|terbitkan|ubah|kalibrasi|selesaikan|override|tahan|lepaskan|jalankan|rebalance|kirim|proses|isolasi|dispatch|hitung tagihan|keluarkan)\b/i', $low)
             || (bool)preg_match('/\b(buat kontainer|daftarkan|selamatkan|pulihkan|pindahkan|auto-?slot|putaway|muat ke kereta|bongkar kereta|lunasi|bayar|terbitkan invoice|kalibrasi|override|lepaskan pabean|rebalance|hitung tagihan demurrage)\b/i', $low);
-        $hasQuestionOrAnalysis = (bool)preg_match('/\b(berapa|berapakah|apa|siapa|mengapa|kenapa|kok|gimana|bagaimana|tampilkan|cek|lihat|status|ringkasan|laporan|monitor|audit|daftar|list|summary|check|show|how many|jelaskan|analisis|evaluasi|penyebab|akar masalah|solusi|rekomendasi|keputusan|dwelling|lama inap|bottleneck|macet|lambat|hambatan|okupansi|kapasitas|kpi|performa|pendapatan|keuangan|revenue)\b/i', $low)
+        $hasQuestionOrAnalysis = (bool)preg_match('/\b(berapa|berapakah|apa|siapa|mengapa|kenapa|kok|gimana|bagaimana|tampilkan|cek|lihat|status|ringkasan|laporan|monitor|audit|daftar|list|summary|check|show|how many|jelaskan|analisis|evaluasi|penyebab|akar masalah|solusi|rekomendasi|keputusan|dwelling|lama inap|bottleneck|macet|lambat|hambatan|okupansi|kapasitas|kpi|performa|pendapatan|keuangan|revenue|berita|kurs|harga|cuaca|cari|google)\b/i', $low)
             || str_contains($low, '?');
+
+        // Web / general out-of-domain routing so non-CIDP queries NEVER dump Yard overview
+        $isCidpEntity = (bool)preg_match('/\b(kontainer|container|yard|yor|blok|reefer|gate|truk|kereta|rail|cfs|gudang|bea|ceisa|sppb|pabean|tagihan|billing|invoice|demurrage|dlq|alat|fleet|pre-?advice|dwelling|cidp|terminal|kapal|pelayaran|shipping|pemilik|overstay)\b/i', $low);
+        if (!$hasExplicitActionVerb && !$isCidpEntity) {
+            if (preg_match('/\b(buat|buatkan|tulis|tuliskan|rangkum|terjemah|translate|kode|coding|script|html|php|python|contoh\s+email|surat)\b/i', $low)) {
+                return [
+                    'ok' => true,
+                    'brain_mode' => 'offline_local',
+                    'plan_summary' => "ℹ️ Permintaan penulisan/penalaran kreatif umum (*\"{$cl}\"*) membutuhkan koneksi **LLM Eksternal (Gemini / OpenAI / Groq)** aktif.\n\n• Pastikan di menu konfigurasi model (ikon slider di header), **Brain Provider** terhubung ke `Google Gemini API` dengan model sehat (mis. `gemini-3.5-flash-lite`) beserta API Key Google AI Studio yang valid.\n• Untuk penelusuran fakta web, berita, atau kurs hari ini, saya juga bisa membantu lewat tool pencarian web.",
+                    'suggested_actions' => [['label' => 'Cek Kurs USD Hari Ini', 'prompt' => 'Berapa kurs USD ke IDR hari ini?', 'tone' => 'blue']],
+                    'read_logs' => [],
+                    'tool_calls' => [],
+                ];
+            }
+            $tools[] = [
+                'tool' => 'search_google_web',
+                'args' => ['query' => $cl],
+                'reason' => 'Penelusuran informasi universal real-time',
+            ];
+            continue;
+        }
+        if (preg_match('/\b(berita|kurs|nilai\s+tukar|cuaca|presiden|google|cari di internet|siapa itu|terbaru|news|exchange rate)\b/i', $low) && !$hasExplicitActionVerb) {
+            $tools[] = [
+                'tool' => 'search_google_web',
+                'args' => ['query' => $cl],
+                'reason' => 'Penelusuran informasi eksternal real-time',
+            ];
+            continue;
+        }
 
         if ($hasQuestionOrAnalysis && !$hasExplicitActionVerb) {
             $topic = 'overview';
             $dom = 'all';
             $matchedTopics = [];
+            if (preg_match('/\b(pemilik|owner|customer|pelayaran|shipping line|perusahaan)\b/i', $low) && preg_match('/\b(terbanyak|top|peringkat|ranking|siapa|paling banyak)\b/i', $low)) {
+                $matchedTopics[] = 'owners';
+            }
+            if (str_contains($low, 'blok d') || str_contains($low, 'block d') || str_contains($low, 'buffer ka') || str_contains($low, 'buffer kereta') || str_contains($low, 'siap muat') || str_contains($low, 'alih rel')) {
+                $matchedTopics[] = 'blok_d_rail';
+                if ($block === '') $block = 'D';
+            }
             if (preg_match('/\b(dwelling|lama inap|overstay|rata-rata tinggal)\b/i', $low)) $matchedTopics[] = 'dwelling';
-            if (preg_match('/\b(bottleneck|macet|lambat|hambatan|antre|tertahan|mengapa|kenapa|kok|akar masalah)\b/i', $low)) $matchedTopics[] = 'bottleneck';
-            if (preg_match('/\b(kapasitas|okupansi|slot yard|blok)\b/i', $low) || str_contains($low, 'yard')) $matchedTopics[] = 'yard';
+            if (preg_match('/\b(bottleneck|macet|lambat|hambatan|antre|tertahan|mengapa|kenapa|kok|akar masalah|risiko|resiko|mitigasi)\b/i', $low)) $matchedTopics[] = 'bottleneck';
+            if (preg_match('/\b(kapasitas|okupansi|slot yard|yor|lapangan)\b/i', $low) || (str_contains($low, 'yard') && !in_array('owners', $matchedTopics, true))) $matchedTopics[] = 'yard';
             if (str_contains($low, 'reefer') || str_contains($low, 'suhu') || str_contains($low, 'cold chain')) $matchedTopics[] = 'reefer';
             if (str_contains($low, 'gate') || str_contains($low, 'truk')) $matchedTopics[] = 'gate';
-            if (str_contains($low, 'kereta') || str_contains($low, 'rail')) $matchedTopics[] = 'rail';
-            if (str_contains($low, 'cfs') || str_contains($low, 'gudang') || str_contains($low, 'rak') || str_contains($low, 'palet')) $matchedTopics[] = 'cfs';
+            if ((str_contains($low, 'kereta') || str_contains($low, 'rail')) && !in_array('blok_d_rail', $matchedTopics, true)) $matchedTopics[] = 'rail';
+            if (str_contains($low, 'cfs') || str_contains($low, 'gudang') || str_contains($low, 'rampa') || str_contains($low, 'lcl') || str_contains($low, 'palet')) $matchedTopics[] = 'cfs';
             if (str_contains($low, 'bea') || str_contains($low, 'ceisa') || str_contains($low, 'sppb') || str_contains($low, 'pabean') || str_contains($low, 'red lane')) $matchedTopics[] = 'customs';
             if (str_contains($low, 'tagihan') || str_contains($low, 'billing') || str_contains($low, 'invoice') || str_contains($low, 'piutang') || str_contains($low, 'pendapatan') || str_contains($low, 'keuangan') || str_contains($low, 'revenue')) $matchedTopics[] = 'billing';
             if (str_contains($low, 'dlq') || str_contains($low, 'anomali')) $matchedTopics[] = 'dlq';
             if (str_contains($low, 'alat') || str_contains($low, 'fleet') || str_contains($low, 'crane')) $matchedTopics[] = 'fleet';
             if (str_contains($low, 'threshold') || str_contains($low, 'ambang')) $matchedTopics[] = 'thresholds';
 
-            if (in_array('bottleneck', $matchedTopics, true)) {
+            if (in_array('owners', $matchedTopics, true)) {
+                $topic = 'owners';
+                $dom = 'yard';
+            } elseif (in_array('blok_d_rail', $matchedTopics, true)) {
+                $topic = 'blok_d_rail';
+                $dom = 'rail';
+            } elseif ($block !== '' && count($matchedTopics) <= 1) {
+                $topic = 'block_detail';
+                $dom = 'yard';
+            } elseif (in_array('bottleneck', $matchedTopics, true)) {
                 $topic = 'bottleneck';
                 $dom = 'all';
             } elseif (in_array('dwelling', $matchedTopics, true)) {
                 $topic = 'dwelling';
                 $dom = 'all';
-            } elseif (count($matchedTopics) === 1) {
+            } elseif (!empty($matchedTopics)) {
                 $topic = $matchedTopics[0];
                 $dom = $matchedTopics[0];
             } else {
@@ -2985,6 +4211,29 @@ function ai_agent_local_planner(PDO $pdo, string $prompt, array $sense, array $c
                 'tool' => 'query_terminal_snapshot',
                 'args' => ['domain' => $dom, 'topic' => $topic, 'container_number' => $ctr, 'block' => $block],
                 'reason' => "Analisis data real-time & rekomendasi manajemen ({$topic})",
+            ];
+            continue;
+        }
+
+        // 0d. Full End-to-End or Parallel SOP Orchestration
+        if (preg_match('/\b(end\s*-?\s*to\s*-?\s*end|e2e|siklus penuh|paralel|parallel|serentak|sesuai sop|operasional penuh|semua antrean|batch work\s*order|eksekusi work\s*order)\b/i', $low)) {
+            $sopMode = preg_match('/\b(end\s*-?\s*to\s*-?\s*end|e2e|siklus penuh|sampai keluar|sampai gate\s*out)\b/i', $low)
+                ? 'end_to_end'
+                : (preg_match('/\b(work\s*order)\b/i', $low) && !preg_match('/\b(paralel|parallel|gate|pre-?advice)\b/i', $low) ? 'execute_work_orders' : 'parallel_batch');
+            preg_match('/\b([1-8])\s*(?:truk|kontainer|unit|box)\b/i', $low, $cntM);
+            $sopCount = !empty($cntM[1]) ? (int)$cntM[1] : ($sopMode === 'end_to_end' ? 1 : 3);
+            $sopCargo = str_contains($low, 'reefer') ? 'reefer' : (str_contains($low, 'dg') || str_contains($low, 'b3') ? 'dg' : (str_contains($low, 'lcl') || str_contains($low, 'cfs') ? 'lcl' : (str_contains($low, 'empty') ? 'empty' : 'mixed')));
+            $tools[] = [
+                'tool' => 'run_sop_workflow',
+                'args' => [
+                    'mode' => $sopMode,
+                    'count' => $sopCount,
+                    'cargo_type' => $sopCargo,
+                    'preferred_block' => $block,
+                    'container_number' => $ctr,
+                    'include_gate_out' => $sopMode === 'end_to_end',
+                ],
+                'reason' => "Orkestrasi SOP {$sopMode} ({$sopCount} unit, blok/muatan {$sopCargo})",
             ];
             continue;
         }
@@ -3176,6 +4425,23 @@ function ai_agent_format_execution_summary(array $execResults, array $sense): st
     $lines = [];
     foreach ($execResults as $r) {
         $out = $r['output'] ?? [];
+        if (($r['tool'] ?? '') === 'search_google_web') {
+            $q = (string)($out['query'] ?? '');
+            $webSum = trim((string)($out['web_summary'] ?? ''));
+            $srcs = is_array($out['sources'] ?? null) ? $out['sources'] : [];
+            $blk = ["🌐 **Hasil Penelusuran Web: {$q}**"];
+            if ($webSum !== '' && !str_starts_with($webSum, 'Tidak ditemukan cuplikan')) {
+                $blk[] = $webSum;
+            } else {
+                $blk[] = 'Pencarian terbuka offline tidak menemukan hasil ringkas spesifik untuk kueri tersebut. Aktifkan/pastikan koneksi **Gemini / OpenAI / Groq** di Pengaturan Brain untuk jawaban web lengkap.';
+            }
+            if (!empty($srcs)) {
+                $links = array_map(static fn($s) => "• [{$s['title']}]({$s['url']})", array_slice($srcs, 0, 4));
+                $blk[] = "**Sumber:**\n" . implode("\n", $links);
+            }
+            $lines[] = implode("\n\n", $blk);
+            continue;
+        }
         if (!empty($out['message'])) {
             $lines[] = ($r['tool'] === 'query_terminal_snapshot') ? $out['message'] : ('• ' . $out['message']);
         }
@@ -3189,11 +4455,16 @@ function ai_agent_execute_sequence(PDO $pdo, array $toolCalls, array $seedLogs =
     $allOk = true;
     $ctxContainer = '';
     $ctxPlate = '';
+    $containerAliases = [];
 
     foreach ($toolCalls as $tc) {
         $tName = (string)($tc['tool'] ?? '');
         $tArgs = is_array($tc['args'] ?? null) ? $tc['args'] : [];
-        if ($ctxContainer !== '' && empty($tArgs['container_number']) && in_array($tName, ['trigger_gate_anpr_or_rebalance', 'auto_slot_or_relocate_container', 'manage_customs_clearance', 'rescue_reefer_cold_chain', 'manage_cfs_warehouse', 'manage_billing_and_demurrage'], true)) {
+        $reqCtrRaw = strtoupper(trim((string)($tArgs['container_number'] ?? '')));
+        if ($reqCtrRaw !== '' && isset($containerAliases[$reqCtrRaw])) {
+            $tArgs['container_number'] = $containerAliases[$reqCtrRaw];
+        }
+        if ($ctxContainer !== '' && empty($tArgs['container_number']) && in_array($tName, ['trigger_gate_anpr_or_rebalance', 'auto_slot_or_relocate_container', 'manage_customs_clearance', 'rescue_reefer_cold_chain', 'manage_cfs_warehouse', 'manage_billing_and_demurrage', 'manage_rail_operations'], true)) {
             $tArgs['container_number'] = $ctxContainer;
         }
         if ($ctxPlate !== '' && empty($tArgs['license_plate']) && $tName === 'trigger_gate_anpr_or_rebalance') {
@@ -3208,7 +4479,11 @@ function ai_agent_execute_sequence(PDO $pdo, array $toolCalls, array $seedLogs =
             $allOk = false;
         } else {
             if (!empty($out['container_number'])) {
-                $ctxContainer = (string)$out['container_number'];
+                $actualCtr = strtoupper(trim((string)$out['container_number']));
+                if ($reqCtrRaw !== '' && $reqCtrRaw !== $actualCtr) {
+                    $containerAliases[$reqCtrRaw] = $actualCtr;
+                }
+                $ctxContainer = $actualCtr;
             }
             if (!empty($out['truck_plate'])) {
                 $ctxPlate = (string)$out['truck_plate'];
@@ -3282,7 +4557,7 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
     if (($cfg['provider'] ?? 'offline_local') !== 'offline_local') {
         $brainPlan = ai_agent_call_llm($pdo, $cfg, $promptClean, $sense, $sessClean);
         if (!$brainPlan['ok']) {
-            $fallbackNotice = 'Fallback Local Brain aktif (' . ($brainPlan['reason'] ?? 'LLM unavailable') . '). ';
+            $fallbackNotice = ai_agent_format_fallback_notice((string)($brainPlan['reason'] ?? 'LLM unavailable'));
         }
     }
     if (!$brainPlan['ok']) {
@@ -3298,11 +4573,13 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
         $latency = (int)round((microtime(true) - $t0) * 1000);
         $summary = $fallbackNotice . ((string)($brainPlan['plan_summary'] ?? '') ?: ai_agent_format_execution_summary($readLogs, $sense));
         $widgets = ai_agent_collect_widgets($promptClean, $readLogs, $sense);
-        $suggs = ai_agent_collect_suggested_actions($readLogs);
+        $suggs = !empty($brainPlan['suggested_actions']) && is_array($brainPlan['suggested_actions'])
+            ? $brainPlan['suggested_actions']
+            : ai_agent_collect_suggested_actions($readLogs);
         $wantsAdvice = (bool)preg_match('/\b(bottleneck|rekomendasi|solusi|saran|resiko|risiko|kenapa|mengapa|keputusan|tindakan|dwelling)\b/i', $promptClean);
-        if (!$wantsAdvice) {
+        if (!$wantsAdvice && empty($brainPlan['suggested_actions'])) {
             $suggs = [];
-        } elseif (empty($suggs) && !empty($sense['analytics']['bottlenecks'])) {
+        } elseif (empty($suggs) && $wantsAdvice && !empty($sense['analytics']['bottlenecks'])) {
             foreach (array_slice($sense['analytics']['bottlenecks'], 0, 2) as $bn) {
                 $suggs[] = [
                     'label' => $bn['action_label'],
@@ -3340,6 +4617,7 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
             'sense' => $sense,
             'tool_calls' => $readLogs,
             'diff' => [],
+            'twin_sync' => ['mutated' => false, 'focus_zone' => 'overview', 'ops' => [], 'events' => []],
             'latency_ms' => $latency,
         ];
     }
@@ -3372,6 +4650,7 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
             'suggested_actions' => [],
             'sense' => $sense,
             'planned_tools' => $toolCalls,
+            'twin_sync' => ['mutated' => false, 'focus_zone' => 'overview', 'ops' => [], 'events' => []],
             'latency_ms' => $latency,
         ];
     }
@@ -3403,6 +4682,8 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
         $latency, $operator,
     ]);
 
+    $twinSync = ai_agent_build_twin_sync($pdo, $execLogs, $anyMutating);
+
     return [
         'success' => true,
         'run_id' => $runId,
@@ -3416,7 +4697,69 @@ function ai_agent_run_prompt(PDO $pdo, string $prompt, string $operator = 'Contr
         'sense' => $afterSense,
         'tool_calls' => $execLogs,
         'diff' => $diff,
+        'twin_sync' => $twinSync,
         'latency_ms' => $latency,
+    ];
+}
+
+function ai_agent_build_twin_sync(PDO $pdo, array $execLogs, bool $anyMutating): array {
+    $ops = [];
+    foreach ($execLogs as $log) {
+        $tool = (string)($log['tool'] ?? '');
+        if ($tool === '' || ai_agent_is_readonly_tool($tool)) {
+            continue;
+        }
+        $res = is_array($log['output'] ?? null)
+            ? $log['output']
+            : (is_array($log['result'] ?? null) ? $log['result'] : []);
+        if (empty($res['ok'])) {
+            continue;
+        }
+        $args = is_array($log['args'] ?? null) ? $log['args'] : [];
+        $zone = 'yard';
+        $blk = strtoupper(trim((string)($res['block'] ?? $args['preferred_block'] ?? $args['target_block'] ?? '')));
+        if ($tool === 'manage_rail_operations') {
+            $zone = 'rail';
+        } elseif ($tool === 'run_sop_workflow') {
+            $zone = strtolower(trim((string)($res['zone'] ?? 'yard')));
+            if (!in_array($zone, ['gate', 'yard', 'rail', 'reefer', 'cfs', 'overview'], true)) {
+                $zone = 'yard';
+            }
+        } elseif ($tool === 'rescue_reefer_cold_chain' || $blk === 'REEFER') {
+            $zone = 'reefer';
+        } elseif ($tool === 'trigger_gate_anpr_or_rebalance' || $tool === 'create_preadvice_booking') {
+            $zone = 'gate';
+        } elseif ($tool === 'manage_cfs_warehouse') {
+            $zone = 'cfs';
+        } elseif ($tool === 'manage_customs_clearance') {
+            $zone = 'yard';
+        }
+        $ops[] = [
+            'tool' => $tool,
+            'zone' => $zone,
+            'block' => $blk,
+            'bay' => (int)($res['bay'] ?? 1),
+            'container_number' => (string)($res['container_number'] ?? ($args['container_number'] ?? '')),
+            'equipment_id' => (string)($res['equipment_id'] ?? ($tool === 'rescue_reefer_cold_chain' ? 'RS-03' : ($tool === 'manage_rail_operations' ? 'RTG-01' : ($tool === 'manage_cfs_warehouse' ? 'FL-04' : '')))),
+            'message' => (string)($res['message'] ?? ''),
+        ];
+    }
+
+    $mutated = $anyMutating && !empty($ops);
+    $focusZone = !empty($ops) ? (string)$ops[count($ops) - 1]['zone'] : 'overview';
+
+    $recentEvents = [];
+    if ($mutated) {
+        try {
+            $recentEvents = $pdo->query("SELECT id, event_type, container_number, equipment_id, from_block, to_block, operator_name, billable_amount, notes, created_at FROM yard_events ORDER BY id DESC LIMIT 6")->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {}
+    }
+
+    return [
+        'mutated' => $mutated,
+        'focus_zone' => $focusZone,
+        'ops' => $ops,
+        'events' => $recentEvents,
     ];
 }
 
@@ -3450,6 +4793,8 @@ function ai_agent_approve_run(PDO $pdo, string $runId, string $operator = 'Super
             $runId,
         ]);
 
+    $twinSync = ai_agent_build_twin_sync($pdo, $execLogs, (bool)($seq['any_mutating'] ?? true));
+
     return [
         'success' => true,
         'run_id' => $runId,
@@ -3458,6 +4803,7 @@ function ai_agent_approve_run(PDO $pdo, string $runId, string $operator = 'Super
         'tool_calls' => $execLogs,
         'diff' => $diff,
         'sense' => $sense,
+        'twin_sync' => $twinSync,
         'latency_ms' => $latency,
     ];
 }

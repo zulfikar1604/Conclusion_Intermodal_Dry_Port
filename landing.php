@@ -363,7 +363,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
         }
     </style>
     <!-- Multilingual Engine (Indonesian / English - 100% Local Offline Fast) -->
-    <script src="assets/js/landing-i18n.js"></script>
+    <script src="assets/js/landing-i18n.js?v=<?= @filemtime(__DIR__ . '/assets/js/landing-i18n.js') ?: '20261208b' ?>"></script>
 </head>
 <body class="bg-white text-slate-800 antialiased selection:bg-orange-500 selection:text-white">
 
@@ -1559,6 +1559,82 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 </div>
 
                 <!-- Mitra Terintegrasi -->
+                <?php
+                $cidpPartners = [
+                    [
+                        'name' => 'KAI LOGISTIK',
+                        'logo' => 'assets/img/partners/kai-logistik.svg',
+                        'i18n' => 'net_p1_role',
+                        'role' => 'Operator Kereta Intermodal',
+                        'badge' => 'H2H Rail Siding',
+                    ],
+                    [
+                        'name' => 'PELINDO',
+                        'logo' => 'assets/img/Logo_Baru_Pelindo_(2021).png',
+                        'i18n' => 'net_p2_role',
+                        'role' => 'Pelabuhan Tanjung Priok',
+                        'badge' => 'Priok Seaport Hub',
+                    ],
+                    [
+                        'name' => 'BEA CUKAI',
+                        'logo' => 'assets/img/Bea%20cukai.png',
+                        'i18n' => 'net_p3_role',
+                        'role' => 'CEISA 4.0 H2H Clearance',
+                        'badge' => 'DJBC Kemenkeu RI',
+                    ],
+                    [
+                        'name' => 'ALFI / ILFA',
+                        'logo' => 'assets/img/partners/alfi-ilfa.png',
+                        'i18n' => 'net_p4_role',
+                        'role' => 'Asosiasi Forwarder Indonesia',
+                        'badge' => 'Logistics Network',
+                    ],
+                ];
+
+                $cidpClients = [
+                    // Pelayaran Global (14)
+                    ['name' => 'Maersk',            'logo' => 'assets/img/clients/maersk.svg',             'cat' => 'shipping_global',   'tag' => 'Global Shipping • Denmark'],
+                    ['name' => 'MSC',               'logo' => 'assets/img/clients/msc.svg',                'cat' => 'shipping_global',   'tag' => 'Global Shipping • Switzerland'],
+                    ['name' => 'CMA CGM',           'logo' => 'assets/img/clients/cma-cgm.svg',            'cat' => 'shipping_global',   'tag' => 'Global Shipping • France'],
+                    ['name' => 'COSCO Shipping',    'logo' => 'assets/img/clients/cosco.svg',              'cat' => 'shipping_global',   'tag' => 'Global Shipping • China'],
+                    ['name' => 'Hapag-Lloyd',       'logo' => 'assets/img/clients/hapag-lloyd.svg',        'cat' => 'shipping_global',   'tag' => 'Global Shipping • Germany'],
+                    ['name' => 'ONE Line',          'logo' => 'assets/img/clients/one-line.svg',           'cat' => 'shipping_global',   'tag' => 'Ocean Network Express'],
+                    ['name' => 'Evergreen Line',    'logo' => 'assets/img/clients/evergreen.svg',          'cat' => 'shipping_global',   'tag' => 'Global Shipping • Taiwan'],
+                    ['name' => 'HMM',               'logo' => 'assets/img/clients/hmm.svg',                'cat' => 'shipping_global',   'tag' => 'Global Shipping • South Korea'],
+                    ['name' => 'ZIM',               'logo' => 'assets/img/clients/zim.svg',                'cat' => 'shipping_global',   'tag' => 'Integrated Shipping • Global'],
+                    ['name' => 'OOCL',              'logo' => 'assets/img/clients/oocl.svg',               'cat' => 'shipping_global',   'tag' => 'Container Line • Hong Kong'],
+                    ['name' => 'K Line',            'logo' => 'assets/img/clients/k-line.png',             'cat' => 'shipping_global',   'tag' => 'Kawasaki Kisen • Japan'],
+                    ['name' => 'SITC',              'logo' => 'assets/img/clients/sitc.svg',               'cat' => 'shipping_global',   'tag' => 'Intra-Asia Shipping'],
+                    ['name' => 'RCL',               'logo' => 'assets/img/clients/rcl.png',                'cat' => 'shipping_global',   'tag' => 'Regional Container Lines'],
+                    ['name' => 'Matson',            'logo' => 'assets/img/clients/matson.png',             'cat' => 'shipping_global',   'tag' => 'Pacific Container Line'],
+
+                    // Pelayaran Nasional (6)
+                    ['name' => 'Meratus Line',       'logo' => 'assets/img/clients/meratus.png',           'cat' => 'shipping_national', 'tag' => 'Pelayaran Nasional • ID'],
+                    ['name' => 'SPIL',               'logo' => 'assets/img/clients/spil.svg',              'cat' => 'shipping_national', 'tag' => 'Salam Pacific Lines • ID'],
+                    ['name' => 'Samudera Indonesia', 'logo' => 'assets/img/clients/samudera-indonesia.png','cat' => 'shipping_national', 'tag' => 'Shipping & Logistics • ID'],
+                    ['name' => 'PT Temas Tbk',       'logo' => 'assets/img/clients/temas.png',             'cat' => 'shipping_national', 'tag' => 'Pelayaran Nusantara • ID'],
+                    ['name' => 'Tanto Intim Line',   'logo' => 'assets/img/clients/tanto.png',             'cat' => 'shipping_national', 'tag' => 'Domestic Container • ID'],
+                    ['name' => 'PT PELNI',           'logo' => 'assets/img/clients/pelni.svg',             'cat' => 'shipping_national', 'tag' => 'BUMN Tol Laut • ID'],
+
+                    // Logistik, Freight Forwarding & 3PL (16)
+                    ['name' => 'DHL',                'logo' => 'assets/img/clients/dhl.svg',               'cat' => 'logistics_3pl',     'tag' => 'Global Forwarding & 3PL'],
+                    ['name' => 'Kuehne+Nagel',       'logo' => 'assets/img/clients/kuehne-nagel.png',      'cat' => 'logistics_3pl',     'tag' => 'Sea & Air Freight • Global'],
+                    ['name' => 'DB Schenker',        'logo' => 'assets/img/clients/db-schenker.svg',       'cat' => 'logistics_3pl',     'tag' => 'Contract Logistics • Global'],
+                    ['name' => 'DSV',                'logo' => 'assets/img/clients/dsv.png',               'cat' => 'logistics_3pl',     'tag' => 'Global Transport & Logistics'],
+                    ['name' => 'Nippon Express',     'logo' => 'assets/img/clients/nippon-express.svg',    'cat' => 'logistics_3pl',     'tag' => 'NX Group Logistics • Japan'],
+                    ['name' => 'CEVA Logistics',     'logo' => 'assets/img/clients/ceva-logistics.svg',    'cat' => 'logistics_3pl',     'tag' => '3PL & Freight Management'],
+                    ['name' => 'Expeditors',         'logo' => 'assets/img/clients/expeditors.svg',        'cat' => 'logistics_3pl',     'tag' => 'Customs & Global Logistics'],
+                    ['name' => 'GEODIS',             'logo' => 'assets/img/clients/geodis.svg',            'cat' => 'logistics_3pl',     'tag' => 'Supply Chain Operator'],
+                    ['name' => 'Bollore Logistics',  'logo' => 'assets/img/clients/bollore-logistics.svg', 'cat' => 'logistics_3pl',     'tag' => 'International Forwarding'],
+                    ['name' => 'FedEx Express',      'logo' => 'assets/img/clients/fedex.svg',             'cat' => 'logistics_3pl',     'tag' => 'Global Express Cargo'],
+                    ['name' => 'UPS',                'logo' => 'assets/img/clients/ups.svg',               'cat' => 'logistics_3pl',     'tag' => 'Supply Chain & Parcel'],
+                    ['name' => 'Puninar Logistics',  'logo' => 'assets/img/clients/puninar.png',           'cat' => 'logistics_3pl',     'tag' => 'Integrated Logistics • ID'],
+                    ['name' => 'Pos Indonesia',      'logo' => 'assets/img/clients/pos-indonesia.svg',     'cat' => 'logistics_3pl',     'tag' => 'PosIND Logistik • ID'],
+                    ['name' => 'JNE Express',        'logo' => 'assets/img/clients/jne.png',               'cat' => 'logistics_3pl',     'tag' => 'Cargo & Express • ID'],
+                    ['name' => 'J&T Express',        'logo' => 'assets/img/clients/jnt-express.svg',       'cat' => 'logistics_3pl',     'tag' => 'Distribution Network • ID'],
+                    ['name' => 'SiCepat Ekspres',    'logo' => 'assets/img/clients/sicepat.svg',           'cat' => 'logistics_3pl',     'tag' => 'Domestic Logistics • ID'],
+                ];
+                ?>
                 <div class="pt-8 border-t border-slate-200">
                     <div class="text-xs font-mono text-slate-500 uppercase tracking-wider mb-6 flex items-center gap-2 font-bold">
                         <i class="fa-solid fa-handshake text-cdp-blue"></i>
@@ -1566,22 +1642,55 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                     </div>
 
                     <div class="grid grid-cols-2 sm:grid-cols-4 gap-4 text-center">
-                        <div class="p-4 rounded-2xl bg-white border border-slate-200 hover:border-orange-500 transition-colors shadow-2xs">
-                            <div class="font-extrabold text-sm sm:text-base text-cdp-navy">KAI LOGISTIK</div>
-                            <div class="text-[10px] text-slate-500 mt-1" data-i18n="net_p1_role">Operator Kereta Intermodal</div>
+                        <?php foreach ($cidpPartners as $pt): ?>
+                        <div class="p-4 sm:p-5 rounded-2xl bg-white border border-slate-200 hover:border-orange-500 hover:shadow-md transition-all shadow-2xs flex flex-col items-center justify-between group">
+                            <div class="h-14 sm:h-16 w-full flex items-center justify-center px-2 mb-2.5">
+                                <img src="<?= htmlspecialchars($pt['logo']) ?>" alt="Logo <?= htmlspecialchars($pt['name']) ?>" loading="lazy" class="max-h-12 sm:max-h-14 max-w-[175px] w-auto object-contain transition-transform duration-200 group-hover:scale-105">
+                            </div>
+                            <div class="w-full pt-2.5 border-t border-slate-100">
+                                <div class="font-extrabold text-sm sm:text-base text-cdp-navy"><?= htmlspecialchars($pt['name']) ?></div>
+                                <div class="text-[11px] text-slate-500 mt-0.5" data-i18n="<?= htmlspecialchars($pt['i18n']) ?>"><?= htmlspecialchars($pt['role']) ?></div>
+                                <span class="inline-block mt-1.5 px-2 py-0.5 rounded-full bg-slate-100 text-slate-600 text-[9.5px] font-mono font-semibold"><?= htmlspecialchars($pt['badge']) ?></span>
+                            </div>
                         </div>
-                        <div class="p-4 rounded-2xl bg-white border border-slate-200 hover:border-orange-500 transition-colors shadow-2xs">
-                            <div class="font-extrabold text-sm sm:text-base text-cdp-navy">PELINDO</div>
-                            <div class="text-[10px] text-slate-500 mt-1" data-i18n="net_p2_role">Pelabuhan Tanjung Priok</div>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+
+                <!-- Our Client: Perusahaan Pelayaran & Logistik -->
+                <div class="pt-8 mt-8 border-t border-slate-200">
+                    <div class="flex flex-col lg:flex-row lg:items-center lg:justify-between gap-3 mb-5">
+                        <div>
+                            <div class="text-xs font-mono text-slate-500 uppercase tracking-wider flex flex-wrap items-center gap-2 font-bold">
+                                <i class="fa-solid fa-ship text-orange-600"></i>
+                                <span data-i18n="net_client_title">Our Client &bull; Perusahaan Pelayaran &amp; Logistik</span>
+                                <span class="px-2.5 py-0.5 rounded-full bg-orange-50 text-orange-700 border border-orange-200 text-[10px] font-extrabold tracking-normal normal-case" data-i18n="net_client_badge">36 Perusahaan Terkemuka</span>
+                            </div>
+                            <p class="text-[11px] text-slate-500 mt-1" data-i18n="net_cli_note">
+                                Mendukung operasional kontainer ekspor, impor &amp; domestik terhubung langsung dengan Koridor Tanjung Priok.
+                            </p>
                         </div>
-                        <div class="p-4 rounded-2xl bg-white border border-slate-200 hover:border-orange-500 transition-colors shadow-2xs">
-                            <div class="font-extrabold text-sm sm:text-base text-cdp-navy">BEA CUKAI</div>
-                            <div class="text-[10px] text-slate-500 mt-1" data-i18n="net_p3_role">CEISA 4.0 H2H Clearance</div>
+
+                        <div class="flex flex-wrap items-center gap-1.5" id="clientFilterTabs">
+                            <button type="button" onclick="filterClientLogos('all', this)" data-filter="all" class="client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-[#002f5e] text-white shadow-2xs transition cursor-pointer" data-i18n="net_cli_all">Semua (36)</button>
+                            <button type="button" onclick="filterClientLogos('shipping_global', this)" data-filter="shipping_global" class="client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600 transition cursor-pointer" data-i18n="net_cli_global">Pelayaran Global (14)</button>
+                            <button type="button" onclick="filterClientLogos('shipping_national', this)" data-filter="shipping_national" class="client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600 transition cursor-pointer" data-i18n="net_cli_nat">Pelayaran Nasional (6)</button>
+                            <button type="button" onclick="filterClientLogos('logistics_3pl', this)" data-filter="logistics_3pl" class="client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600 transition cursor-pointer" data-i18n="net_cli_3pl">Logistik &amp; 3PL (16)</button>
                         </div>
-                        <div class="p-4 rounded-2xl bg-white border border-slate-200 hover:border-orange-500 transition-colors shadow-2xs">
-                            <div class="font-extrabold text-sm sm:text-base text-cdp-navy">ALFI / ILFA</div>
-                            <div class="text-[10px] text-slate-500 mt-1" data-i18n="net_p4_role">Asosiasi Forwarder Indonesia</div>
+                    </div>
+
+                    <div id="ourClientLogoGrid" class="grid grid-cols-2 sm:grid-cols-3 md:grid-cols-4 lg:grid-cols-6 gap-3">
+                        <?php foreach ($cidpClients as $cl): ?>
+                        <div data-client-cat="<?= htmlspecialchars($cl['cat']) ?>" class="client-logo-card p-3 rounded-xl bg-white border border-slate-200/90 hover:border-orange-500 hover:shadow-md transition-all shadow-2xs flex flex-col items-center justify-between text-center group min-h-[104px]">
+                            <div class="h-12 w-full flex items-center justify-center px-1.5">
+                                <img src="<?= htmlspecialchars($cl['logo']) ?>" alt="Logo <?= htmlspecialchars($cl['name']) ?>" loading="lazy" class="max-h-10 max-w-full w-auto object-contain transition-transform duration-200 group-hover:scale-105">
+                            </div>
+                            <div class="w-full pt-1.5 mt-1.5 border-t border-slate-100">
+                                <div class="text-[11px] font-extrabold text-slate-800 truncate"><?= htmlspecialchars($cl['name']) ?></div>
+                                <div class="text-[9.5px] font-medium text-slate-400 truncate"><?= htmlspecialchars($cl['tag']) ?></div>
+                            </div>
                         </div>
+                        <?php endforeach; ?>
                     </div>
                 </div>
 
@@ -2010,13 +2119,31 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
             networkOpen = !networkOpen;
 
             if (networkOpen) {
-                content.style.maxHeight = '2000px';
+                content.style.maxHeight = Math.max(content.scrollHeight + 120, 4800) + 'px';
                 content.style.opacity = '1';
                 caret.style.transform = 'rotate(0deg)';
             } else {
                 content.style.maxHeight = '0px';
                 content.style.opacity = '0';
                 caret.style.transform = 'rotate(-90deg)';
+            }
+        }
+
+        function filterClientLogos(cat, btn) {
+            const cards = document.querySelectorAll('#ourClientLogoGrid .client-logo-card');
+            cards.forEach(card => {
+                const c = card.getAttribute('data-client-cat');
+                if (cat === 'all' || c === cat) {
+                    card.classList.remove('hidden');
+                } else {
+                    card.classList.add('hidden');
+                }
+            });
+            document.querySelectorAll('#clientFilterTabs .client-tab-btn').forEach(b => {
+                b.className = 'client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-white border border-slate-200 text-slate-600 hover:border-orange-400 hover:text-orange-600 transition cursor-pointer';
+            });
+            if (btn) {
+                btn.className = 'client-tab-btn px-3 py-1.5 rounded-full text-[11px] font-bold bg-[#002f5e] text-white shadow-2xs transition cursor-pointer';
             }
         }
 

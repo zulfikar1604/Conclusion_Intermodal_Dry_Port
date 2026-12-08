@@ -52,6 +52,13 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
     $preadvice_hold_cnt = 0;
     $dlq_open_cnt = 0;
     $odoo_failed_cnt = 0;
+    $gate_ready_out = 0;
+    $sysTh = ($pdo instanceof PDO && function_exists('cidp_get_thresholds'))
+        ? cidp_get_thresholds($pdo)
+        : (function_exists('cidp_get_thresholds') ? cidp_get_thresholds(null) : []);
+    $flow_summary = function_exists('cidp_compute_flow_summary')
+        ? cidp_compute_flow_summary($pdo)
+        : [];
     $rail_tracks = [
         't1_code' => 'KA 2518', 't1_loaded' => 0, 't1_total' => 30, 't1_status' => 'scheduled',
         't2_code' => 'KA 2519', 't2_loaded' => 0, 't2_total' => 30, 't2_status' => 'scheduled',
@@ -132,10 +139,20 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
                 $odoo_failed_cnt = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE odoo_sync_status = 'FAILED'")->fetchColumn();
             } catch (Throwable $oe) {}
 
-            $gTrkRows = $pdo->query("SELECT gate_lane, gate_out_lane, status FROM trucks WHERE status NOT IN ('gate_out','scheduled') AND status != ''")->fetchAll(PDO::FETCH_ASSOC);
+            $readyOutMap = [];
+            if (function_exists('cidp_fetch_ready_gate_out_trucks')) {
+                foreach (cidp_fetch_ready_gate_out_trucks($pdo, 200) as $roRow) {
+                    $readyOutMap[(int)$roRow['id']] = true;
+                }
+            }
+            $gate_ready_out = count($readyOutMap);
+            $gTrkRows = $pdo->query("SELECT id, gate_lane, gate_out_lane, status FROM trucks WHERE status NOT IN ('gate_out','scheduled') AND status != ''")->fetchAll(PDO::FETCH_ASSOC);
             foreach ($gTrkRows as $gtr) {
-                if (!empty($gtr['gate_out_lane'])) $gate_out_active++;
-                else $gate_in_active++;
+                if (!empty($readyOutMap[(int)$gtr['id']]) || !empty($gtr['gate_out_lane'])) {
+                    $gate_out_active++;
+                } else {
+                    $gate_in_active++;
+                }
             }
 
             $rmp_rows = $pdo->query("SELECT UPPER(dock_ramp) AS ramp, UPPER(COALESCE(job_type,'STRIPPING')) AS jt FROM cfs_jobs WHERE status != 'COMPLETED' AND dock_ramp IS NOT NULL AND dock_ramp != '' ORDER BY dock_ramp ASC")->fetchAll(PDO::FETCH_ASSOC);
@@ -218,15 +235,15 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
                 }
             }
 
-            $rt_avg = $pdo->query("SELECT AVG(supply_temp_c) FROM reefer_telemetry")->fetchColumn();
-            if ($rt_avg !== false && $rt_avg !== null) {
+            $rt_avg = function_exists('cidp_get_active_reefer_avg_temp') ? cidp_get_active_reefer_avg_temp($pdo) : null;
+            if ($rt_avg !== null) {
                 $avg_reefer_temp = round((float)$rt_avg, 1);
             }
         } catch (Exception $e) {}
     }
 
     $containers_yard = $db_containers_yard;
-    $yard_cap_max    = 12500;
+    $yard_cap_max    = max(1, (int)($sysTh['yard_capacity_teus'] ?? 12500));
     $yard_occupancy  = round(($containers_yard / $yard_cap_max) * 100, 1);
 
     $total_trucks    = $db_trucks;
@@ -235,7 +252,7 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
     $siding_pct      = $loaded_wagons > 0 ? round(($loaded_wagons / max(1, $total_wagons)) * 100) : 0;
 
     $reefer_plugs    = $db_reefer_count;
-    $reefer_cap      = 300;
+    $reefer_cap      = max(1, (int)($sysTh['reefer_plugs_total'] ?? 300));
     $reefer_pct      = round(($reefer_plugs / $reefer_cap) * 100, 1);
 
     $customs_total   = $db_total_containers;
@@ -246,8 +263,11 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
     $cfs_ramps_used  = count($cfs_active_ramps);
     $cfs_pct         = $cfs_ramps_used > 0 ? min(100, round(($cfs_ramps_used / 5) * 100)) : ($cfs_pallets_in_rack > 0 ? min(100, round(($cfs_pallets_in_rack / 20) * 100)) : 0);
 
-    $gate_turnaround = $total_trucks > 0 ? ($with_jitter ? round(18.0 + (mt_rand(-3, 4) * 0.1), 1) : 18.2) : 0.0;
-    $gate_gauge_pct  = $total_trucks > 0 ? min(100, max(15, (int)round((1 - ($gate_turnaround / 35.0)) * 100))) : 0;
+    $target_tat_min  = max(5, (int)($sysTh['target_truck_tat_min'] ?? 20));
+    $gate_turnaround = ($pdo instanceof PDO && function_exists('cidp_compute_live_truck_tat'))
+        ? cidp_compute_live_truck_tat($pdo, 0.0)
+        : 0.0;
+    $gate_gauge_pct  = $gate_turnaround > 0 ? min(100, max(15, (int)round((1 - ($gate_turnaround / 35.0)) * 100))) : 0;
     $reefer_temp     = $reefer_plugs > 0 ? $avg_reefer_temp : 0.0;
     $sppb_sec        = $customs_cleared > 0 ? 14.2 : 0.0;
     $scada_uptime    = 99.9;
@@ -572,8 +592,8 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
 
     // Cycle Time Efficiency vs SLA Manual 35.0 menit di Gate
     $gate_sla_manual_min = 35.0;
-    $effective_gate_tat  = $gate_turnaround > 0 ? $gate_turnaround : 18.2;
-    $cycle_eff_pct       = round((($gate_sla_manual_min - $effective_gate_tat) / $gate_sla_manual_min) * 100.0, 1);
+    $effective_gate_tat  = $gate_turnaround > 0 ? $gate_turnaround : 0.0;
+    $cycle_eff_pct       = $effective_gate_tat > 0 ? round((($gate_sla_manual_min - $effective_gate_tat) / $gate_sla_manual_min) * 100.0, 1) : 0.0;
     $sppb_sla_eff_pct    = round(((120.0 - 0.24) / 120.0) * 100.0, 1); // 14.2s vs 120 menit manual
 
     // Cost Efficiency & Avoidance ROI
@@ -596,7 +616,13 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
             'gate_gauge_pct'         => $gate_gauge_pct,
             'gate_in_active'         => $gate_in_active,
             'gate_out_active'        => $gate_out_active,
+            'gate_ready_out'         => $gate_ready_out,
             'gate_lanes_total'       => 10,
+            'target_truck_tat_min'   => $target_tat_min,
+            'gate_lanes_label'       => (string)($sysTh['gate_lanes_label'] ?? '10 Lajur (6 In / 4 Out)'),
+            'rail_length_label'      => (string)($sysTh['rail_length_label'] ?? 'Dual Track 2×450m'),
+            'terminal_name'          => (string)($sysTh['terminal_name'] ?? 'CIDP 35 Ha'),
+            'total_area_ha'          => (float)($sysTh['total_area_ha'] ?? 35.0),
             'loaded_wagons'          => $loaded_wagons,
             'total_wagons'           => $total_wagons,
             'siding_pct'             => $siding_pct,
@@ -677,8 +703,9 @@ function build_beranda_telemetry(?PDO $pdo = null, bool $with_jitter = false): a
             'weekly_revenue'       => $weekly_revenue,
             'invoices'             => array_slice($invoices_list, 0, 25)
         ],
-        'latencies'  => $latencies,
-        'containers' => $containers_list,
+        'latencies'    => $latencies,
+        'flow_summary' => $flow_summary,
+        'containers'   => $containers_list,
         'events'     => array_slice($events_list, 0, 8)
     ];
 }

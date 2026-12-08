@@ -52,10 +52,10 @@ $updateEquipGps = static function (PDO $pdo, string $eqId, string $blk, int $bay
     $relX = round($bcInfo[0] + ($colIdx - 1) * 51.18, 1);
     $relY = round($bcInfo[1] + ($rowIdx - 1.5) * 33.58, 1);
     $isYardRtg = in_array($eqId, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true);
-    $pdo->prepare("UPDATE equipment SET status = 'operating', current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+    $pdo->prepare("UPDATE equipment SET status = 'idle', current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.1, last_updated = NOW() WHERE equipment_id = ?")
         ->execute([$blk, $relX, $isYardRtg ? $bcInfo[1] : $relY, $eqId]);
     if (!empty($bcInfo[2]) && $bcInfo[2] !== $eqId) {
-        $pdo->prepare("UPDATE equipment SET status = 'operating', last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+        $pdo->prepare("UPDATE equipment SET status = 'idle', last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
             ->execute([$blk, $relX, $bcInfo[1], $bcInfo[2]]);
     }
 };
@@ -110,13 +110,28 @@ try {
         }
 
         $fromBlock = (string)($cur['block'] ?: '-');
-        $fromBay   = (string)($cur['bay'] ?: '-');
-        $fromRow   = (string)($cur['row'] ?: '-');
-        $fromTier  = (string)($cur['tier'] ?: '-');
+        $fromBay   = (string)($cur['bay'] ?: '01');
+        $fromRow   = (string)($cur['row'] ?: '01');
+        $fromTier  = (string)($cur['tier'] ?: '01');
         $fromStr   = "{$fromBlock}-B" . yard_format_coord($fromBay) . "-R" . yard_format_coord($fromRow) . "-T" . yard_format_coord($fromTier);
 
         $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = 'in_yard' WHERE id = ?")
             ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $cur['id']]);
+        if (function_exists('cidp_restack_column_after_pickup')) {
+            cidp_restack_column_after_pickup($pdo, strtoupper($fromBlock), max(1, (int)$fromBay), max(1, (int)$fromRow), max(1, (int)$fromTier));
+        }
+        $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('SHIFTING_YARD','MOVE_TO_INSPECTION','MOVE_TO_REPAIR') AND status IN ('QUEUED','IN_PROGRESS')")
+            ->execute([$eqId, $opName, $ctr]);
+        if (strtoupper((string)$val['block']) === 'REEFER' && function_exists('cidp_reefer_auto_plugin')) {
+            cidp_reefer_auto_plugin($pdo, $ctr, ['source' => "Relokasi VMT {$eqId} -> Blok REEFER"]);
+        } elseif (strtoupper((string)$val['block']) === 'CFS' && function_exists('cidp_cfs_assign_free_ramp_auto')) {
+            cidp_cfs_assign_free_ramp_auto($pdo, ['container_number' => $ctr, 'job_type' => 'STRIPPING', 'source' => "Relokasi VMT {$eqId} -> CFS"]);
+        } elseif (strtoupper((string)$val['block']) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+            cidp_mark_block_d_rail_buffer($pdo, $ctr);
+        }
+        if (function_exists('cidp_recompute_container_holds')) {
+            cidp_recompute_container_holds($pdo, $ctr);
+        }
 
         $updateEquipGps($pdo, $eqId, $val['block'], $toBay, $toRow);
         $relocFee = 200000.0;
@@ -125,6 +140,7 @@ try {
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('RELOCATION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())")
             ->execute([$ctr, $eqId, $fromBlock, $fromBay, $fromRow, $fromTier, $val['block'], $val['bay'], $val['row'], $val['tier'], $opName, $relocFee, "Relokasi VMT oleh {$eqId} ({$opName}): {$fromStr} -> {$val['code']} (Faktur {$invNo})"]);
 
+        cidp_invalidate_live_twin_cache();
         $state = get_live_twin_state($pdo, true);
         yard_json_out([
             'success' => true,
@@ -155,20 +171,35 @@ try {
 
         $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE id = ?")
             ->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $nextStat, $cur['id']]);
+        if (strtoupper((string)$val['block']) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+            cidp_mark_block_d_rail_buffer($pdo, $ctr);
+        }
         $pdo->prepare("UPDATE trucks SET target_block = ?, destination = ? WHERE container_number = ? AND status <> 'gate_out'")
             ->execute([$val['block'], "Menuju Blok {$val['block']} ({$val['code']})", $ctr]);
 
-        // Pastikan Work Order tercatat di tabel work_orders memakai Alat & Operator otomatis sesuai Blok tujuan
+        // Pastikan Work Order tercatat tanpa duplikasi (perbarui WO QUEUED yang ada atau buat baru) memakai Alat & Operator otomatis sesuai Blok tujuan
         $woRule = cidp_resolve_block_operator($pdo, $val['block']);
-        $woNo = 'WO-YRD-' . date('His') . '-' . rand(10, 99);
         $woType = ($nextStat === 'on_rail') ? 'UNLOAD_RAIL_TO_YARD' : 'UNLOAD_TRUCK_TO_YARD';
-        $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
-            VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
-            ->execute([$woNo, $ctr, $woType, $nextStat === 'on_rail' ? 'SIDING_KA' : 'GATE_IN', $val['block'], $val['bay'], $val['row'], $val['tier'], $woRule['equipment_id'], $woRule['operator_name'], "Alokasi slot Yard Planner ({$val['code']} • Auto: {$woRule['equipment_id']} / {$woRule['operator_name']})"]);
+        $woNotes = "Alokasi slot Yard Planner ({$val['code']} • Auto: {$woRule['equipment_id']} / {$woRule['operator_name']})";
+
+        $stExistWo = $pdo->prepare("SELECT id, wo_number FROM work_orders WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') AND status IN ('QUEUED','IN_PROGRESS') ORDER BY id DESC LIMIT 1");
+        $stExistWo->execute([$ctr]);
+        $existWo = $stExistWo->fetch(PDO::FETCH_ASSOC);
+        if ($existWo) {
+            $woNo = (string)$existWo['wo_number'];
+            $pdo->prepare("UPDATE work_orders SET to_block = ?, to_bay = ?, to_row = ?, to_tier = ?, equipment_id = ?, operator_name = ?, notes = ? WHERE id = ?")
+                ->execute([$val['block'], (int)$val['bay'], (int)$val['row'], (int)$val['tier'], $woRule['equipment_id'], $woRule['operator_name'], $woNotes, (int)$existWo['id']]);
+        } else {
+            $woNo = 'WO-YRD-' . date('His') . '-' . rand(10, 99);
+            $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
+                VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
+                ->execute([$woNo, $ctr, $woType, $nextStat === 'on_rail' ? 'SIDING_KA' : 'GATE_IN', $val['block'], $val['bay'], $val['row'], $val['tier'], $woRule['equipment_id'], $woRule['operator_name'], $woNotes]);
+        }
 
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('SLOT_ASSIGNED', ?, ?, 'GATE', ?, ?, ?, ?, ?, 0, ?, NOW())")
             ->execute([$ctr, $woRule['equipment_id'], $val['block'], $val['bay'], $val['row'], $val['tier'], $planner, "Yard Planner ({$planner}) mengalokasikan slot {$val['code']} -> Work Order {$woNo} ditugaskan otomatis ke {$woRule['equipment_id']} ({$woRule['operator_name']})."]);
 
+        cidp_invalidate_live_twin_cache();
         $state = get_live_twin_state($pdo, true);
         yard_json_out([
             'success' => true,
@@ -197,8 +228,7 @@ try {
         }
 
         // LOGIKA TRIGGER GATE-OUT: Begitu kontainer diturunkan (Lift-Off) ke Yard, truk pengantar menuju antrean tunggu Trigger Gate-Out (status = 'at_gate')!
-        $pdo->prepare("UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE container_number = ? AND job_type = 'drop_off' AND status <> 'gate_out'")
-            ->execute(["Menunggu Trigger Gate-Out (Selesai Antar {$ctr})", $ctr]);
+        cidp_advance_truck_after_yard_op($pdo, $ctr, 'drop_off');
         $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD','UNLOAD_RAIL_TO_YARD') AND status <> 'COMPLETED'")
             ->execute([$eqId, $opName, $ctr]);
 
@@ -210,6 +240,8 @@ try {
                 'job_type'         => 'STRIPPING',
                 'source'           => "Auto Lift-Off {$eqId} -> Gudang CFS",
             ]);
+        } elseif (strtoupper((string)$val['block']) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+            cidp_mark_block_d_rail_buffer($pdo, $ctr);
         }
 
         $updateEquipGps($pdo, $eqId, $val['block'], $toBay, $toRow);
@@ -237,8 +269,7 @@ try {
         $updateEquipGps($pdo, $eqId, $fromBlock, (int)$fromBay, (int)$fromRow);
         $pickFee = 250000.0;
         $invNo = accrue_billing($pdo, $ctr, "Lift-On ({$eqId}) dari {$fromStr} ke Chassis Truk Outbound", 'lolo_amount', $pickFee);
-        $pdo->prepare("UPDATE trucks SET status = 'at_gate', destination = ? WHERE container_number = ? AND job_type = 'pick_up' AND status <> 'gate_out'")
-            ->execute(["Menunggu Trigger Gate-Out (Bawa {$ctr})", $ctr]);
+        cidp_advance_truck_after_yard_op($pdo, $ctr, 'pick_up', ['destination' => "Menunggu Trigger Gate-Out (Bawa {$ctr})"]);
         $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'LOAD_YARD_TO_TRUCK' AND status <> 'COMPLETED'")
             ->execute([$eqId, $opName, $ctr]);
 

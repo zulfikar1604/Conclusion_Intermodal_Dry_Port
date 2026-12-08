@@ -8,7 +8,7 @@
 
 $__flow_pages = [
     'integration', 'trucking', 'gate', 'yard', 'alat', 'empty_depot',
-    'reefer', 'intermodal', 'cfs', 'scanner', 'customs', 'billing', 'kontainer'
+    'reefer', 'intermodal', 'cfs', 'customs', 'billing', 'kontainer'
 ];
 
 if (!in_array($page ?? '', $__flow_pages, true)) {
@@ -67,7 +67,6 @@ $__station_meta = [
     'empty_depot' => ['next_lbl' => '2. Kamera Scan Gate', 'next_url' => 'dashboard.php?page=gate#gateBarcodeScannerPanel', 'focus' => 'Depo Kontainer Kosong (1 Layar): Pantau stok Box Kosong (Blok EMPTY), selesaikan Cuci/Repair -> Siap Pakai (AVAILABLE), dan alokasi Ekspor / Reposisi.'],
     'reefer'      => ['next_lbl' => '4. Alat Berat (Lift-On)', 'next_url' => 'dashboard.php?page=alat#alatWorkOrderPanel', 'focus' => 'Zona Reefer 380V (Paralel): Auto Plug-In HW-23 saat Lift-Off ke Blok REEFER + pantau suhu HACCP & Termal K3 paralel bersama Bea Cukai/Billing. Wajib Un-Plug sebelum Lift-On Gate-Out/KA.'],
     'cfs'         => ['next_lbl' => '2B. Scan Gate-Out',   'next_url' => 'dashboard.php?page=gate&mode=scan_out#gateBarcodeScannerPanel', 'focus' => 'Zona Gudang LCL (Bongkar & Ambil): Truk LCL masuk langsung sandar ke Rampa D1–D5 (HW-06) untuk Bongkar Muatan atau Ambil Barang tanpa layout rak bertingkat. Selesai di rampa -> Scan Barcode Gate-Out.'],
-    'scanner'     => ['next_lbl' => '5. Bea Cukai',        'next_url' => 'dashboard.php?page=customs', 'focus' => 'Scan QR / Barcode: Khusus pindai & verifikasi kode kontainer/SSCC/truk serta arahkan ke tahap operasional terkait.'],
     'kontainer'   => ['next_lbl' => 'Milestone Truk',      'next_url' => 'dashboard.php?page=trucking', 'focus' => 'Lacak Kontainer (Read-Only): Khusus pantau posisi yard, riwayat perjalanan, status pabean & faktur (tidak ada trigger operasi di halaman ini).'],
 ];
 

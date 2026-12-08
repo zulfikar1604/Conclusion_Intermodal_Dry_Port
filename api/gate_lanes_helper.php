@@ -330,7 +330,7 @@ function cidp_build_gate_twin_state(PDO $pdo, array $trucks, array $recent_event
         }
 
         $eqRaw = (string)($ev['equipment_id'] ?? '');
-        if ($evType === 'GATE_OUT') {
+        if (in_array($evType, ['GATE_OUT', 'AI_GATE_OUT'], true)) {
             $outLane = cidp_normalize_gate_lane($eqRaw, 'OUT');
             $lanes[$outLane]['barrier']          = 'OPEN';
             $lanes[$outLane]['status']           = 'ACTIVE';
@@ -338,7 +338,7 @@ function cidp_build_gate_twin_state(PDO $pdo, array $trucks, array $recent_event
             $lanes[$outLane]['ocr_confidence']   = '99.7%';
             $lanes[$outLane]['last_event_at']    = $ev['created_at'] ?? null;
             $activeOutLanes[$outLane] = true;
-        } elseif (in_array($evType, ['GATE_IN', 'ANPR_CAPTURE', 'OCR_CAPTURE', 'WEIGHBRIDGE_VGM'], true)) {
+        } elseif (in_array($evType, ['GATE_IN', 'GATE_IN_ANPR', 'AI_GATE_IN', 'ANPR_CAPTURE', 'OCR_CAPTURE', 'WEIGHBRIDGE_VGM'], true)) {
             $inLane = cidp_normalize_gate_lane($eqRaw, 'IN');
             if ($lanes[$inLane]['barrier'] !== 'OPEN') {
                 $lanes[$inLane]['barrier']          = 'OPEN';

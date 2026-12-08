@@ -1,111 +1,116 @@
-# PANDUAN MASTER OPERASIONAL & LIVE DEMO END-TO-END (VERSI TERBARU LENGKAP)
-## Conclusion Intermodal Dry Port Management System (CIDP — 35 Hektar)
+# PANDUAN MASTER PRESENTASI FINAL & ARSITEKTUR SISTEM
+## Conclusion Intermodal Dry Port (CIDP) — Dry Port Management System 35 Ha
 
-**Mata Kuliah:** Teknologi dan Perangkat Lunak Logistik — Semester 5 (ITL Trisakti)  
-**Dosen Pengampu:** Dr. Tigor Franky, S.T., M.T.  
-**Kelompok 7:** *Conclusion Supply Chain Consultant*  
-**Akun Demo Portal:** `admin@cidp.ac.id` / `admin123` *(Login satu pintu via halaman awal -> Masuk Portal)*  
-**Lingkungan Aktif:** XAMPP Lokal (`http://localhost/Conclusion_Intermodal_Dry_Port/`) & Mirror Produksi **InfinityFree** *(sinkron 100%)*
-
-> **PRINSIP ARSITEKTUR TERBARU (100% TERINTEGRASI LIVE MYSQL & DIGITAL TWIN 3D):**
-> 1. **Satu Sumber Kebenaran (Single Source of Truth):** Modul standalone tidak terintegrasi (*Tour Simulator 3D Read-Only* `simulator.php` & `denah.php`) telah **dihapus**. Seluruh visualisasi 3D kini terpusat pada **`Peta 3D (Live)` (`digital_twin.php`)** yang membaca dan bereaksi langsung terhadap perubahan basis data MySQL secara *real-time*.
-> 2. **Kamera Barcode Terpusat di Gerbang (`1x Gate-In` & `1x Gate-Out`):** Label yang dicetak untuk scan gerbang adalah **Tiket QR / Barcode Gate Pass** (bukan Surat Jalan). Tiket yang sudah discan masuk terkunci (`409 ALREADY_SCANNED`), sedangkan Gate-Out **wajib** memenuhi seluruh proses + **Tagihan Lunas (`PAID`)** + **Persetujuan Keluar (`Setujui Keluar`)**.
-> 3. **Alur Massal (Banyak Kontainer) Tetap Sesuai SOP & Bertumpuk Vertikal:** Saat memasukkan banyak kontainer sekaligus via Gate-In, seluruhnya masuk antrean Work Order Lift-Off dan dapat dieksekusi sekaligus lewat **`Jalankan Semua WO Masuk Yard`** (di *Alat & Work Order* maupun *Yard Planning*). Sistem menumpuk kontainer secara vertikal (**Bay 01 Tier 1 → 2 → 3**, lalu Bay 02, Bay 03, hingga Tier 4) tanpa tumpang tindih di 2D Matrix maupun 3D Digital Twin.
-> 4. **Log Aktivitas Real-Time WIB:** Seluruh catatan waktu aktivitas operasional pada setiap tahap menampilkan stempel waktu sekarang (**WIB real-time**) sehingga urutan pekerjaan terbaru selalu jelas.
-> 5. **Kereta Api Intermodal 2-Mode & Berbasis Jadwal:** Operator memilih langsung **`Kereta Datang Kosong`** (siap muat kontainer lapangan yang sudah terjadwal) atau **`Kereta Datang Bawa Barang`** (bongkar muatan rel ke Yard), memberi perintah ke operator alat berat (`RTG-01`), lalu menekan **`Berangkatkan Kereta`** saat penuh.
+- **Mata Kuliah:** Teknologi dan Perangkat Lunak Logistik — ITL Trisakti (Semester 5)
+- **Pembaruan Terakhir:** 8 Desember 2026 (Sinkron 100% dengan Kode Produksi & Live Deployment)
+- **Ruang Lingkup:** Ringkasan Eksekutif, Peta Menu 5 Kluster (17 Modul Aktif), Arsitektur Real-Time & Alur FIFO / Kereta 2-Mode / Reefer / CFS / Gate-Out, Proteksi Keamanan & Error (DLQ, BCP, RBAC), Tanya-Jawab Sidang, serta Catatan Kejujuran Akademik.
 
 ---
 
-## 📌 BAGIAN 1: Peta Lengkap Seluruh Modul Aktif di Proyek (16 Modul + Pengaturan)
+## 1. Gambaran Umum & Masalah Logistik yang Diselesaikan
 
-### A. Pita Alur Operasional 7 Tahap + Depo Kosong
+**Conclusion Intermodal Dry Port (CIDP)** adalah prototipe aplikasi web operasional **Dry Port / Inland Container Depot (ICD)** terpadu seluas **35 Hektare** (asumsi demo akademik) yang menjembatani arus kontainer antara **kawasan industri** (Cikarang/Bekasi/Karawang) dan **pelabuhan laut** (Tanjung Priok) melalui moda **Truk** dan **Kereta Api Intermodal**.
 
-```text
-[1. Pre-Advice & Booking] ──> [2. Gate-In (Kamera QR)] ──> [3. Yard Planning (Auto-Stack T1-T4)] ──> [4. Alat & Work Order (Satuan / Batch)]
-                                                                                                                  │
-      ┌───────────────────────────────────────────────────────────────────────────────────────────────────────────┘
-      ▼
-[5. Bea Cukai & D/O] ──> [6. Billing & Tarif (Lunas)] ──> [7. Kereta Api (2-Mode) / Truk Penjemput] ──> [2B. Persetujuan + Gate-Out QR]
-                                                                                                                  │
-[D. Depo Kontainer Kosong] <── (Otomatis dari Bongkar LCL CFS / Empty Return / Release Order & Street Turn) ──────┘
-```
-
-### B. Daftar Lengkap Semua Halaman & Proses yang Ada di Proyek
-
-| Kluster Sidebar | Nama Menu (`?page=...`) | Penanggung Jawab | Proses & Fitur Operasional Nyata di Halaman |
-| :--- | :--- | :--- | :--- |
-| **0. Eksekutif & 3D** | **Dashboard & KPI** (`beranda`) | **1. Zulfikar** | KPI eksekutif (`OTIF`, `SCADA`, utilisasi Yard, omzet), pelacak cepat aset, log aktivitas terbaru **WIB**, & **Pusat Pengecualian Operasional** *(Alarm Reefer, Interlock Gate, DLQ, Customs Hold, Billing Unpaid)*. |
-| **0. Eksekutif & 3D** | **Peta 3D (Live)** (`twin`) | **1. Zulfikar** | **Digital Twin 3D kawasan 35 Ha** yang sinkron *real-time* dengan MySQL: penumpukan kontainer vertikal (`Tier 1–4`) bebas overlap, pergerakan truk (antre di Gate-Out hingga rilis), gerak kereta datang/berangkat pada rel `Track-01 / Track-02`, Blueprint 2D tiap blok (`KOSONG` vs `TERISI`), kamera zona cepat, & dispatch gerak alat berat live. |
-| **0. Eksekutif & 3D** | **AI Agent Otonom** (`ai_agent`) | **1. Zulfikar** | Asisten operasional membaca MySQL langsung + grafik Chart.js interaktif, aksi cepat (`Watchdog Auto-Fix`, `Cold Chain Rescue`, `Auto-Slot`), & persetujuan **HITL** untuk transaksi finansial bernilai besar (`>= Rp 5 Jt`). |
-| **1. Booking, Gate & Rel** | **Pre-Advice & Booking** (`integration`) | **3. Juan** | Pendaftaran **Inbound Impor (`3.1`)**, **Outbound Ekspor (`3.2`)**, **Empty Return (`3.3`)**, **Dataset 200 Pre-Advice Terpadu** (Impor, Ekspor, Reefer, DG, LCL, Empty, & Kereta Api), cetak **Tiket QR Gate Pass**, penyelesaian **SOP Anomali** (Tolak/Putar Balik vs Override), tab **Proteksi & DLQ**, & **Koneksi Odoo ERP**. |
-| **1. Booking, Gate & Rel** | **Milestone Truk** (`trucking`) | **3. Juan** | Pemantauan 5 tahap progres nyata armada truk eksternal (`Terdaftar` → `Gate-In` → `Bongkar/Muat` → `Menunggu Gate-Out` → `Selesai Gate-Out`), **Head Truck Langsir Internal**, tombol **`Setujui Keluar`** (Gate-Out Approval), & validasi status lunas tagihan. |
-| **1. Booking, Gate & Rel** | **Gate & EIR Digital** (`gate`) | **2. Armansyah** | **Kamera Scanner QR/Barcode Gate-In & Gate-Out**, panel **Mode Manual Darurat** (terlipat), **Antrean Truk Siap Gate-Out** dengan tombol **`Setujui Keluar`** + interlock **Wajib Lunas Tagihan & Persetujuan**, cetak **Tiket QR Gate Pass** (bukan Surat Jalan), monitoring **10 Lajur Gate Plaza (`IN-01..06`, `OUT-01..04`)**, & pratinjau **UN/EDIFACT CODECO**. |
-| **1. Booking, Gate & Rel** | **Kereta & Manifest** (`intermodal`) | **3. Juan** | **Konsep 2-Mode Kedatangan Kereta:** *(1A)* **`Kereta Datang Kosong`** di `Track-02` (siap muat kontainer lapangan sesuai jadwal `KA 2519 / KA 2521 / KA 2522`) & **`Berangkatkan Kereta`** saat penuh; *(1B)* **`Kereta Datang Bawa Barang`** di `Track-01` (`KA 2518 / KA 2520`); *(2A/2B)* penetapan jadwal KA per kontainer + **`Perintahkan Operator`** (`RTG-01` WO / eksekusi langsung), visualizer gerbong, **Peta GIS Koridor Rel `IDCKG ↔ IDJKT`**, & **BAPLIE**. |
-| **2. Yard, Alat & Empty** | **Yard Planning** (`yard`) | **3. Juan** | **Matriks Penumpukan 2D Real-Time (8 Blok CY: A, B, C, D, E, DG, EMPTY, REEFER)** dengan **auto-focus Bay terisi**, tombol **`Tumpuk Semua ke Yard (N Box)`** untuk antrean Gate-In, penetapan slot manual anti-bentrok, & **Shifting / Relokasi Slot (VMT)**. |
-| **2. Yard, Alat & Empty** | **Alat & Work Order** (`alat`) | **2. Armansyah** | **Daftar Tunggal Work Order Alat Berat:** eksekusi satuan (`Jalankan WO`) maupun massal (**`Jalankan Semua WO Masuk Yard`**) untuk **`Lift-Off`** (`UNLOAD_TRUCK_TO_YARD` / `UNLOAD_RAIL_TO_YARD`), **`Lift-On`** (`LOAD_YARD_TO_TRUCK` / `LOAD_YARD_TO_RAIL`), **`Behandle Blok E`**, interlock **Un-Plug Reefer 380V**, & status 15 unit MHE. |
-| **2. Yard, Alat & Empty** | **Kontainer Kosong** (`empty_depot`) | **3. Juan** | Siklus lengkap **Blok EMPTY**: **Cuci / Repair** (`Selesai -> Siap Pakai`), stok per pelayaran, **Release Order Ekspor (FIFO)**, **Street Turn**, & **Order Reposisi** ke/dari pelabuhan. |
-| **2. Yard, Alat & Empty** | **Lacak Kontainer** (`kontainer`) | **3. Juan** | Inventori & pelacakan *read-only* lengkap dengan **Container Journey Audit Trail** 5 milestone, log timestamp WIB, penunjuk **`Next Action`** satu arah, & cetak Rekap A4. |
-| **2. Yard, Alat & Empty** | **Pendingin (Reefer)** (`reefer`) | **2. Armansyah** | Monitoring suhu & daya listrik **380V (`Auto-Plug HW-23` otomatis saat `Lift-Off`)**, kewajiban **`Un-Plug` K3** sebelum `Lift-On` diizinkan, Peta **300 Soket 380V**, & grafik suhu 24 jam. |
-| **3. CFS LCL & Scan QR** | **Gudang CFS (LCL)** (`cfs`) | **3. Juan** | Operasi konsolidasi LCL di **5 Pintu Rampa (`D1–D5`)**: **`Bongkar LCL` (`STRIPPING`)** -> box kosong otomatis pindah ke **`Blok EMPTY`**, **`Ambil LCL` (`STUFFING`)**, **`+ Timbang Kargo (HW-21)`**, & daftar muatan `Siap Diambil` / `Sudah Diambil`. |
-| **3. CFS LCL & Scan QR** | **Scan QR / Box** (`scanner`) | **4. Naufal** | Validasi kode ISO 6346 / SSCC / Gate Pass melalui **Kamera Langsung**, **Unggah Gambar/Dokumen**, & galeri kode nyata MySQL termasuk **Anomali Pre-Advice DB** (pembuktian cek digit Modulo-11/Modulo-10). |
-| **4. Dokumen BC, D/O & Billing** | **Bea Cukai & D/O** (`customs`) | **4. Naufal** | **1 Layar Terpadu:** Daftar PIB/PEB (`Analisis Risiko Semua CEISA`, `Cek CEISA`, `SPPB`, `Rilis D/O`, `NHI P2`, `Input LHP`), **Gantry X-Ray 6 MeV (`HW #19`)**, & tabel **Smart GPS E-Seal (`HW #26 JT701`)** + **`Buka Kunci`** & **`Cetak BAP E-Seal (A4)`**. |
-| **4. Dokumen BC, D/O & Billing** | **Billing & Tarif** (`billing`) | **5. Afriansayah** | Tagihan otomatis (*Gate-In, LOLO, Storage, Demurrage, Reefer, Behandle, CFS, KA*), tombol **`Bayar Lunas`** untuk membuka hold **`BILLING_UNPAID`** (syarat wajib Gate-Out), cetak invoice A4, & sinkronisasi **Odoo ERP**. |
-| **Sistem** | **Pengaturan** (`settings`) | **1. Zulfikar** | Kalibrasi parameter operasional (`vgm_tolerance_pct`, `free_time_days`), manajemen pengguna & **RBAC** (*Admin, Gate, Yard, Alat, Customs, Billing*), konfigurasi aturan Operator/Alat per Blok, & inspektur tabel MySQL. |
+Empat hambatan utama di terminal darat konvensional yang dijawab oleh prototipe ini:
+1. **Gerbang (Gate) Lambat & Risiko Duplikasi Masuk:** Diatasi dengan tiket **Pre-Advice & Label QR Gate Pass** berbasis validasi barcode **1x masuk** (`409 ALREADY_SCANNED`) serta pencatatan **VGM Timbangan 80 Ton** dan **EIR Digital**.
+2. **Truk Menunggu Tanpa Kepastian & Keluar Tanpa Izin Lunas:** Diatasi dengan **Milestone Truk (Tahap 1–5)**, pembebasan truk pengantar pasca Lift-Off, penjemputan otomatis berbasis **FIFO** (First-In, First-Out berdasarkan waktu timbun terlama), serta **Strict Gate-Out Approval** (wajib **SPPB + D/O + Billing Lunas** + persetujuan operator Gate melalui tombol `Setujui Keluar`).
+3. **Ketidaksinkronan Lapangan (Yard), Alat Berat, Kereta Api & Zona Khusus:** Diatasi dengan algoritma stacking vertikal bottom-up **Blok–Bay–Row–Tier** anti-bentrok, **Work Order Alat Berat** terintegrasi, **Kereta Api 2-Arah** (Strict Event-Driven), monitor suhu **Reefer 380V + Interlock K3 Un-Plug**, **Gudang CFS** (5 Rampa `D1–D5`), **Depo Kontainer Kosong** (`Blok EMPTY`), dan **Peta 3D** (`Digital Twin 3D WebGL`) yang tersinkron langsung ke database MySQL.
+4. **Anomali Dokumen, Gangguan Jaringan & Celah Keamanan API:** Diatasi dengan Tab `Proteksi Jaringan & Error (DLQ)`, **BCP Edge Buffer** (`RPO=0`), verifikasi **OAuth 2.0 + HMAC SHA-256 + Rate Limiter + RBAC** per kapabilitas, dan pencetakan **Berita Acara Penolakan** (`Turn-Back Slip`) maupun resolusi SOP satu klik.
 
 ---
 
-## 🔄 BAGIAN 2: Panduan Alur Operasional Lengkap (Termasuk Proses Baru)
+## 2. Rekap Pembaruan Menyeluruh Sistem (Update 7–8 Desember 2026)
 
-### 1. Alur Masuk Banyak Kontainer Sekaligus (Bulk Entry -> Auto-Stacking Vertikal -> Digital Twin 3D)
-Mengapa sebelumnya memasukkan banyak kontainer terasa tidak sesuai alur? Karena setiap Gate-In masuk ke status `in_transit` (menunggu Lift-Off Alat Berat), dan penempatan lama menyebar datar ke 24–48 titik `Tier 1` sehingga tidak tampak menumpuk. Sekarang alurnya rapi & konsisten:
-1. **Tahap 1 & 2 (`Pre-Advice` -> `Gate & EIR Digital`):** Scan atau masukkan 5, 10, atau 20+ kontainer lewat **`Kamera Barcode Gate` (Mode `IN`)**. Setiap kontainer tercatat EIR, billing Gate-In auto-paid, dan mendapat rekomendasi slot vertikal + Work Order `UNLOAD_TRUCK_TO_YARD`.
-2. **Tahap 3 & 4 (`Alat & Work Order` atau `Yard Planning`):**
-   * Jika hanya 1 kontainer: klik **`Jalankan WO`** pada barisnya.
-   * Jika **banyak kontainer sekaligus**: klik tombol hijau **`Jalankan Semua WO Masuk Yard (N)`** di **`Alat & Work Order`** (atau **`Tumpuk Semua ke Yard (N Box)`** di banner **`Yard Planning`**).
-   * Sistem mengeksekusi seluruh WO secara berurutan sesuai SOP:
-     - Menumpuk vertikal per Bay (**`Bay 01`: `Row 1–4 Tier 1` → `Tier 2` → `Tier 3`**, lalu `Bay 02`, `Bay 03`, hingga `Tier 4`) dengan verifikasi gravitasi & anti-bentrok.
-     - Memindahkan truk pengantar ke status **`Menunggu Trigger Gate-Out` (`at_gate`)** (tidak langsung keluar & tidak masuk Gate-In lagi!).
-     - Otomatis menyambungkan listrik 380V bila masuk **`Blok REEFER`** atau rampa **`CFS`** bila kargo LCL.
-     - Menyegarkan **`Peta 3D (Live)`** secara *real-time* sehingga tumpukan Tier 1–4 langsung terlihat rapi di setiap blok!
+Seluruh panduan ini telah disesuaikan dengan pembaruan kode aplikasi terbaru berikut:
 
-### 2. Alur Gate-Out Ketat: Tunggu di Gate-Out + Wajib Bayar + Wajib Setuju Keluar + Tiket QR
-1. Setelah `Lift-Off` (truk chassis kosong) atau `Lift-On` (truk penjemput isi), truk otomatis berhenti dan **menunggu di area Gate-Out (`at_gate`)** — baik di basis data maupun animasi 3D Digital Twin.
-2. **Validasi 2 Syarat Wajib Sebelum Palang Gate-Out Terbuka:**
-   * **Syarat 1 — Tagihan Lunas (`Billing PAID`):** Jika masih ada invoice `PENDING` / `UNPAID` pada kontainer/truk terkait, Gate-Out otomatis ditolak (`BILLING_UNPAID`). Lunasi terlebih dahulu di **`Billing & Tarif`**.
-   * **Syarat 2 — Persetujuan Keluar (`Setujui Keluar`):** Supervisor/Petugas wajib menekan **`Setujui Keluar`** pada panel antrean Gate-Out di **`Gate & EIR Digital`** atau **`Milestone Truk`**. Tanpa persetujuan ini, Gate-Out ditolak (`APPROVAL_REQUIRED`).
-3. **Cetak Label QR Gate Pass:** Klik tombol cetak tiket untuk mencetak **Tiket QR Gate Pass** (siap dipindai di kamera Mode `OUT`), lalu lakukan **`Scan Keluar`** atau **`Trigger Gate-Out`**. Barulah truk melaju keluar gerbang di 3D Digital Twin dan log aktivitas tercatat dengan jam **WIB saat ini**.
-
-### 3. Alur Kereta Api Intermodal 2-Mode (`Kereta & Manifest` — Baru!)
-Alur kereta api kini sederhana, realistis, dan terhubung langsung ke **`Alat & Work Order`** serta **`Peta 3D (Live)`**:
-* **Skenario A — Kereta Datang Kosong (Muat Kontainer Lapangan -> Berangkat ke Pelabuhan):**
-  1. Buka **`Kereta & Manifest`**, pada panel **1A (`Kereta Datang Kosong & Berangkatkan`)** pilih jadwal kereta outbound (`KA 2519`, `KA 2521`, atau `KA 2522`) lalu klik **`Kereta Datang Kosong`**. Rangkaian kereta meluncur masuk ke `Track-02` di 3D Digital Twin.
-  2. Pada panel **2A (`Kontainer Lapangan -> Jadwal KA Outbound`)**, setiap kontainer ekspor/reposisi di Yard sudah dipetakan ke jadwal KA-nya (bisa diubah via dropdown jadwal KA).
-  3. Klik **`Perintahkan Operator`** untuk mengirim Work Order `LOAD_YARD_TO_RAIL` ke **`RTG-01`** di **`Alat & Work Order`** (atau eksekusi langsung). Setelah `RTG-01` selesai memuat, kontainer naik ke gerbong (`on_rail`) dan indikator kapasitas gerbong bertambah.
-  4. Setelah muatan penuh (atau sesuai kebutuhan operasional), klik **`Berangkatkan Kereta`** -> rangkaian kereta meluncur keluar meninggalkan siding di 3D Digital Twin menuju Tanjung Priok (Pasoso).
-* **Skenario B — Kereta Datang Bawa Barang (Bongkar Muatan Rel -> Lapangan Yard):**
-  1. Pada panel **1B (`Kereta Datang Bawa Barang`)**, pilih jadwal inbound (`KA 2518` atau `KA 2520`) lalu klik **`Kereta Datang Bawa Barang`**. Rangkaian kereta masuk ke `Track-01` dengan kontainer sudah berada di atas gerbong (`on_rail`).
-  2. Pada panel **2B (`Muatan Kereta Datang -> Bongkar ke Yard`)**, klik **`Perintahkan Operator`** untuk mengirim WO `UNLOAD_RAIL_TO_YARD` ke **`RTG-01`**, lalu eksekusi satuan atau sekaligus lewat **`Jalankan Semua WO Masuk Yard`** di **`Alat & Work Order`** -> seluruh muatan kereta langsung tertumpuk vertikal di **`Blok D`** (Buffer Siding KA).
-
-### 4. Jalur Khusus (CFS LCL, Reefer 380V, Depo Empty, Bea Cukai X-Ray & E-Seal)
-* **Gudang CFS (LCL):** Masuk via `Gate-In` -> deteksi di **5 Rampa (`D1–D5`)** -> **`Bongkar LCL` (`STRIPPING`)** (box kosong otomatis pindah ke **`Blok EMPTY`**) -> **`+ Timbang Kargo (HW-21)`** -> truk lokal **`Ambil LCL`** -> **`Selesai`** -> **Gate-Out**.
-* **Pendingin (Reefer 380V):** `Lift-Off` ke `Blok REEFER` otomatis menyambungkan listrik **`Auto-Plug HW-23`**. Pantau suhu & 300 soket. **Wajib klik `Un-Plug` K3** sebelum **`Lift-On`** diizinkan!
-* **Depo Kontainer Kosong (`Blok EMPTY`):** Box hasil stripping/empty return berstatus **`Cuci / Repair`** -> klik **`Selesai -> Siap Pakai`** -> alokasikan ke **Release Order Ekspor (FIFO)**, **Street Turn**, atau **Order Reposisi**.
-* **Bea Cukai & D/O (`customs`):** Jalankan **`Analisis Risiko Semua (CEISA)`** -> terbitkan **`SPPB`** & **`Rilis D/O`**. Untuk Jalur Merah (`NHI P2`), kontainer dipindah ke **`Blok E (Behandle)`** -> pindai **`X-Ray 6 MeV (HW #19)`** -> **`Input LHP`** -> **`SPPB`**, serta kelola **`Smart GPS E-Seal (JT701)`** (`Buka Kunci` + `Cetak BAP E-Seal A4`).
+| Area Pembaruan | Peningkatan Nyata di Sistem & Antarmuka (Code-Verified) |
+|---|---|
+| **Baseline Reset 200 Pre-Advice** | Endpoint `seed_200_pregate` menyiapkan 0 box aktif di yard + **200 Pre-Advice** (`PG-001`..`PG-200`) terbagi rata ke **12 skenario operasional** (Impor/Ekspor Dry Truk, Impor/Ekspor KA `2518–2522`, LCL CFS Impor/Ekspor, Reefer 380V Impor/Ekspor, Dangerous Goods Impor/Ekspor, Empty Return Depo, & Reposisi Empty Antar-Depo) + **5 jadwal KA reguler** (`scheduled`) + **6 Release Order Empty**. |
+| **Strict Gate-Out & Label QR Gate Pass** | Cetak dari Gate & Milestone Truk menerbitkan **Label QR Gate Pass** (`print-engine.js` & `document.php`), sedangkan **Surat Jalan Resmi (A4)** tersedia terpisah di Milestone Truk. Gate-Out menerapkan penguncian berlapis: pasca Lift-Off/On truk menunggu di area Gate-Out -> wajib **Billing Lunas** (`PAID`) + wajib `Setujui Keluar` -> baru dapat dieksekusi `Scan Out` / `Rilis Out` (`Rp 0`) tanpa page reload (`action-guard.js`) plus filter tabel log gerbang. |
+| **FIFO Auto-Pickup Pre-Advice** | Fungsi `cidp_auto_replenish_yard_pickup_preadvice` otomatis menerbitkan order truk penjemput (`PG-PU-...`) berbasis waktu timbun paling lama (**FIFO**) untuk kontainer Impor Lunas/SPPB dan Empty Siap Pakai agar perputaran lapangan mengalir terstruktur. |
+| **Kereta Api 2-Mode (Strict Event-Driven)** | Pada halaman **Kereta & Manifest**, kedua jalur `Track-01` & `Track-02` selalu **kosong** di UI maupun kanvas 3D sebelum tombol diklik (`Datangkan Kereta Kosong` / `Datangkan Kereta Bawa Barang`). Tersedia **Tabel 2A** (`Kontainer Siap Muat`) dengan centang otomatis & tombol `Muat Otomatis Sesuai Kapasitas Gerbong` / `Muat Kontainer Tercentang` / `Muat Sekarang`, serta **Tabel 2B** (`Muatan Kereta Datang -> Yard`) dengan `Bongkar Semua Otomatis` / `Bongkar Sekarang` yang langsung menempatkan kontainer ke `rec_block` masing-masing disertai animasi 3D `RTG-01` & Truk Internal `CDP-TT-01` / `CDP-TT-02`, dan timestamp mengikuti waktu aksi sebenarnya. |
+| **Depo Kontainer Kosong (Sederhana)** | Halaman **Kontainer Kosong** (`Blok EMPTY`) disederhanakan menjadi 1 layar terpadu: **Stok & Cuci/Repair** (`Siap Pakai`), **Pesanan Ekspor** (FIFO), **Pakai Ulang Langsung** (Street Turn), dan **Kirim / Minta Stok** (Reposisi). |
+| **Lacak Kontainer, Reefer 2-Tab & Audit Yard/Alat** | **Lacak Kontainer** kini menyinkronkan KPI real-time (`Di Yard`, `Transit Gate`, `Di Rel KA`, `Sudah Keluar`) + Audit Trail `Jejak`. **Pendingin (Reefer)** diringkas menjadi 2 tab inti (**Monitoring End-to-End** & **Peta 300 Soket + Grafik 24J**) dengan Interlock K3 `Lepas Steker & Terbitkan Nota` sebelum `Lift-On`. **Yard & Alat** terhubung penuh via slot `Blok–Bay–Row–Tier`, `Auto-Assign Operator per Blok Yard`, dan `Relokasi VMT`. |
+| **Simulasi Error, DLQ, BCP & RBAC** | **Tab 2** (`Proteksi Jaringan & Error (DLQ)`) pada **Pre-Advice & Booking** mendukung simulasi jaringan (`Normal Online`, `Simulasi Lag`, `Server Offline`, `Pulihkan Koneksi & Replay Buffer (RPO=0)`), uji serangan/error API (`Truk Ilegal`, `Tamper HMAC 401`, `Scope Salah 403`, `Surge 12 Req`, `Timeout 504 CEISA`, `Paket Ganda`), dan **6 skenario anomali SOP** lengkap dengan pilihan **Tolak & Putar Balik** vs **Atasi Masalah Sesuai SOP**, serta pengamanan RBAC per aksi API (`cidp_enforce_api_capability`). |
+| **Perbaikan 4 Form Manual & 5 Bug Milestone Truk** | Form manual Pre-Advice mendukung input pelat opsional (**auto bila kosong** + cegah kontainer duplikat aktif); form manual Gate memvalidasi keberadaan kontainer; modal **Relokasi VMT** di Yard kini lolos `action-guard.js`; dan **Tab 1** (`Fasilitas & SLA`) di **Pengaturan** menyimpan seluruh 15 parameter ke `system_thresholds`. Milestone Truk kini menyinkronkan klaim Gate-In (anti ghost `scheduled`), progres `3/5` otomatis dari VMT Alat & Reefer, dukungan `lcl_pickup` CFS (`OUT-02`), CTA Stage 4 dinamis (`Bayar Tagihan ->`, `Setujui di Gate ->`, `Scan Gate-Out ->`), serta Ekspor **Excel & PDF**. |
+| **Sinkronisasi Dashboard & TOC Pelacak** | **Dashboard & KPI** (`beranda`) membaca langsung kapasitas & target SLA dari **Pengaturan Tab 1**, menghitung **TAT Truk nyata** (`cidp_compute_live_truck_tat`), menampilkan alert/rata-rata suhu khusus **Reefer aktif tercolok**, menyinkronkan **5 Alur Operasional** secara real-time, mendukung pencarian **TOC Pelacak** dengan kode `PG-...` (status `READY_OUT` s.d. keluar), dan memperbarui badge menu **Milestone Truk** di sidebar (`X Siap Out` / `X Aktif`). |
 
 ---
 
-## 🚨 BAGIAN 3: Panduan Uji Anomali, Interlock & Pemulihan (Sesi Tanya Jawab Penguji)
+## 3. Peta Struktur Menu Aplikasi (5 Kluster Operasional + Sistem)
 
-1. **Anomali Pre-Advice (`Pre-Advice & Booking` -> `SOP`):** Filter **`Hanya Data Anomali`** (`DOC_DO_EXPIRED`, `VGM_OVERWEIGHT`, `SEAL_TAMPERED`, `OCR_CHECKDIGIT_ERROR`, dll.). Jika dicoba scan di Gate-In, palang otomatis menolak. Selesaikan via tombol **`SOP`** (*Tolak & Putar Balik -> BA* atau *Atasi Sesuai SOP*).
-2. **Anti Double-Scan (`409 ALREADY_SCANNED`):** Pindai tiket `PG-...` yang sama dua kali pada mode `Gate-In` -> otomatis ditolak tanpa billing ganda.
-3. **Interlock Gate-Out (`BILLING_UNPAID` / `APPROVAL_REQUIRED` / `PROCESS_NOT_COMPLETED`):** Coba keluarkan truk yang belum lunas tagihan atau belum diklik **`Setujui Keluar`** -> sistem menolak keluar dan menyebut syarat yang belum terpenuhi.
-4. **Interlock K3 Listrik Reefer `380V`:** Coba `Lift-On` kontainer Reefer yang masih `PLUGGED` di **`Alat & Work Order`** -> terkunci bertuliskan **`Steker 380V Aktif`** sampai operator menekan **`Un-Plug`** di modul **`Pendingin (Reefer)`**.
-5. **Mode Darurat Offline & DLQ (`Pre-Advice & Booking`):** Gunakan panel **`Mode Darurat / Input Manual SPPB & D/O (Jejak Audit Wajib)`** atau pulihkan antrean error di tab **`Proteksi Jaringan & DLQ`**.
-6. **Guardrail Keuangan AI Agent (`>= Rp 5 Jt` HITL):** Minta AI Agent menerbitkan transaksi `>= Rp 5.000.000` -> otomatis ditahan pada status **`HITL_PENDING`** hingga supervisor menekan **`Setujui`** atau **`Tolak`**.
+Seluruh navigasi sidebar (`components/sidebar.php` & `config/i18n.php`) tersusun dalam **5 Kluster Operasional + Menu Pengaturan** (**17 menu aktif**; URL lama `page=simulator` atau `page=denah` otomatis diarahkan ke `Peta 3D (Live)`):
+
+| Kluster Sidebar | Menu di Aplikasi | Fungsi Utama di Prototipe |
+|---|---|---|
+| **0. Dashboard & 3D** | **Dashboard & KPI** (`beranda`) | KPI real-time tersinkron Pengaturan Tab 1, 5 Alur Operasional, **Pelacak Kargo TOC** (no. kontainer / kode `PG-...`), 3 tab analitik (`1. Konsinyasi & Telemetri SCADA Live`, `2. Distribusi 4 Zona, Gudang CFS & CEISA 4.0`, `3. Buku Besar Faktur Odoo 17 & Demurrage`), Chart.js & SCADA Live Feed. |
+| **0. Dashboard & 3D** | **Peta 3D (Live)** (`twin`) | Kanvas **Digital Twin 3D WebGL** terhubung langsung ke MySQL: animasi konvoi Gate-In/Gate-Out per lajur, RTG/RS stacking Blok A–E, Reefer, Behandle Blok E, Gudang LCL, dan Kereta Api 2-Arah `Track-01` / `Track-02` + tombol `Sinkronkan Live` & penanganan anomali 3D. |
+| **0. Dashboard & 3D** | **AI Agent Otonom** (`ai_agent`) | Asisten tanya-jawab operasional berbasis data MySQL, visualisasi grafik instan, watchdog anomali/reefer/auto-slot, dan persetujuan **HITL** (Human-In-The-Loop). |
+| **1. Booking, Gate & Rel** | **Pre-Advice & Booking** (`integration`) | 3 tab: `1. Daftar Booking Pre-Advice (EDI)` (+ form booking manual dengan auto-pelat), `2. Proteksi Jaringan & Error (DLQ)` (simulasi jaringan/BCP & 6 anomali + SOP), `3. Koneksi Cloud Odoo & Token API` (OAuth 2.0 & sync Odoo). |
+| **1. Booking, Gate & Rel** | **Milestone Truk** (`trucking`) | Pemantauan arus armada 5 tahap (`1. Pre-Advice / Antre Gate` -> `2. Gate-In / Timbang VGM` -> `3. Yard / Alat / CFS` -> `4. Siap Scan Gate-Out` -> `5. Selesai Keluar`), armada `Langsir 35 Ha`, daftar Pre-Gate/Pickup, CTA dinamis per tahap, cetak `Label QR Gate Pass` / `Surat Jalan Resmi (A4)`, dan ekspor `Excel` / `PDF`. |
+| **1. Booking, Gate & Rel** | **Gate & EIR Digital** (`gate`) | `Pemindai Kamera Barcode / QR Gate-In & Gate-Out` (1x scan IN & 1x scan OUT), panel darurat manual terlipat (`Mode Darurat Manual Gate-In & Pencocokan Gate-Out`), Plaza Gate 10 lajur (`6 IN / 4 OUT`), filter log aktivitas (`Semua`, `Perlu Setujui`, `Siap Rilis / Scan Out`, `Proses Yard (IN)`, `Tertahan Billing / Lock`, `Selesai Out`), tombol zero-reload `Setujui Keluar`, `Rilis Out` / `Scan Out`, & pesan **UN/EDIFACT CODECO**. |
+| **1. Booking, Gate & Rel** | **Kereta & Manifest** (`intermodal`) | Operasi KA 2-Arah Strict Event-Driven: `Datangkan Kereta Kosong` (`Track-02`), `Datangkan Kereta Bawa Barang` (`Track-01`), Tabel `2A. Kontainer Siap Muat` (`Muat Otomatis Sesuai Kapasitas Gerbong` / `Muat Kontainer Tercentang` / `Muat Sekarang`), Tabel `2B. Muatan Kereta Datang -> Yard` (`Bongkar Semua Otomatis` / `Bongkar Sekarang`), `Berangkatkan Kereta`, Manifest & BAPLIE EDI, dan Peta Koridor Tj. Priok <-> CIDP. |
+| **2. Yard, Alat & Empty** | **Yard Planning** (`yard`) | Matriks Okupansi `Blok–Bay–Row–Tier` 2D + pop-out Bay 2D, `Auto-Slot Optimal` bottom-up (`Tier 1–4`), `Shifting / Relokasi Slot` & `Relokasi VMT`, riwayat pergerakan, Ekspor Excel, dan Cetak A4. |
+| **2. Yard, Alat & Empty** | **Alat & Work Order** (`alat`) | Antrean perintah kerja (`Lift-Off Yard`, `Lift-On ke Truk Penjemput`, `Behandle`, `Relokasi`), `Eksekusi Massal Work Order Lift-Off (Masuk Yard)`, `Eksekusi Massal Lift-On ke Truk Penjemput`, `Auto-Assign Operator per Blok Yard`, dan inventaris status 15 MHE (`Reach Stacker`, `E-RTG Crane`, `Forklift CFS`, `Shuttle Tractor`). |
+| **2. Yard, Alat & Empty** | **Kontainer Kosong** (`empty_depot`) | Modul Depo Empty `Blok EMPTY` 1 layar: 1) `Stok Kontainer Kosong` (filter `Siap Pakai`, `Dipesan`, `Cuci / Repair`, `Akan Datang`, `Sudah Keluar` + konfirmasi selesai cuci/repair), 2) `Pesanan & Pengeluaran Box Kosong` (`Pesanan Ekspor`, `Pakai Ulang Langsung`, `Kirim / Minta Stok`). |
+| **2. Yard, Alat & Empty** | **Lacak Kontainer** (`kontainer`) | Pelacakan siklus hidup read-only dengan filter real-time (`Semua`, `Di Yard`, `Transit Gate`, `Di Rel KA`, `Sudah Keluar`), modal `Jejak` histori event per detik WIB, serta Ekspor `Excel`. |
+| **2. Yard, Alat & Empty** | **Pendingin (Reefer)** (`reefer`) | 2 tab bersih: `1. Monitoring End-to-End & Paralel Reefer` (+ `+ Plug-In Baru`, `Auto-Plug HW-23`, wajib `Lepas Steker & Terbitkan Nota` K3 380V sebelum `Lift-On`, `Cetak Berita Acara Suhu (A4)`) dan `2. Peta 300 Soket (Real DB) & Grafik Suhu 24J` + `Log HACCP`. |
+| **3. CFS LCL & Scan QR** | **Gudang CFS (LCL)** (`cfs`) | Operasi LCL langsung di **5 Pintu Rampa** (`D1–D5`) (`Auto HW-06`), `+ Timbang Kargo (HW-21)` (`SSCC-18`), daftar muatan `Siap Diambil` / `Sudah Diambil`, `Ambil di Rampa ->`, & `Selesai -> Gate-Out`. |
+| **3. CFS LCL & Scan QR** | **Scan QR / Box** (`scanner`) | Kamera webcam langsung & unggah gambar untuk verifikasi ISO 6346 / SSCC-18 / Gate Pass / Smart E-Seal, disertai **Galeri Barcode & QR (Live DB)** termasuk kategori `Anomali Pre-Advice DB` (`Uji Deteksi Gagal ->` & koreksi otomatis) dan `Log Pemeriksaan Mutu AIDC`. |
+| **4. Dokumen BC, D/O & Billing** | **Bea Cukai & D/O** (`customs`) | Daftar dokumen CEISA 4.0, `Analisis Risiko Semua (CEISA)` (Jalur Hijau/Merah), rilis **D/O**, `Pindai X-Ray 6 MeV`, pemeriksaan fisik **Behandle Blok E** (`Terbitkan NHI & WO Blok E`, `Setujui LHP & Rilis SPPB`), dan kendali **Smart GPS E-Seal** (`JT701`) untuk pengawasan koridor PLP (`Buka Segel` wajib SPPB, `Uji Kawat Putus` -> kunci Jalur Merah `RED_LANE_CHECK`, `Pasang Segel Ulang`, `Kunci GPS`, & `Cetak BAP E-Seal (A4)`). |
+| **4. Dokumen BC, D/O & Billing** | **Billing & Tarif** (`billing`) | `Daftar Faktur & Invoice` otomatis dari event Gate/Yard/Reefer/CFS/KA (`LOLO_HANDLING`, `YARD_STORAGE`, `DEMURRAGE_IMPORT`, `EMPTY_CLEANING`, `RAIL_INTERMODAL`, `CFS_SERVICE`), pelunasan `Bayar Lunas` (melepas `BILLING_UNPAID`), tab `Integrasi Odoo ERP` (`Test Koneksi Ulang (Live Ping)`, `Sinkronisasi Data Invoice`), dan `Cetak Dokumen Resmi (A4)`. |
+| **Sistem (Footer Sidebar)** | **Pengaturan** (`settings`) | 6 tab: `Fasilitas & SLA` (15 parameter tersinkron live ke **Dashboard & KPI**), `User & RBAC`, `Gateway API & EDI`, `Hardware & Sensor`, `Basis Data & Log` (inspektur tabel MySQL + `Optimasi Tabel` + `Ekspor CSV` + `Cetak A4`), dan `Bahasa & Lokalisasi` (ID / EN). |
 
 ---
 
-## 🎯 BAGIAN 4: Catatan Kejujuran Akademik
-1. Seluruh aturan bisnis (validasi 7 tahap, interlock Gate-In/Gate-Out, auto-stacking vertikal Tier 1–4, billing otomatis, 2-mode kereta api, dan Digital Twin 3D *real-time*) berjalan **100% live membaca & menulis ke basis data MySQL** (`localhost` maupun hosting **InfinityFree**).
-2. Integrasi perangkat keras fisik lapangan (`ANPR/OCR`, jembatan timbang `80T`, `X-Ray`, `E-Seal`, `HW-06`, `LoRaWAN`) dan sistem eksternal produksi (`CEISA 4.0`, `PT KAI`, `Odoo Cloud`) direpresentasikan melalui antarmuka prototipe web dan pencatatan transaksi basis data akademik.
-3. Seluruh modul simulator statis/non-terintegrasi telah dihapus agar setiap halaman pada portal mencerminkan satu alur operasional Dry Port yang terpadu.
+## 4. Arsitektur Integrasi Backend & Alur Data Operasional
+
+### A. Siklus Truk Eksternal (Import / Export / LCL / Reefer / Empty)
+1. **Booking / Pre-Advice** (`PG-...`): Data tercipta dari EDI-940, form manual di **Pre-Advice & Booking** (pelat truk bisa diisi manual atau digenerate otomatis jika kosong), atau **Auto-Pickup FIFO** untuk box siap ambil di lapangan. Sistem langsung membuat record terhubung di `preadvice`, `containers`, dan `trucks` (`status = 'scheduled'`).
+2. **Gate-In Kamera 1x + Timbang VGM + Label QR Gate Pass:** Ketika truk memindai tiket di kamera Gate (`IN-01..06`), backend (`cidp_claim_or_upsert_gate_in_truck` & `dryport_action.php`) memvalidasi tiket belum pernah dipakai masuk (`409 ALREADY_SCANNED`), mengunci tiket 1x, mencatat EIR & tagihan `[SRV-GATE-IN]` lunas otomatis di faktur Odoo, dan memajukan **Milestone Truk ke Tahap 2**.
+3. **Work Order Yard / Rampa CFS / Reefer Plug-In (Tahap 3):**
+   - Truk mengarah sesuai penugasan blok (`A–E`, `REEFER`, `DG`, `CFS`, `EMPTY`).
+   - Di **Alat & Work Order**, operator menjalankan **Lift-Off** (atau `Eksekusi Massal Work Order Lift-Off (Masuk Yard)`). Mesin auto-stacking menempatkan box dari bawah ke atas (`Bay 01 Tier 1 -> 4`, anti-bentrok, anti-melayang) dan memperbarui koordinat **Digital Twin 3D**.
+   - Truk pengantar kosong langsung dialihkan ke status menunggu keluar di Gate-Out (**Tahap 4**), sementara kontainer Reefer masuk ke **Pendingin (Reefer)** via `+ Plug-In Baru` / `Auto-Plug HW-23`, dan LCL masuk ke Rampa `D1–D5`.
+4. **Clearing Dokumen, Pembayaran & K3 Un-Plug (Syarat Mutlak Keluar):**
+   - **Bea Cukai & D/O:** Jalur Hijau -> `SPPB_CLEARED` + `DO_RELEASED`; Jalur Merah -> X-Ray / Behandle Blok E -> `Setujui LHP & Rilis SPPB`.
+   - **Pendingin (Reefer):** Wajib klik `Lepas Steker & Terbitkan Nota` sebelum alat berat boleh melakukan `Lift-On` (jika belum dilepas -> diblokir oleh K3 Interlock `UNPLUG_REQUIRED`).
+   - **Billing & Tarif:** Faktur LOLO/Penumpukan/Reefer/CFS harus dilunasi lewat `Bayar Lunas` agar hold `BILLING_UNPAID` terbuka.
+5. **FIFO Auto-Pickup -> Lift-On -> Persetujuan Gate -> Scan Gate-Out (Tahap 4 -> Tahap 5):**
+   - Setelah kontainer siap keluar (`SPPB + D/O + Billing Lunas`), sistem FIFO otomatis menerbitkan order penjemputan (`PG-PU-...`), atau operator melakukan klaim jemput di Gate.
+   - Alat berat melakukan `Lift-On` ke truk penjemput (atau di CFS Rampa `Selesai -> Gate-Out`) sehingga truk melaju ke area antre Gate-Out (**Tahap 4: Siap Scan Gate-Out**).
+   - Di halaman **Gate & EIR Digital**, petugas Gate mengeklik `Setujui Keluar` (Zero-Reload tanpa lompatan layar), lalu memindai `Scan Out` / `Rilis Out` di `OUT-01..04`. Truk bergerak mulus melewati palang di **Peta 3D (Live)** dan masuk status final **Tahap 5** (`Selesai Keluar`) dengan catatan riwayat trip tersimpan utuh.
+
+### B. Alur Kereta Api Intermodal 2-Arah (Strict Event-Driven)
+- **Kondisi Awal Rel Kosong:** Baik `Track-01` (Inbound dari Tanjung Priok) maupun `Track-02` (Outbound menuju Tanjung Priok) berstatus `scheduled` (`visible = false` di kanvas 3D) sebelum ada aksi kedatangan.
+- **Skenario Muat Ekspor** (`Track-02`): Klik `Datangkan Kereta Kosong` -> rangkaian gerbong datar panjang (`16.8 m`) masuk ke `Track-02` -> Tabel **2A** otomatis memilih kontainer ekspor prioritas (`in_yard`, moda `RAIL`, `NPE_ISSUED` / `SPPB_CLEARED`, bebas hold) -> klik `Muat Otomatis Sesuai Kapasitas Gerbong` / `Muat Kontainer Tercentang` / `Muat Sekarang` -> di 3D, RTG blok asal menaikkan box ke Truk Internal `CDP-TT-01` lalu `RTG-01` memindahkannya ke gerbong -> setelah selesai klik `Berangkatkan Kereta` -> waktu berangkat tercatat WIB dan rangkaian melaju keluar meninggalkan rel kosong.
+- **Skenario Bongkar Impor** (`Track-01`): Klik `Datangkan Kereta Bawa Barang` -> manifest impor tiba di `Track-01` lengkap dengan rekomendasi blok tujuan (`rec_block`) -> pada Tabel **2B** klik `Bongkar Semua Otomatis` atau `Bongkar Sekarang` -> `RTG-01` & Truk Internal `CDP-TT-02` memindahkan kontainer langsung ke slot kosong blok tujuan masing-masing -> setelah kosong klik `Berangkatkan Kereta (Rel Kosong)`.
+
+### C. Ketahanan Jaringan, DLQ, BCP & Keamanan API
+- Setiap payload yang masuk ke `api/ingest_event.php` melewati **RBAC guard**, validasi **HMAC / OAuth 2.0**, **Rate Limiter** (Burst/Surge Guard), **Idempotency Replay Guard** (`event_id` duplikat tidak memicu proses ganda), dan deteksi mode **Simulasi Jaringan**.
+- Saat jaringan `Server Offline` (**BCP Edge Buffer aktif**), transaksi diamankan sebagai `BUFFERED`; ketika tombol `Pulihkan Koneksi & Replay Buffer (RPO=0)` ditekan, seluruh antrean diproses ulang tanpa kehilangan data (Zero Data Loss / `RPO = 0`).
+- Saat data tidak valid atau anomali (`DOC_DO_EXPIRED`, `VGM_OVERWEIGHT`, `SEAL_TAMPERED`, `CUSTOMS_DOC_MISMATCH`, `OCR_CHECKDIGIT_ERROR`, `GATE_OUT_INTERLOCK_BLOCK`), transaksi dikarantina ke `integration_dlq` (`QUARANTINED`), dimunculkan di banner merah **Tab 2** (`Proteksi Jaringan & Error (DLQ)`) maupun overlay **Peta 3D (Live)** dengan opsi tegas: `Tolak & Putar Balik (Cetak Berita Acara Penolakan)` atau `Atasi Masalah Sesuai SOP & Lanjutkan Operasi`.
+
+---
+
+## 5. Tanya-Jawab Kritis Sidang & Penguji (Terverifikasi Kode)
+
+1. **T: Mengapa truk tidak langsung hilang setelah alat berat menurunkan atau menaikkan kontainer di Yard?**
+   **J:** Sesuai prosedur terminal nyata, setelah Lift-Off atau Lift-On, truk berhenti di zona tunggu keluar (**Tahap 4: Siap Scan Gate-Out**). Gate-Out tidak boleh terbuka otomatis sebelum tagihan lunas (`BILLING_UNPAID` lepas), dokumen BC/DO lengkap, dan operator Gate menekan `Setujui Keluar` disusul `Scan Out` / `Rilis Out`. Barulah truk keluar di 3D dan masuk **Tahap 5** (`Selesai Keluar`).
+2. **T: Bagaimana sistem mencegah penumpukan acak atau kontainer melayang di Yard 3D dan 2D?**
+   **J:** Mesin `cidp_auto_assign_slot_stacking` membaca okupansi langsung dari tabel `containers` dan selalu mengisi dari **Tier 1** (lantai bawah) secara berurutan ke **Tier 4** sebelum bergeser ke row/bay berikutnya, mengecualikan slot yang terisi agar tidak terjadi tabrakan koordinat.
+3. **T: Apa bedanya Label QR Gate Pass dengan Surat Jalan?**
+   **J:** **Label QR Gate Pass** adalah tiket barcode/QR identitas masuk/keluar gerbang yang dipindai kamera Gate (`1x` pakai). **Surat Jalan Resmi (A4)** adalah dokumen pengantaran muatan untuk pengemudi saat keluar membawa/menyerahkan kargo, dicetak terpisah di **Milestone Truk** dan modul logistik terkait.
+4. **T: Bagaimana cara kerja pengambilan kontainer dari lapangan jika antrean truk penjemput belum dibuat manual?**
+   **J:** Sistem memiliki fungsi otomatis `cidp_auto_replenish_yard_pickup_preadvice` yang memilih kontainer siap ambil berdasarkan **umur timbun terlama (FIFO)** selama dokumen SPPB/D/O dan tagihan terpenuhi, lalu menerbitkan booking jemput (`PG-PU-...`) otomatis agar yard tidak penuh menumpuk.
+5. **T: Jika jaringan ke server pusat putus atau ada pihak yang memalsukan payload API, apa buktinya sistem aman?**
+   **J:** Di menu **Pre-Advice & Booking** tab `2. Proteksi Jaringan & Error (DLQ)`, penguji dapat menekan `Server Offline` lalu mencoba transaksi (otomatis masuk Edge Buffer `BUFFERED`) dan mengujinya kembali dengan `Pulihkan Koneksi & Replay Buffer (RPO=0)`; atau menekan tombol `Tamper HMAC (401)`, `Scope Salah (403)`, `Surge 12 Req`, dan `Paket Ganda` yang langsung diblokir oleh backend dan dicatat di audit log/DLQ.
+
+---
+
+## 6. Catatan Kejujuran Akademik (Scope & Batasan Prototipe)
+
+Untuk menjaga akurasi akademik di hadapan dosen penguji ITL Trisakti, pemaparan wajib membedakan tiga kategori berikut secara terbuka (dirinci pada dokumen `docs/STATUS_IMPLEMENTASI.md` dan `docs/TABEL_ASUMSI_DEMO.md`):
+1. **Aktif di prototipe (Live Web + MySQL):** Seluruh antarmuka operasional, transaksi CRUD, validasi 1x Barcode Gate, strict Gate-Out approval, FIFO auto-pickup, WO Alat & stacking Yard, 2-mode Kereta Api, Reefer 380V + K3 Un-Plug, CFS 5 Rampa, Depo Empty, Pelacakan & Milestone Truk 5 Tahap, CEISA/Billing internal, DLQ/BCP/RBAC/OAuth2/HMAC, Ekspor Excel/PDF/Cetak A4, Pengaturan 15 parameter live KPI, dan visualisasi Peta 3D WebGL.
+2. **Simulasi Perangkat & Ekosistem:** Sensor fisik lapangan (kamera ANPR, jembatan timbang 80 ton, radar/RFID gantry, IoT Reefer LoRaWAN, X-Ray 6 MeV, Smart E-Seal `JT701`, frauscher as roda KA), koneksi produksi **CEISA 4.0 / INSW**, API langsung ke **Shipping Line / KAI Logistik / Pelabuhan**, serta handshake **Odoo ERP / Payment Gateway**.
+3. **Asumsi Demo Akademik:** Angka luas terminal **35 Ha**, kapasitas **12.500 TEU**, **300 soket Reefer**, **6 lajur IN / 4 lajur OUT**, dan daftar tarif simulasi (`LOLO`, `Storage`, `Demurrage`, `Detention`, `Rail`, `CFS`) disusun khusus sebagai skenario uji akademik.

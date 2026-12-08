@@ -186,7 +186,8 @@ $env_hum_disp        = '58.0';
 
 if (isset($pdo) && $pdo instanceof PDO) {
     try {
-        $cfs_jobs = $pdo->query("SELECT * FROM cfs_jobs ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+        $cfs_jobs = $pdo->query("SELECT * FROM cfs_jobs WHERE status IN ('IN_PROGRESS','HOLD','PENDING') ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
+        $completed_jobs_cnt = (int)$pdo->query("SELECT COUNT(*) FROM cfs_jobs WHERE status = 'COMPLETED'")->fetchColumn();
         $cfs_pallets = $pdo->query("SELECT * FROM cfs_pallets ORDER BY (status <> 'DISPATCHED') DESC, id DESC LIMIT 60")->fetchAll(PDO::FETCH_ASSOC);
 
         $cfs_auto_candidates = $pdo->query("SELECT c.container_number, c.booking_bl_number, c.consignee_shipper, c.owner_company, c.gross_weight_kg, c.flow_direction, c.cargo_type, c.block,
@@ -233,7 +234,9 @@ foreach (['D1', 'D2', 'D3', 'D4', 'D5'] as $dCode) {
 
 $active_bongkar_cnt = 0;
 $active_ambil_cnt   = 0;
-$completed_jobs_cnt = 0;
+if (!isset($completed_jobs_cnt)) {
+    $completed_jobs_cnt = 0;
+}
 
 foreach ($cfs_jobs as $jb) {
     $st = strtoupper((string)($jb['status'] ?? ''));
@@ -303,7 +306,7 @@ foreach ($dock_status as $dk => $dv) {
 }
 ?>
 
-<div class="space-y-4 animate-fadeIn pb-12">
+<div id="cfsPageRoot" class="space-y-4 animate-fadeIn pb-12">
 
     <?php if ($action_alert): ?>
     <div class="p-3.5 rounded-xl border flex items-start justify-between gap-3 shadow-xs <?= $action_alert['type'] === 'success' ? 'bg-emerald-50 border-emerald-200 text-emerald-950' : 'bg-rose-50 border-rose-200 text-rose-950' ?>">
@@ -340,6 +343,10 @@ foreach ($dock_status as $dk => $dv) {
         </div>
 
         <div class="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
+            <button type="button" onclick="refreshCfsSilent(true)" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold rounded-lg transition flex items-center gap-1 cursor-pointer" title="Sinkronkan status Rampa D1-D5 &amp; kargo tanpa reload halaman">
+                <i class="fa-solid fa-rotate text-[10px]"></i>
+                <span>Sync</span>
+            </button>
             <button type="button" onclick="openCfsModal('modalWeighCargo')" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold rounded-lg shadow-2xs transition flex items-center gap-1 cursor-pointer">
                 <i class="fa-solid fa-weight-scale text-[10px]"></i>
                 <span>+ Timbang Kargo (HW-21)</span>
@@ -522,14 +529,12 @@ foreach ($dock_status as $dk => $dv) {
 
                 <div class="mt-3 pt-2.5 border-t border-slate-200/70 space-y-1.5">
                     <?php if (!$is_idle): ?>
-                        <form method="POST" data-confirm="Selesaikan <?= htmlspecialchars($dock['mode_label']) ?> di Rampa <?= $dock_id ?> sekarang? Truk <?= htmlspecialchars($dock['truck']) ?> akan langsung masuk antrean Siap Trigger Gate-Out." data-confirm-title="Konfirmasi Selesai Rampa <?= $dock_id ?>" data-confirm-target="<?= htmlspecialchars($dock['truck'] . ' • ' . $dock['ctr']) ?>">
-                            <input type="hidden" name="cfs_action" value="complete_job">
-                            <input type="hidden" name="job_id" value="<?= (int)$dock['job_id'] ?>">
-                            <button type="submit" class="w-full py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs transition flex items-center justify-center gap-1 cursor-pointer">
-                                <i class="fa-solid fa-check"></i>
-                                <span>Selesai <?= $is_ambil ? 'Ambil' : 'Bongkar' ?> &rarr; Gate-Out</span>
-                            </button>
-                        </form>
+                        <button type="button"
+                            onclick="cfsCompleteRampJob(<?= (int)$dock['job_id'] ?>, '<?= htmlspecialchars($dock_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($dock['mode_label'], ENT_QUOTES) ?>', '<?= htmlspecialchars($dock['truck'], ENT_QUOTES) ?>', '<?= htmlspecialchars($dock['ctr'], ENT_QUOTES) ?>', this)"
+                            class="w-full py-1.5 px-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs transition flex items-center justify-center gap-1 cursor-pointer">
+                            <i class="fa-solid fa-check"></i>
+                            <span>Selesai <?= $is_ambil ? 'Ambil' : 'Bongkar' ?> &rarr; Gate-Out</span>
+                        </button>
                         <button type="button" onclick="printTallySheet('<?= htmlspecialchars($dock['job_num'], ENT_QUOTES) ?>', '<?= htmlspecialchars($dock['ctr'], ENT_QUOTES) ?>')" class="w-full py-1 bg-white hover:bg-slate-100 text-slate-600 border border-slate-200 rounded-lg text-[10px] font-semibold transition cursor-pointer">
                             <i class="fa-solid fa-print mr-1"></i>Bukti Tally Rampa A4
                         </button>
@@ -539,18 +544,14 @@ foreach ($dock_status as $dk => $dv) {
                             $nxCtr = strtoupper((string)$nx['container_number']);
                             $nxPlt = strtoupper((string)($nx['truck_plate'] ?? ''));
                             $nxIsPu = (($nx['mission_type'] ?? '') === 'lcl_pickup' || stripos((string)($nx['booking_bl_number'] ?? ''), 'LCL-AMB') === 0);
+                            $nxMode = $nxIsPu ? 'STUFFING' : 'STRIPPING';
                         ?>
-                        <form method="POST">
-                            <input type="hidden" name="cfs_action" value="auto_dock_in">
-                            <input type="hidden" name="dock_ramp" value="<?= $dock_id ?>">
-                            <input type="hidden" name="container_number" value="<?= htmlspecialchars($nxCtr) ?>">
-                            <input type="hidden" name="truck_plate" value="<?= htmlspecialchars($nxPlt) ?>">
-                            <input type="hidden" name="job_type" value="<?= $nxIsPu ? 'STUFFING' : 'STRIPPING' ?>">
-                            <button type="submit" class="w-full py-1.5 px-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-[10.5px] font-extrabold shadow-xs transition flex items-center justify-center gap-1 cursor-pointer">
-                                <i class="fa-solid fa-satellite-dish text-[10px]"></i>
-                                <span>Auto HW-06 (<?= htmlspecialchars($nxCtr) ?>)</span>
-                            </button>
-                        </form>
+                        <button type="button"
+                            onclick="cfsAutoDockIn('<?= htmlspecialchars($dock_id, ENT_QUOTES) ?>', '<?= htmlspecialchars($nxCtr, ENT_QUOTES) ?>', '<?= htmlspecialchars($nxPlt, ENT_QUOTES) ?>', '<?= htmlspecialchars($nxMode, ENT_QUOTES) ?>', this)"
+                            class="w-full py-1.5 px-2 rounded-xl bg-gradient-to-r from-emerald-600 to-teal-600 hover:from-emerald-700 hover:to-teal-700 text-white text-[10.5px] font-extrabold shadow-xs transition flex items-center justify-center gap-1 cursor-pointer">
+                            <i class="fa-solid fa-satellite-dish text-[10px]"></i>
+                            <span>Auto HW-06 (<?= htmlspecialchars($nxCtr) ?>)</span>
+                        </button>
                         <?php else: ?>
                         <div class="py-1 px-2 bg-emerald-50 text-emerald-700 border border-emerald-200 rounded-lg text-[10px] font-bold text-center">
                             <i class="fa-solid fa-wave-square mr-1"></i>HW-06 Siaga (Auto Gate-In)
@@ -656,13 +657,12 @@ foreach ($dock_status as $dk => $dv) {
                         <td class="py-2.5 px-3 text-right whitespace-nowrap">
                             <div class="cidp-cell-actions inline-flex items-center gap-1" data-align="right">
                                 <?php if (!$isOut && !$isLoadingRamp): ?>
-                                <form method="POST" class="inline">
-                                    <input type="hidden" name="cfs_action" value="pickup_cargo_ramp">
-                                    <input type="hidden" name="pallet_sscc" value="<?= htmlspecialchars($p['pallet_sscc']) ?>">
-                                    <button type="submit" class="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10.5px] font-extrabold shadow-2xs transition cursor-pointer" title="Arahkan truk pengambil ke rampa kosong untuk memuat kargo ini">
-                                        <i class="fa-solid fa-truck-pickup mr-1"></i>Ambil di Rampa &rarr;
-                                    </button>
-                                </form>
+                                <button type="button"
+                                    onclick="cfsPickupCargoRamp('<?= htmlspecialchars($p['pallet_sscc'], ENT_QUOTES) ?>', '<?= htmlspecialchars($p['commodity_name'] ?? 'Kargo LCL', ENT_QUOTES) ?>', this)"
+                                    class="px-2.5 py-1 rounded-lg bg-cyan-600 hover:bg-cyan-700 text-white text-[10.5px] font-extrabold shadow-2xs transition cursor-pointer"
+                                    title="Arahkan truk pengambil ke rampa kosong untuk memuat kargo ini">
+                                    <i class="fa-solid fa-truck-pickup mr-1"></i>Ambil di Rampa &rarr;
+                                </button>
                                 <?php elseif ($isLoadingRamp): ?>
                                 <span class="text-[10px] font-bold text-cyan-700 mr-1">Klik Selesai di Kartu Rampa &uarr;</span>
                                 <?php else: ?>
@@ -694,7 +694,7 @@ foreach ($dock_status as $dk => $dv) {
             </div>
             <button type="button" onclick="closeCfsModal('modalManualRamp')" class="text-white/80 hover:text-white cursor-pointer"><i class="fa-solid fa-xmark text-base"></i></button>
         </div>
-        <form method="POST" class="p-5 space-y-3.5">
+        <form method="POST" onsubmit="return window.submitCfsModalForm(event, this)" class="p-5 space-y-3.5">
             <input type="hidden" name="cfs_action" value="create_job">
             <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -755,7 +755,7 @@ foreach ($dock_status as $dk => $dv) {
             </div>
             <button type="button" onclick="closeCfsModal('modalWeighCargo')" class="text-slate-900/70 hover:text-slate-950 cursor-pointer"><i class="fa-solid fa-xmark text-base"></i></button>
         </div>
-        <form method="POST" class="p-5 space-y-3.5">
+        <form method="POST" onsubmit="return window.submitCfsWeighForm(event, this)" class="p-5 space-y-3.5">
             <input type="hidden" name="cfs_action" value="weigh_add_cargo">
             <div class="grid grid-cols-2 gap-3">
                 <div>
@@ -824,7 +824,147 @@ foreach ($dock_status as $dk => $dv) {
 
 <script>
 window.cfsPalletsData = <?= json_encode($cfs_pallets) ?>;
-window.currentCfsFilter = 'ALL';
+window._cidpCfsSync = window._cidpCfsSync || { filter: 'ALL', refreshing: false, started: false, knownSig: '' };
+window.currentCfsFilter = window._cidpCfsSync.filter || 'ALL';
+
+window.cfsCompleteRampJob = function(jobId, rampCode, modeLabel, truckPlate, ctrNum, btn) {
+    return window.cidpTriggerAction({
+        endpoint: 'api/cfs_action.php',
+        title: 'Konfirmasi Selesai Rampa ' + rampCode,
+        target: (truckPlate || 'Armada') + ' • ' + (ctrNum || '-'),
+        message: 'Selesaikan ' + modeLabel + ' di Rampa ' + rampCode + ' sekarang? Truk ' + (truckPlate || '') + ' akan langsung masuk antrean Siap Trigger Gate-Out.',
+        tone: 'warning',
+        confirmText: 'Ya, Selesai & Siap Gate-Out',
+        cancelText: 'Batal',
+        btn: btn,
+        payload: { action: 'complete_job', job_id: jobId, dock_ramp: rampCode }
+    });
+};
+
+window.cfsAutoDockIn = function(rampCode, ctrNum, truckPlate, jobType, btn) {
+    return window.cidpTriggerAction({
+        endpoint: 'api/cfs_action.php',
+        title: 'Aktifkan Rampa ' + rampCode + ' (HW-06)',
+        target: ctrNum + (truckPlate ? (' • ' + truckPlate) : ''),
+        message: 'Sandarkan ' + ctrNum + ' ke Rampa ' + rampCode + ' (' + (jobType === 'STUFFING' ? 'AMBIL LCL' : 'BONGKAR LCL') + ')?',
+        tone: 'primary',
+        confirmText: 'Ya, Aktifkan Rampa ' + rampCode,
+        cancelText: 'Batal',
+        btn: btn,
+        payload: {
+            action: 'auto_dock_in',
+            dock_ramp: rampCode,
+            container_number: ctrNum,
+            truck_plate: truckPlate || '',
+            job_type: jobType || 'STRIPPING'
+        }
+    });
+};
+
+window.cfsPickupCargoRamp = function(sscc, commodity, btn) {
+    return window.cidpTriggerAction({
+        endpoint: 'api/cfs_action.php',
+        title: 'Panggil Truk Pengambil ke Rampa LCL',
+        target: 'SSCC ' + sscc,
+        message: 'Arahkan truk pengambil ke rampa kosong untuk memuat kargo "' + (commodity || 'LCL') + '"?',
+        tone: 'primary',
+        confirmText: 'Ya, Sandarkan ke Rampa',
+        cancelText: 'Batal',
+        btn: btn,
+        payload: { action: 'pickup_cargo_ramp', pallet_sscc: sscc }
+    });
+};
+
+window.submitCfsModalForm = function(ev, form) {
+    if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+    }
+    const fd = new FormData(form);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    closeCfsModal('modalManualRamp');
+    window.cidpTriggerAction({
+        endpoint: 'api/cfs_action.php',
+        title: 'Daftarkan Truk ke Rampa ' + (fd.get('dock_ramp') || 'D1'),
+        target: (fd.get('truck_plate') || '-') + ' • ' + (fd.get('container_number') || '-'),
+        message: 'Aktifkan tugas ' + (fd.get('job_type') === 'STUFFING' ? 'AMBIL LCL' : 'BONGKAR LCL') + ' di Rampa ' + (fd.get('dock_ramp') || 'D1') + '?',
+        tone: 'primary',
+        confirmText: 'Ya, Aktifkan Rampa',
+        cancelText: 'Batal',
+        btn: submitBtn,
+        payload: {
+            action: 'create_job',
+            dock_ramp: fd.get('dock_ramp') || '',
+            container_number: fd.get('container_number') || '',
+            truck_plate: fd.get('truck_plate') || '',
+            job_type: fd.get('job_type') || 'STRIPPING',
+            shipper_consignee: fd.get('shipper_consignee') || '',
+            total_packages: parseInt(fd.get('total_packages') || '24', 10) || 24,
+            total_weight_kg: parseFloat(fd.get('total_weight_kg') || '8500') || 8500
+        }
+    });
+    return false;
+};
+
+window.submitCfsWeighForm = function(ev, form) {
+    if (ev) {
+        ev.preventDefault();
+        ev.stopPropagation();
+    }
+    const fd = new FormData(form);
+    const submitBtn = form.querySelector('button[type="submit"]');
+    closeCfsModal('modalWeighCargo');
+    window.cidpTriggerAction({
+        endpoint: 'api/cfs_action.php',
+        title: 'Simpan & Terbitkan SSCC-18 (HW-21)',
+        target: (fd.get('container_origin') || 'LCL-DIRECT') + ' • ' + (fd.get('gross_weight_kg') || '0') + ' kg',
+        message: 'Simpan hasil timbangan kargo "' + (fd.get('commodity_name') || 'Kargo LCL') + '" & terbitkan label SSCC-18?',
+        tone: 'primary',
+        confirmText: 'Ya, Simpan & Terbitkan',
+        cancelText: 'Batal',
+        btn: submitBtn,
+        payload: {
+            action: 'weigh_add_cargo',
+            container_origin: fd.get('container_origin') || 'LCL-DIRECT',
+            commodity_name: fd.get('commodity_name') || 'Kargo Konsolidasi LCL',
+            consignee: fd.get('consignee') || 'PT Mitra Distribusi Nusantara',
+            carton_count: parseInt(fd.get('carton_count') || '24', 10) || 24,
+            gross_weight_kg: parseFloat(fd.get('gross_weight_kg') || '640') || 640,
+            cbm: parseFloat(fd.get('cbm') || '1.85') || 1.85
+        }
+    });
+    return false;
+};
+
+window.refreshCfsSilent = async function(showToast) {
+    const st = window._cidpCfsSync || (window._cidpCfsSync = { filter: 'ALL', refreshing: false, started: false, knownSig: '' });
+    if (st.refreshing || !document.getElementById('cfsPageRoot')) return;
+    const modalsOpen = ['#modalManualRamp', '#modalWeighCargo', '#modalGs1Label', '#cidpActionConfirmModal']
+        .some(sel => {
+            const m = document.querySelector(sel);
+            return m && !m.classList.contains('hidden');
+        });
+    if (modalsOpen) return;
+    st.refreshing = true;
+    try {
+        const res = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok && typeof window.cidpApplyHtmlSnapshot === 'function') {
+            const htmlTxt = await res.text();
+            window.cidpApplyHtmlSnapshot(htmlTxt, { silentToast: true });
+            if (showToast && window.cidpToast) {
+                window.cidpToast('Data Gudang LCL Tersinkron', 'Status Rampa D1–D5 & daftar muatan diperbarui tanpa reload halaman.', 'info');
+            }
+        }
+    } catch (e) {
+        console.warn('CFS live sync skipped:', e);
+    } finally {
+        st.refreshing = false;
+    }
+};
 
 function openCfsModal(id) {
     const el = document.getElementById(id);
@@ -847,13 +987,70 @@ function openManualRampModal(dockId) {
 }
 
 function setCfsCargoFilter(mode) {
-    window.currentCfsFilter = mode || 'ALL';
+    const nextMode = mode || 'ALL';
+    window.currentCfsFilter = nextMode;
+    if (window._cidpCfsSync) window._cidpCfsSync.filter = nextMode;
     document.querySelectorAll('.cfs-filter-btn').forEach(btn => {
-        const active = (btn.getAttribute('data-cfs-filter') === window.currentCfsFilter);
+        const active = (btn.getAttribute('data-cfs-filter') === nextMode);
         btn.className = 'cfs-filter-btn px-2.5 py-1 rounded-lg text-[11px] cursor-pointer ' + (active ? 'font-extrabold bg-[#004b87] text-white' : 'font-bold text-slate-600 hover:bg-slate-100');
     });
     applyCfsCargoFilter();
 }
+
+window.cidpOnSoftRefresh = function() {
+    if (!document.getElementById('cfsPageRoot')) return;
+    const st = window._cidpCfsSync || {};
+    setCfsCargoFilter(st.filter || 'ALL');
+};
+
+(function initCfsLiveSync() {
+    const st = window._cidpCfsSync || (window._cidpCfsSync = { filter: 'ALL', refreshing: false, started: false, knownSig: '' });
+    if (st.started) return;
+    st.started = true;
+
+    async function pollDbSig(triggerRefresh) {
+        if (document.hidden || !document.getElementById('cfsPageRoot')) return;
+        const modalsOpen = ['#modalManualRamp', '#modalWeighCargo', '#modalGs1Label', '#cidpActionConfirmModal']
+            .some(sel => {
+                const m = document.querySelector(sel);
+                return m && !m.classList.contains('hidden');
+            });
+        if (modalsOpen) return;
+        try {
+            const url = 'api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(st.knownSig || '');
+            const r = await fetch(url, { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+            if (!r.ok) return;
+            const d = await r.json();
+            const liveSig = d ? (d.db_signature || (d.system && d.system.db_signature) || '') : '';
+            if (liveSig) {
+                if (!st.knownSig) {
+                    st.knownSig = liveSig;
+                } else if (triggerRefresh && !d.unchanged && liveSig !== st.knownSig) {
+                    st.knownSig = liveSig;
+                    await window.refreshCfsSilent(false);
+                }
+            }
+        } catch (_) {}
+    }
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('cidp_twin_sync');
+            bc.onmessage = () => {
+                pollDbSig(true);
+            };
+        }
+    } catch (_) {}
+
+    window.addEventListener('storage', function(ev) {
+        if (ev && ev.key === 'cidp_twin_sync_pulse') {
+            pollDbSig(true);
+        }
+    });
+
+    pollDbSig(false);
+    setInterval(() => pollDbSig(true), 3500);
+})();
 
 function applyCfsCargoFilter() {
     const q = (document.getElementById('searchCfsCargoInput')?.value || '').trim().toLowerCase();

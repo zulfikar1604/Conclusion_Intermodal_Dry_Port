@@ -9,7 +9,11 @@
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
+if (file_exists(__DIR__ . '/../api/odoo_sync_helper.php')) {
+    require_once __DIR__ . '/../api/odoo_sync_helper.php';
+}
 if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
 
 $reefer_info = [
@@ -21,14 +25,16 @@ $reefer_info = [
     'badge'    => 'bg-cyan-50 text-cyan-700 border-cyan-200'
 ];
 
-// Handle Form Aksi POST (Plug-In / Un-Plug / Simpan Kalibrasi)
+// Handle Form Aksi POST (Plug-In / Un-Plug / Telemetri)
 $action_alert = null;
+$triggerTwinBroadcast = false;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     if (isset($_POST['action_type']) && $_POST['action_type'] === 'plug_in') {
         $ctr_num   = strtoupper(trim($_POST['container_number'] ?? ''));
         $slot_id   = strtoupper(trim($_POST['slot_id'] ?? ''));
         $setpoint  = floatval($_POST['setpoint_temp'] ?? -18.0);
         $commodity = trim($_POST['commodity'] ?? 'General Perishables');
+        $seal_num  = strtoupper(trim($_POST['seal_number'] ?? ''));
         $operator  = trim($_POST['operator_name'] ?? 'Armansyah Muchtarrom');
 
         if (!empty($ctr_num)) {
@@ -37,7 +43,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     $rfRule = cidp_resolve_block_operator($pdo, 'REEFER');
                     $eqRf   = $rfRule['equipment_id'] ?: 'RS-03';
                     $opRf   = $rfRule['operator_name'] ?: $operator;
-                    $stmtCheck = $pdo->prepare("SELECT id, block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
+                    $stmtCheck = $pdo->prepare("SELECT id, status, block, bay, `row`, tier, seal_number FROM containers WHERE container_number = ? LIMIT 1");
                     $stmtCheck->execute([$ctr_num]);
                     $existing = $stmtCheck->fetch(PDO::FETCH_ASSOC);
 
@@ -52,22 +58,29 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                             $rfRow  = $openRf['row'];
                             $rfTier = $openRf['tier'];
                         }
-                        $pdo->prepare("UPDATE containers SET block = 'REEFER', bay = ?, `row` = ?, tier = ?, cargo_type = 'reefer', status = 'in_yard', customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?")
-                            ->execute([$rfBay, $rfRow, $rfTier, $existing['id']]);
+                        $useSeal = $seal_num !== '' ? $seal_num : ($existing['seal_number'] ?? null);
+                        $pdo->prepare("UPDATE containers SET block = 'REEFER', bay = ?, `row` = ?, tier = ?, cargo_type = 'reefer', status = 'in_yard', seal_number = COALESCE(?, seal_number), customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE id = ?")
+                            ->execute([$rfBay, $rfRow, $rfTier, $useSeal, $existing['id']]);
                     } else {
                         $openRf = yard_find_open_slot($pdo, 'REEFER');
                         $rfBay  = $openRf['bay'];
                         $rfRow  = $openRf['row'];
                         $rfTier = $openRf['tier'];
-                        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, block, bay, `row`, tier, status, customs_status, gate_in_time) VALUES (?, '45R1', '40HC', 'reefer', 'REEFER', ?, ?, ?, 'in_yard', 'SPPB_CLEARED', NOW())")
-                            ->execute([$ctr_num, $rfBay, $rfRow, $rfTier]);
+                        $pdo->prepare("INSERT INTO containers (container_number, iso_code, size_type, cargo_type, block, bay, `row`, tier, status, seal_number, customs_status, gate_in_time) VALUES (?, '45R1', '40FT HIGH CUBE REEFER', 'reefer', 'REEFER', ?, ?, ?, 'in_yard', ?, 'SPPB_CLEARED', NOW())")
+                            ->execute([$ctr_num, $rfBay, $rfRow, $rfTier, ($seal_num !== '' ? $seal_num : null)]);
                     }
                     $rfGx = round(770.0 + (((int)$rfBay - 1) % 3 - 1) * 51.18, 1);
                     $rfGy = round(250.0 + (((int)$rfRow - 1) % 4 - 1.5) * 33.58, 1);
                     $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, current_container = NULL, last_block = 'REEFER', gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
                         ->execute([$opRf, $rfGx, $rfGy, $eqRf]);
-                    $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD', 'SHIFTING_YARD') AND status IN ('QUEUED', 'IN_PROGRESS')")
-                        ->execute([$eqRf, $opRf, $ctr_num]);
+                    $wasInTransitRf = ($existing && strtolower((string)($existing['status'] ?? '')) === 'in_transit');
+                    $stUnlWo = $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('UNLOAD_TRUCK_TO_YARD', 'UNLOAD_RAIL_TO_YARD', 'SHIFTING_YARD') AND status IN ('QUEUED', 'IN_PROGRESS')");
+                    $stUnlWo->execute([$eqRf, $opRf, $ctr_num]);
+                    if (($wasInTransitRf || $stUnlWo->rowCount() > 0) && function_exists('cidp_advance_truck_after_yard_op')) {
+                        cidp_advance_truck_after_yard_op($pdo, $ctr_num, 'drop_off', [
+                            'destination' => "Menunggu Trigger Gate-Out (Selesai Antar Reefer {$ctr_num})",
+                        ]);
+                    }
                     $pdo->prepare("UPDATE preadvice SET status = 'ARRIVED' WHERE container_number = ?")->execute([$ctr_num]);
 
                     $plugRes = cidp_reefer_auto_plugin($pdo, $ctr_num, [
@@ -77,6 +90,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                         'source'        => "Plug-In Reefer ({$commodity} • {$operator})",
                     ]);
                     cidp_invalidate_live_twin_cache();
+                    $triggerTwinBroadcast = true;
                     $usedSock = $plugRes['socket_id'] ?? ($slot_id ?: 'R01-S01');
                     $invPlug  = $plugRes['invoice_number'] ?? '-';
                     $action_alert = [
@@ -96,20 +110,24 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'un_plug') {
         $ctr_num = strtoupper(trim($_POST['container_number'] ?? ''));
         $slot_id = trim($_POST['slot_id'] ?? '');
-        $kwh     = floatval($_POST['energy_consumed'] ?? 142.5);
+        $kwh     = round(max(1.5, floatval($_POST['energy_consumed'] ?? 1.5)), 2);
 
         $invUnplug = '-';
+        $useSock   = $slot_id ?: 'R01-S01';
+        $unplugMeta = ['is_rail' => false, 'sppb_ok' => false, 'customs' => 'PENDING', 'wo_no' => '', 'train' => 'KA 2519'];
         if (isset($pdo) && !empty($ctr_num)) {
             try {
-                $prevTel = $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
+                $prevTel = $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c, return_temp_c, humidity_pct FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
                 $prevTel->execute([$ctr_num]);
-                $ptRow = $prevTel->fetch(PDO::FETCH_ASSOC) ?: [];
+                $ptRow   = $prevTel->fetch(PDO::FETCH_ASSOC) ?: [];
                 $useSock = $slot_id !== '' ? $slot_id : ($ptRow['socket_id'] ?? 'R01-S01');
                 $setT    = isset($ptRow['set_temp_c']) ? (float)$ptRow['set_temp_c'] : -18.0;
                 $supT    = isset($ptRow['supply_temp_c']) ? (float)$ptRow['supply_temp_c'] : $setT;
+                $retT    = isset($ptRow['return_temp_c']) && $ptRow['return_temp_c'] !== null ? (float)$ptRow['return_temp_c'] : round($supT + 0.8, 1);
+                $humP    = isset($ptRow['humidity_pct']) && $ptRow['humidity_pct'] !== null ? (float)$ptRow['humidity_pct'] : 88.0;
 
-                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 0.00, 'UNPLUGGED', NOW())")
-                    ->execute([$ctr_num, $useSock, $setT, $supT]);
+                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, return_temp_c, humidity_pct, power_kw, kwh_consumed, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 0.00, ?, 'UNPLUGGED', NOW())")
+                    ->execute([$ctr_num, $useSock, $setT, $supT, $retT, $humP, $kwh]);
 
                 $bill_amount = round($kwh * 2850); // Tarif listrik industri Rp 2.850 / kWh
                 $invUnplug = accrue_billing($pdo, $ctr_num, "Reefer Electricity ($kwh kWh)", 'reefer_power_amount', $bill_amount);
@@ -117,17 +135,107 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     cidp_recompute_container_holds($pdo, $ctr_num);
                 }
 
+                $stCu = $pdo->prepare("SELECT flow_direction, departure_mode, assigned_train_code, load_status, customs_status FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+                $stCu->execute([$ctr_num]);
+                $cuRow = $stCu->fetch(PDO::FETCH_ASSOC) ?: [];
+                $flowU = strtoupper(trim((string)($cuRow['flow_direction'] ?? '')));
+                $depU  = strtoupper(trim((string)($cuRow['departure_mode'] ?? '')));
+                $cStU  = strtoupper(trim((string)($cuRow['customs_status'] ?? 'PENDING')));
+                $isEmptyU = (strtoupper(trim((string)($cuRow['load_status'] ?? 'FULL'))) === 'EMPTY');
+                $isRailU = ($depU === 'RAIL') || ($flowU === 'EXPORT_FULL' && $depU !== 'TRUCK');
+                $sppbU   = $isEmptyU || in_array($cStU, ['SPPB_CLEARED', 'NPE_ISSUED'], true);
+                $woResU  = ($isRailU && function_exists('cidp_ensure_rail_load_work_order'))
+                    ? cidp_ensure_rail_load_work_order($pdo, $ctr_num, ['allow_pending_customs' => true, 'sync_active_train' => true])
+                    : null;
+
+                $unplugMeta = [
+                    'is_rail' => $isRailU,
+                    'sppb_ok' => $sppbU,
+                    'customs' => $cStU,
+                    'wo_no'   => (string)($woResU['wo_number'] ?? ''),
+                    'train'   => (string)($woResU['train_code'] ?? ($cuRow['assigned_train_code'] ?: 'KA 2519')),
+                ];
+
+                $readyMsg = $isRailU
+                    ? ($sppbU
+                        ? "Moda RAIL siap muat {$unplugMeta['train']}" . ($unplugMeta['wo_no'] ? " (WO {$unplugMeta['wo_no']})" : '')
+                        : "Moda RAIL menantikan NPE/SPPB Bea Cukai ({$cStU})")
+                    : "Kontainer siap Lift-On Truk / Gate-Out";
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, operator_name, billable_amount, notes, created_at) VALUES ('REEFER_UNPLUG', ?, 'Armansyah Muchtarrom', ?, ?, NOW())");
-                $stmtLog->execute([$ctr_num, $bill_amount, "Pelepasan steker $useSock (UNPLUGGED). Total konsumsi: $kwh kWh • Invoice $invUnplug. Kontainer siap Lift-On / Gate-Out."]);
+                $stmtLog->execute([$ctr_num, $bill_amount, "Pelepasan steker $useSock (UNPLUGGED). Total konsumsi: $kwh kWh • Invoice $invUnplug. {$readyMsg}."]);
                 cidp_invalidate_live_twin_cache();
-            } catch (Exception $e) {}
+                $triggerTwinBroadcast = true;
+            } catch (Exception $e) {
+                $action_alert = ['type' => 'error', 'title' => 'Gagal Un-Plug Reefer', 'msg' => $e->getMessage()];
+            }
         }
 
-        $action_alert = [
-            'type' => 'info',
-            'title' => 'Steker Dilepas (Un-Plug K3 Selesai — Siap Lift-On)',
-            'msg' => "Peti kemas <strong>$ctr_num</strong> resmi berstatus <strong>UNPLUGGED</strong> dari soket <strong>$slot_id</strong>. Konsumsi energi <strong>{$kwh} kWh</strong> ditagihkan ke <strong>{$invUnplug}</strong> &amp; izin <strong>Lift-On Alat Berat</strong> kini terbuka."
-        ];
+        if (!$action_alert) {
+            if ($unplugMeta['is_rail']) {
+                $woBadgeTxt = $unplugMeta['wo_no'] ? "Work Order <strong>{$unplugMeta['wo_no']}</strong> (<a href='dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel' class='underline font-bold'>Alat Berat</a> &amp; <a href='dashboard.php?page=yard' class='underline font-bold'>Yard</a>) aktif." : '';
+                if ($unplugMeta['sppb_ok']) {
+                    $action_alert = [
+                        'type'  => 'success',
+                        'title' => "Un-Plug K3 Selesai — Siap Muat Kereta ({$unplugMeta['train']})",
+                        'msg'   => "Steker 380V <strong>{$ctr_num}</strong> di soket <strong>{$useSock}</strong> resmi <strong>UNPLUGGED</strong>. Tagihan listrik <strong>{$kwh} kWh</strong> tercatat di <strong>{$invUnplug}</strong>. {$woBadgeTxt} <a href='dashboard.php?page=intermodal&search=" . urlencode($ctr_num) . "' class='inline-flex items-center gap-1 ml-1 px-2.5 py-0.5 rounded bg-blue-700 text-white font-bold'>Muat ke Kereta ({$unplugMeta['train']}) &rarr;</a>"
+                    ];
+                } else {
+                    $action_alert = [
+                        'type'  => 'info',
+                        'title' => 'Steker 380V Dilepas &amp; Tagihan Dibuat — Tunggu NPE/SPPB Bea Cukai',
+                        'msg'   => "Steker 380V <strong>{$ctr_num}</strong> di soket <strong>{$useSock}</strong> sudah <strong>UNPLUGGED</strong> dan tagihan listrik tercatat di <strong>{$invUnplug}</strong>. {$woBadgeTxt} Namun status pabean masih <strong>{$unplugMeta['customs']}</strong> sehingga di Kereta masih menunggu NPE/SPPB. <a href='dashboard.php?page=customs&search=" . urlencode($ctr_num) . "' class='inline-flex items-center gap-1 ml-1 px-2.5 py-0.5 rounded bg-amber-600 text-white font-bold'>Terbitkan NPE / SPPB di Bea Cukai &rarr;</a>"
+                    ];
+                }
+            } else {
+                $action_alert = [
+                    'type' => 'info',
+                    'title' => 'Steker Dilepas (Un-Plug K3 Selesai — Siap Lift-On Truk)',
+                    'msg' => "Peti kemas <strong>$ctr_num</strong> resmi berstatus <strong>UNPLUGGED</strong> dari soket <strong>$useSock</strong>. Konsumsi energi <strong>{$kwh} kWh</strong> ditagihkan ke <strong>{$invUnplug}</strong> &amp; izin <strong>Lift-On Alat Berat</strong> kini terbuka."
+                ];
+            }
+        }
+    } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'pay_reefer_bill') {
+        $ctr_num = strtoupper(trim($_POST['container_number'] ?? ''));
+        if (isset($pdo) && $ctr_num !== '') {
+            try {
+                $stInv = $pdo->prepare("SELECT invoice_number, total_amount FROM billing_invoices WHERE UPPER(container_number) = ? AND UPPER(COALESCE(payment_status,'PENDING')) <> 'PAID'");
+                $stInv->execute([$ctr_num]);
+                $unpList = $stInv->fetchAll(PDO::FETCH_ASSOC);
+                if (empty($unpList)) {
+                    $action_alert = ['type' => 'info', 'title' => 'Tagihan Sudah Lunas', 'msg' => "Seluruh tagihan untuk peti kemas <strong>{$ctr_num}</strong> sudah berstatus <strong>PAID</strong>."];
+                } else {
+                    $totPaid = 0.0;
+                    $invNos  = [];
+                    $pdo->prepare("UPDATE billing_invoices SET payment_status = 'PAID', paid_at = NOW(), payment_method = COALESCE(NULLIF(payment_method,''), 'Virtual Account Mandiri') WHERE UPPER(container_number) = ? AND UPPER(COALESCE(payment_status,'PENDING')) <> 'PAID'")
+                        ->execute([$ctr_num]);
+                    foreach ($unpList as $ur) {
+                        $totPaid += (float)($ur['total_amount'] ?? 0);
+                        $invNos[] = (string)$ur['invoice_number'];
+                        if (function_exists('cidp_odoo_push_invoice')) {
+                            cidp_odoo_push_invoice($pdo, (string)$ur['invoice_number']);
+                        }
+                    }
+                    if (function_exists('cidp_recompute_container_holds')) {
+                        cidp_recompute_container_holds($pdo, $ctr_num);
+                    }
+                    $woResB = function_exists('cidp_ensure_rail_load_work_order')
+                        ? cidp_ensure_rail_load_work_order($pdo, $ctr_num, ['sync_active_train' => true])
+                        : null;
+                    $pdo->prepare("INSERT INTO yard_events (event_type, container_number, billable_amount, operator_name, actor_role, notes, created_at) VALUES ('BILLING_PAID', ?, ?, 'Kasir Reefer ERP', 'Staf Billing / Reefer', ?, NOW())")
+                        ->execute([$ctr_num, $totPaid, "Pelunasan faktur Reefer " . implode(', ', $invNos) . " (Rp " . number_format($totPaid, 0, ',', '.') . ") langsung dari Monitor Reefer."]);
+                    cidp_invalidate_live_twin_cache();
+                    $triggerTwinBroadcast = true;
+                    $woBNote = !empty($woResB['wo_number']) ? (" Work Order Rel <strong>{$woResB['wo_number']}</strong> aktif — siap muat ke kereta!") : '';
+                    $action_alert = [
+                        'type'  => 'success',
+                        'title' => 'Tagihan Reefer Dilunasi (PAID)',
+                        'msg'   => "Faktur <strong>" . htmlspecialchars(implode(', ', $invNos)) . "</strong> untuk <strong>{$ctr_num}</strong> (Rp " . number_format($totPaid, 0, ',', '.') . ") telah berstatus <strong>LUNAS</strong>.{$woBNote}"
+                    ];
+                }
+            } catch (Exception $e) {
+                $action_alert = ['type' => 'error', 'title' => 'Gagal Melunasi Tagihan', 'msg' => $e->getMessage()];
+            }
+        }
     } elseif (isset($_POST['action_type']) && $_POST['action_type'] === 'trigger_lorawan_ping') {
         $ctr_num     = strtoupper(trim($_POST['container_number'] ?? ''));
         $slot_id     = strtoupper(trim($_POST['slot_id'] ?? ''));
@@ -160,13 +268,14 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 } else {
                     $temp_actual = $tempIn;
                 }
+                $ret_temp    = round($temp_actual + 0.8, 1);
                 $devVal      = round(abs($temp_actual - $setpoint), 1);
                 $isAlarmBool = $devVal > $maxDevC;
 
                 $pdo->prepare("UPDATE containers SET customs_status = COALESCE(customs_status, 'SPPB_CLEARED') WHERE container_number = ?")->execute([$ctr_num]);
                 $isAlm = $isAlarmBool ? 'ALARM' : 'NORMAL';
-                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at) VALUES (?, ?, ?, ?, 6.10, ?, NOW())")
-                    ->execute([$ctr_num, $slot_id, $setpoint, $temp_actual, $isAlm]);
+                $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, return_temp_c, humidity_pct, power_kw, status, created_at) VALUES (?, ?, ?, ?, ?, ?, 6.10, ?, NOW())")
+                    ->execute([$ctr_num, $slot_id, $setpoint, $temp_actual, $ret_temp, $humidity, $isAlm]);
                 if (function_exists('cidp_recompute_container_holds')) {
                     cidp_recompute_container_holds($pdo, $ctr_num);
                 }
@@ -178,6 +287,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                     "HW-23 LoRaWAN 868MHz: Slot $slot_id, Suhu {$temp_actual}°C (Setpoint {$setpoint}°C, Deviasi {$devVal}°C vs batas ±{$maxDevC}°C, RH {$humidity}%) -> " . ($isAlarmBool ? 'ALARM DEVIASI SUHU' : 'NORMAL')
                 ]);
                 cidp_invalidate_live_twin_cache();
+                $triggerTwinBroadcast = true;
 
                 $action_alert = [
                     'type' => $isAlarmBool ? 'warning' : 'success',
@@ -201,6 +311,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, to_block, operator_name, notes, created_at) VALUES (?, 'REEFER', 'AI Thermal Cam HW-16', ?, NOW())");
                 $stmtLog->execute([$event_name, "Pemindaian Termal HW-16: $rack_id Kompresor {$max_temp}°C (Batas trip kalibrasi {$tripLimit}°C - Status: " . ($is_alarm ? 'ALARM OVERHEAT' : 'NORMAL') . ")"]);
                 cidp_invalidate_live_twin_cache();
+                $triggerTwinBroadcast = true;
             } catch (Exception $e) {}
         }
 
@@ -218,6 +329,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
                 $stmtLog = $pdo->prepare("INSERT INTO yard_events (event_type, to_block, operator_name, notes, created_at) VALUES ('ATS_GENSET_PULSE', 'REEFER', 'Cummins 1500kVA ATS', ?, NOW())");
                 $stmtLog->execute(["Simulasi Alih Daya ATS Genset HW-14: Waktu alih $switch_time detik, beban aktif $load_kw kW, frekuensi 50.1 Hz, tegangan 384V stabil"]);
                 cidp_invalidate_live_twin_cache();
+                $triggerTwinBroadcast = true;
             } catch (Exception $e) {}
         }
 
@@ -229,18 +341,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST') {
     }
 }
 
-// Ambil kontainer reefer murni SSoT dari MySQL + status paralel (Bea Cukai, Billing, Truk)
+// Ambil kontainer reefer murni SSoT dari MySQL + status paralel (Bea Cukai, Billing, Truk, Rail)
 $db_reefers = [];
+$expected_reefer_cnt = 0;
+$on_rail_reefer_cnt  = 0;
 $latest_thermal_ev = null;
 $latest_ats_ev = null;
+$rfActiveOutTrain = 'KA 2519';
 if (isset($pdo)) {
     try {
+        $actTrQ = $pdo->query("SELECT train_code FROM trains WHERE UPPER(COALESCE(direction,'OUTBOUND')) = 'OUTBOUND' AND LOWER(status) IN ('loading','arrived') ORDER BY (arrival_kind = 'EMPTY') DESC, id ASC LIMIT 1")->fetchColumn();
+        if ($actTrQ) {
+            $rfActiveOutTrain = strtoupper(trim((string)$actTrQ));
+        }
+        $expected_reefer_cnt = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'expected' AND cargo_type = 'reefer'")->fetchColumn();
         $stmtR = $pdo->query("SELECT c.*,
-                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = c.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
-                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate
+                (SELECT COUNT(*) FROM billing_invoices b WHERE UPPER(b.container_number) = UPPER(c.container_number) AND UPPER(COALESCE(b.payment_status,'PENDING')) <> 'PAID') AS unpaid_cnt,
+                (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.job_type = 'pick_up' AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1) AS pickup_plate,
+                (SELECT w.wo_number FROM work_orders w WHERE UPPER(w.container_number) = UPPER(c.container_number) AND w.wo_type = 'LOAD_YARD_TO_RAIL' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_rail_wo
             FROM containers c
-            WHERE c.status IN ('in_yard','in_transit') AND (c.cargo_type = 'reefer' OR c.block = 'REEFER')
-            ORDER BY (c.block = 'REEFER') DESC, c.id DESC");
+            WHERE c.status IN ('in_yard','in_transit','on_rail') AND (c.cargo_type = 'reefer' OR c.block = 'REEFER')
+            ORDER BY FIELD(c.status,'in_yard','in_transit','on_rail'), (c.block = 'REEFER') DESC, c.id DESC");
         $db_reefers = $stmtR->fetchAll(PDO::FETCH_ASSOC);
 
         $latest_thermal_ev = $pdo->query("SELECT event_type, notes, created_at FROM yard_events WHERE event_type IN ('K3_THERMAL_SCAN','K3_THERMAL_ALARM') ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC) ?: null;
@@ -252,22 +373,37 @@ if (isset($pdo)) {
 
 // Bangun dataset aktif reefer 100% nyata dari MySQL (containers + reefer_telemetry)
 $active_reefers = [];
+$telemetry_history_by_ctr = [];
 $plugged_reefers_cnt = 0;
 $unplugged_reefers_cnt = 0;
 $pending_plug_cnt = 0;
 $socket_map = [];
-$stmtTelLatest = isset($pdo) ? $pdo->prepare("SELECT * FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1") : null;
+$stmtTelHist = isset($pdo) ? $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c, return_temp_c, humidity_pct, power_kw, kwh_consumed, status, created_at FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 24") : null;
 foreach ($db_reefers as $dbr) {
-    $telRow = null;
-    if ($stmtTelLatest) {
-        try { $stmtTelLatest->execute([$dbr['container_number']]); $telRow = $stmtTelLatest->fetch(PDO::FETCH_ASSOC); } catch (Exception $e) { $telRow = null; }
+    $histRows = [];
+    if ($stmtTelHist) {
+        try {
+            $stmtTelHist->execute([$dbr['container_number']]);
+            $histRows = $stmtTelHist->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Exception $e) {
+            $histRows = [];
+        }
     }
+    $telRow      = $histRows[0] ?? null;
     $hasTel      = !empty($telRow);
-    $rawTelStat  = $hasTel ? strtoupper((string)($telRow['status'] ?? 'NORMAL')) : 'PENDING_PLUG';
+    $rawTelStat  = $hasTel ? strtoupper(trim((string)($telRow['status'] ?? ''))) : 'PENDING_PLUG';
+    if ($hasTel && $rawTelStat === '') {
+        $rawTelStat = 'UNPLUGGED';
+    }
+    $cStRaw      = strtolower(trim((string)($dbr['status'] ?? 'in_yard')));
     $inReefBlk   = (strtoupper((string)($dbr['block'] ?? '')) === 'REEFER');
-    $isUnplugged = ($hasTel && $rawTelStat === 'UNPLUGGED');
-    $isPending   = (!$hasTel && !$inReefBlk) || ($rawTelStat === 'PENDING_PLUG');
+    $isOnRail    = ($cStRaw === 'on_rail');
+    $isUnplugged = ($hasTel && $rawTelStat === 'UNPLUGGED') || $isOnRail;
+    $isPending   = (!$isOnRail && ((!$hasTel && !$inReefBlk) || $rawTelStat === 'PENDING_PLUG'));
 
+    if ($isOnRail) {
+        $on_rail_reefer_cnt++;
+    }
     if (!$isUnplugged && !$isPending) {
         $plugged_reefers_cnt++;
     } elseif ($isUnplugged) {
@@ -276,18 +412,63 @@ foreach ($db_reefers as $dbr) {
         $pending_plug_cnt++;
     }
 
+    // Cari waktu mulai sesi colok aktif untuk hitung kWh berdasarkan durasi nyata
+    $histAsc = array_reverse($histRows);
+    $plugStartTs = !empty($dbr['gate_in_time']) ? strtotime($dbr['gate_in_time']) : (!empty($dbr['created_at']) ? strtotime($dbr['created_at']) : time());
+    $sessionRows = [];
+    foreach ($histAsc as $hr) {
+        $stH = strtoupper(trim((string)($hr['status'] ?? '')));
+        if ($stH === 'UNPLUGGED' || $stH === '') {
+            $sessionRows = [];
+            continue;
+        }
+        $sessionRows[] = $hr;
+    }
+    if (!empty($sessionRows[0]['created_at'])) {
+        $plugStartTs = strtotime($sessionRows[0]['created_at']);
+    }
+
     $setpoint = $hasTel && isset($telRow['set_temp_c']) ? (float)$telRow['set_temp_c'] : -18.0;
     $tSupply  = $hasTel && isset($telRow['supply_temp_c']) ? (float)$telRow['supply_temp_c'] : $setpoint;
-    $tReturn  = $hasTel && isset($telRow['return_temp_c']) ? (float)$telRow['return_temp_c'] : ($tSupply + 0.9);
+    $tReturn  = $hasTel && isset($telRow['return_temp_c']) && $telRow['return_temp_c'] !== null ? (float)$telRow['return_temp_c'] : round($tSupply + 0.8, 1);
     $pKw      = ($isUnplugged || $isPending) ? 0.00 : (isset($telRow['power_kw']) ? (float)$telRow['power_kw'] : 6.10);
-    $kwhTot   = $hasTel && isset($telRow['kwh_consumed']) ? (float)$telRow['kwh_consumed'] : 18.5;
+    $humVal   = $hasTel && isset($telRow['humidity_pct']) && $telRow['humidity_pct'] !== null ? (float)$telRow['humidity_pct'] : 88.0;
 
-    if ($isPending) {
+    if ($isUnplugged && $hasTel && isset($telRow['kwh_consumed']) && (float)$telRow['kwh_consumed'] > 0) {
+        $kwhTot = round((float)$telRow['kwh_consumed'], 1);
+    } elseif ($isPending) {
+        $kwhTot = 0.0;
+    } else {
+        $elapsedHours = max(0.25, (time() - $plugStartTs) / 3600);
+        $calcKwh = round($elapsedHours * ($pKw > 0 ? $pKw : 6.10), 1);
+        $recordedKwh = $hasTel && isset($telRow['kwh_consumed']) ? (float)$telRow['kwh_consumed'] : 0.0;
+        $kwhTot = max($recordedKwh, $calcKwh);
+    }
+
+    $trCodeRf    = trim((string)($dbr['assigned_train_code'] ?? ''));
+    $depModeRf   = strtoupper(trim((string)($dbr['departure_mode'] ?? '')));
+    $flowUp      = strtoupper(trim((string)($dbr['flow_direction'] ?? 'IMPORT_FULL')));
+    $customsRaw  = strtoupper(trim((string)($dbr['customs_status'] ?? '')));
+    $sppbOk      = in_array($customsRaw, ['SPPB_CLEARED', 'NPE_ISSUED'], true);
+    $isRailMode  = ($depModeRf === 'RAIL') || ($flowUp === 'EXPORT_FULL' && $depModeRf !== 'TRUCK') || in_array(strtoupper($trCodeRf), ['KA 2519', 'KA 2521', 'KA 2522'], true);
+    $trTargetRf  = $trCodeRf !== '' ? strtoupper($trCodeRf) : $rfActiveOutTrain;
+    $openRailWo  = trim((string)($dbr['open_rail_wo'] ?? ''));
+
+    if ($isOnRail) {
+        $rStat    = 'on_rail';
+        $rStatTxt = 'ON RAIL (' . ($trCodeRf ?: 'Siding KA') . ' • Gerbong ' . ($dbr['bay'] ?: '-') . ')';
+    } elseif ($isPending) {
         $rStat    = 'pending_plug';
         $rStatTxt = 'Tunggu Lift-Off RS-03 ke Blok REEFER';
     } elseif ($isUnplugged) {
         $rStat    = 'unplugged';
-        $rStatTxt = 'UNPLUGGED (Siap Lift-On / Gate-Out)';
+        if ($isRailMode) {
+            $rStatTxt = !$sppbOk
+                ? ('UNPLUGGED • Tunggu NPE/SPPB Bea Cukai (' . ($customsRaw ?: 'PENDING') . ')')
+                : ('UNPLUGGED • Siap Muat KA (' . $trTargetRf . ')' . ($openRailWo !== '' ? " • {$openRailWo}" : ''));
+        } else {
+            $rStatTxt = 'UNPLUGGED (Siap Lift-On Truk / Gate-Out)';
+        }
     } elseif ($rawTelStat === 'ALARM') {
         $rStat    = 'alarm';
         $rStatTxt = 'ALARM DEVIASI SUHU (>2°C)';
@@ -300,19 +481,28 @@ foreach ($db_reefers as $dbr) {
     }
 
     $sockId   = $hasTel && !empty($telRow['socket_id']) ? strtoupper(trim((string)$telRow['socket_id'])) : ($inReefBlk ? ('R0' . (($dbr['id'] % 4) + 1) . '-S0' . (($dbr['id'] % 8) + 1)) : 'Belum Colok');
-    $sppbOk   = (strtoupper((string)($dbr['customs_status'] ?? '')) === 'SPPB_CLEARED');
-    $doOk     = (strtoupper((string)($dbr['flow_direction'] ?? 'IMPORT_FULL')) !== 'IMPORT_FULL' || strtoupper((string)($dbr['do_status'] ?? '')) === 'RELEASED');
+    $doOk     = ($flowUp !== 'IMPORT_FULL' || strtoupper(trim((string)($dbr['do_status'] ?? ''))) === 'RELEASED');
     $paidOk   = ((int)($dbr['unpaid_cnt'] ?? 0) === 0);
+
+    $posDest = $isOnRail
+        ? ('Siding KA ' . ($trCodeRf ?: '-') . ' • G' . ($dbr['bay'] ?: '-'))
+        : ($cStRaw === 'in_transit'
+            ? 'Koridor Gate -> Blok REEFER'
+            : ('Yard Blok ' . ($dbr['block'] ?? 'REEFER') . '-' . ($dbr['bay'] ?? '01') . '-' . ($dbr['row'] ?? '01')));
 
     $item = [
         'id'              => $dbr['container_number'],
         'container_number'=> $dbr['container_number'],
         'iso'             => ($dbr['iso_code'] ?? '45R1') . ' (' . ($dbr['size_type'] ?? '40HC') . ')',
         'line'            => $dbr['owner_company'] ?? 'Mitra Cold Chain CIDP',
-        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : ($isUnplugged ? 'bg-slate-600' : ($isPending ? 'bg-amber-600' : 'bg-cyan-700')),
+        'line_badge'      => $rStat === 'alarm' ? 'bg-red-600' : ($isOnRail ? 'bg-blue-700' : ($isUnplugged ? ($isRailMode && $sppbOk ? 'bg-emerald-700' : 'bg-slate-600') : ($isPending ? 'bg-amber-600' : 'bg-cyan-700'))),
         'commodity'       => 'Kargo Pendingin (' . ($dbr['flow_direction'] ?? 'REEFER') . ')',
         'category'        => 'pharma',
         'flow_direction'  => $dbr['flow_direction'] ?? 'IMPORT_FULL',
+        'departure_mode'  => $depModeRf ?: ($isRailMode ? 'RAIL' : 'TRUCK'),
+        'is_rail_mode'    => $isRailMode,
+        'target_train'    => $trTargetRf,
+        'open_rail_wo'    => $openRailWo,
         'customs_status'  => $dbr['customs_status'] ?? 'PENDING',
         'do_status'       => $dbr['do_status'] ?? 'PENDING',
         'unpaid_cnt'      => (int)($dbr['unpaid_cnt'] ?? 0),
@@ -321,12 +511,12 @@ foreach ($db_reefers as $dbr) {
         'do_ok'           => $doOk,
         'paid_ok'         => $paidOk,
         'in_reefer_block' => $inReefBlk,
-        'ready_to_unplug' => (!$isUnplugged && !$isPending && $sppbOk && $doOk && $paidOk),
+        'ready_to_unplug' => (!$isUnplugged && !$isPending && !$isOnRail && $sppbOk && $doOk),
         'setpoint'        => $setpoint,
         'temp_actual'     => $tSupply,
         'temp_supply'     => $tSupply,
         'temp_return'     => $tReturn,
-        'humidity'        => $hasTel && isset($telRow['humidity_pct']) ? (float)$telRow['humidity_pct'] : 88.0,
+        'humidity'        => $humVal,
         'rack'            => preg_match('/^R(\d{2})/', $sockId, $rm) ? ('Rack ' . $rm[1]) : 'Blok REEFER',
         'slot'            => $sockId,
         'voltage'         => ($isUnplugged || $isPending) ? 0.0 : 380.4,
@@ -335,18 +525,35 @@ foreach ($db_reefers as $dbr) {
         'kwh_total'       => $kwhTot,
         'status'          => $rStat,
         'status_text'     => $rStatTxt,
-        'plug_time'       => $dbr['gate_in_time'] ?? date('Y-m-d H:i'),
+        'plug_time'       => date('Y-m-d H:i', $plugStartTs),
         'tel_time'        => $hasTel && !empty($telRow['created_at']) ? $telRow['created_at'] : ($dbr['gate_in_time'] ?? ($dbr['created_at'] ?? null)),
-        'duration'        => $isPending ? 'Tunggu Lift-Off RS-03' : ($isUnplugged ? 'Steker Dilepas (Siap Keluar)' : 'Aktif 380V (HW-23)'),
+        'duration'        => $isOnRail ? 'Sudah Muat di Rel KA' : ($isPending ? 'Tunggu Lift-Off RS-03' : ($isUnplugged ? ($isRailMode ? ($sppbOk ? "Siap Muat {$trTargetRf}" : 'Steker Lepas • Tunggu NPE') : 'Steker Dilepas (Siap Keluar)') : 'Aktif 380V (HW-23)')),
         'pti_status'      => $rStat === 'alarm' ? 'ALERT' : 'PASSED',
         'haccp_cert'      => 'HACCP-CIDP/' . $dbr['id'],
-        'destination'     => 'Yard Blok ' . ($dbr['block'] ?? 'REEFER') . '-' . ($dbr['bay'] ?? '01') . '-' . ($dbr['row'] ?? '01'),
+        'destination'     => $posDest,
         'compressor_temp' => ($isUnplugged || $isPending) ? 28.0 : ($rStat === 'alarm' ? 74.5 : 48.0),
     ];
     $active_reefers[] = $item;
     if (!$isUnplugged && !$isPending && preg_match('/^R\d{2}-S\d{2}$/', $sockId)) {
         $socket_map[$sockId] = $item;
     }
+
+    // Simpan riwayat riil reefer_telemetry untuk grafik (tanpa angka acak fiktif)
+    $histPoints = [];
+    foreach ($histAsc as $hr) {
+        $sT = isset($hr['set_temp_c']) ? (float)$hr['set_temp_c'] : $setpoint;
+        $aT = isset($hr['supply_temp_c']) ? (float)$hr['supply_temp_c'] : $sT;
+        $rT = isset($hr['return_temp_c']) && $hr['return_temp_c'] !== null ? (float)$hr['return_temp_c'] : round($aT + 0.8, 1);
+        $histPoints[] = [
+            'time'   => !empty($hr['created_at']) ? date('d/m H:i', strtotime($hr['created_at'])) . ' WIB' : '-',
+            'actual' => round($aT, 1),
+            'supply' => round($aT, 1),
+            'return' => round($rT, 1),
+            'setpoint' => round($sT, 1),
+            'status' => strtoupper(trim((string)($hr['status'] ?: 'UNPLUGGED'))),
+        ];
+    }
+    $telemetry_history_by_ctr[$dbr['container_number']] = $histPoints;
 }
 
 // Perhitungan Statistik Real-Time (SSoT MySQL)
@@ -391,7 +598,10 @@ $latest_thermal_is_alarm = ($latest_thermal_ev && $latest_thermal_ev['event_type
 $firstRf = $active_reefers[0] ?? null;
 ?>
 
-<div class="space-y-6 animate-fadeIn pb-12">
+<div id="reeferPageRoot" class="space-y-6 animate-fadeIn pb-12"
+     data-reefers="<?= htmlspecialchars(json_encode($active_reefers), ENT_QUOTES, 'UTF-8') ?>"
+     data-history="<?= htmlspecialchars(json_encode($telemetry_history_by_ctr), ENT_QUOTES, 'UTF-8') ?>"
+     data-trigger-sync="<?= $triggerTwinBroadcast ? '1' : '0' ?>">
 
     <!-- Flash Alert Feedback Aksi -->
     <?php if ($action_alert): ?>
@@ -538,51 +748,14 @@ $firstRf = $active_reefers[0] ?? null;
                 <p class="text-[9px] font-bold text-slate-400 uppercase tracking-wider truncate mb-0.5">Antrean &amp; Keluar</p>
                 <div class="flex items-baseline space-x-1">
                     <h3 class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight"><?= count($active_reefers) ?></h3>
-                    <span class="text-[9px] text-purple-600 font-bold">Total Box</span>
+                    <span class="text-[9px] text-purple-600 font-bold">Aktif<?= $expected_reefer_cnt > 0 ? " (+{$expected_reefer_cnt} Pre-Gate)" : '' ?></span>
                 </div>
                 <p class="text-[8.5px] text-slate-500 mt-1.5 truncate">
-                    <?= $pending_plug_cnt ?> Tunggu RS-03 &bull; <?= $unplugged_reefers_cnt ?> Siap Keluar
+                    <?= $pending_plug_cnt ?> Tunggu RS-03 &bull; <?= $unplugged_reefers_cnt ?> Siap/Rel<?= $on_rail_reefer_cnt > 0 ? " ({$on_rail_reefer_cnt} KA)" : '' ?>
                 </p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-purple-50 text-purple-700 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-solid fa-route"></i>
-            </div>
-        </div>
-    </div>
-
-    <!-- ======================================================================= -->
-    <!-- RINGKASAN ALUR END-TO-END & PARALEL REEFER 380V (JELAS & RINGKAS)       -->
-    <!-- ======================================================================= -->
-    <div class="bg-white rounded-2xl border border-slate-200/90 shadow-2xs p-4 space-y-3">
-        <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-3">
-            <div class="space-y-1.5">
-                <div class="text-[10.5px] font-black uppercase tracking-wider text-[#004b87] flex items-center gap-1.5">
-                    <i class="fa-solid fa-diagram-project text-cyan-600"></i>
-                    <span>Alur End-to-End Fisik &amp; Jalur Paralel Reefer 380V (Auto-Plug &amp; Interlock K3)</span>
-                </div>
-                <div class="flex flex-wrap items-center gap-1.5 text-[11px]">
-                    <span class="px-2 py-0.5 rounded-lg bg-slate-100 text-slate-700 font-bold">1. Gate-In (IN-06)</span>
-                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-                    <span class="px-2 py-0.5 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 font-bold">2. Lift-Off RS-03 &rarr; Blok REEFER</span>
-                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-                    <span class="px-2 py-0.5 rounded-lg bg-cyan-50 text-cyan-800 border border-cyan-200 font-extrabold">3. Auto Colok 380V (HW-23)</span>
-                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-                    <span class="px-2 py-0.5 rounded-lg bg-rose-50 text-rose-800 border border-rose-200 font-extrabold">4. Wajib Un-Plug K3 Sebelum Lift-On</span>
-                    <i class="fa-solid fa-arrow-right text-[9px] text-slate-400"></i>
-                    <span class="px-2 py-0.5 rounded-lg bg-emerald-50 text-emerald-800 border border-emerald-200 font-bold">5. Lift-On &rarr; Gate-Out / KA</span>
-                </div>
-                <div class="text-[10.5px] text-slate-600 flex flex-wrap items-center gap-x-2.5 gap-y-1 pt-0.5">
-                    <span class="font-extrabold text-slate-800">Berjalan Paralel Saat Tercolok 380V:</span>
-                    <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 border border-cyan-200 font-semibold">HW-23 LoRaWAN Suhu 868MHz</span>
-                    <span class="px-1.5 py-0.2 rounded bg-amber-50 text-amber-800 border border-amber-200 font-semibold">HW-16 Kamera Termal &gt;85°C</span>
-                    <span class="px-1.5 py-0.2 rounded bg-emerald-50 text-emerald-800 border border-emerald-200 font-semibold">HW-14 ATS Genset 1.500kVA</span>
-                    <span class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 font-semibold">Bea Cukai (SPPB &amp; D/O) + Billing Listrik Odoo</span>
-                </div>
-            </div>
-            <div class="flex flex-wrap items-center gap-1.5 shrink-0 text-[11px]">
-                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1.5 rounded-lg bg-slate-100 hover:bg-slate-200 text-slate-800 font-bold">Tahap 4: Alat Berat</a>
-                <a href="dashboard.php?page=customs" class="px-2.5 py-1.5 rounded-lg bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold">Tahap 5: Bea Cukai</a>
-                <a href="dashboard.php?page=billing" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-blue-800 text-white font-bold">Tahap 6: Billing</a>
             </div>
         </div>
     </div>
@@ -613,7 +786,7 @@ $firstRf = $active_reefers[0] ?? null;
                 </div>
                 <div class="flex flex-wrap items-center gap-2">
                     <div class="relative">
-                        <input type="text" id="searchReeferInput" onkeyup="filterReeferTable()" placeholder="Cari kontainer / soket / status..." class="pl-8 pr-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 focus:outline-none w-52">
+                        <input type="text" id="searchReeferInput" oninput="filterReeferTable()" onkeyup="filterReeferTable()" placeholder="Cari kontainer / soket / status..." class="pl-8 pr-3 py-1.5 bg-white border border-gray-200 rounded-lg text-xs focus:ring-1 focus:ring-cyan-500 focus:outline-none w-52">
                         <i class="fa-solid fa-magnifying-glass absolute left-2.5 top-2.5 text-gray-400 text-xs"></i>
                     </div>
                     <input type="hidden" id="filterCategorySelect" value="all">
@@ -622,6 +795,7 @@ $firstRf = $active_reefers[0] ?? null;
                         <option value="normal">380V Aktif &amp; Stabil</option>
                         <option value="pending_plug">Tunggu Lift-Off / Plug</option>
                         <option value="unplugged">Unplugged (Siap Keluar)</option>
+                        <option value="on_rail">Di Rel KA (On Rail)</option>
                         <option value="warning">Warning Drift</option>
                         <option value="alarm">Alarm Suhu</option>
                     </select>
@@ -661,7 +835,12 @@ $firstRf = $active_reefers[0] ?? null;
                                 <td class="p-3">
                                     <div class="font-mono font-extrabold text-gray-900 text-xs"><?= htmlspecialchars($r['id']) ?></div>
                                     <div class="text-[10px] text-gray-500 font-mono"><?= htmlspecialchars($r['iso']) ?></div>
-                                    <span class="inline-block mt-0.5 px-1.5 py-0.2 rounded text-[9.5px] font-bold text-white <?= $r['line_badge'] ?>"><?= htmlspecialchars($r['flow_direction'] . ' • ' . $r['line']) ?></span>
+                                    <div class="flex flex-wrap items-center gap-1 mt-0.5">
+                                        <span class="inline-block px-1.5 py-0.2 rounded text-[9.5px] font-bold text-white <?= $r['line_badge'] ?>"><?= htmlspecialchars($r['flow_direction'] . ' • ' . $r['line']) ?></span>
+                                        <span class="inline-block px-1.5 py-0.2 rounded text-[9px] font-mono font-extrabold border <?= !empty($r['is_rail_mode']) ? 'bg-indigo-50 text-indigo-800 border-indigo-200' : 'bg-slate-100 text-slate-700 border-slate-200' ?>">
+                                            <?= !empty($r['is_rail_mode']) ? ('MODA KA • ' . htmlspecialchars($r['target_train'] ?? 'KA 2519')) : 'MODA TRUK' ?>
+                                        </span>
+                                    </div>
                                 </td>
                                 <td class="p-3 font-mono whitespace-nowrap">
                                     <div class="font-bold text-slate-900"><?= htmlspecialchars($r['slot']) ?></div>
@@ -684,22 +863,35 @@ $firstRf = $active_reefers[0] ?? null;
                                 <td class="p-3 text-[10.5px] space-y-1">
                                     <div class="flex flex-wrap gap-1">
                                         <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['sppb_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200' ?>">
-                                            SPPB: <?= $r['sppb_ok'] ? 'CLEARED' : htmlspecialchars($r['customs_status']) ?>
+                                            BC: <?= htmlspecialchars($r['customs_status'] ?: 'PENDING') ?>
                                         </span>
                                         <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['do_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-amber-50 text-amber-800 border-amber-200' ?>">
                                             D/O: <?= $r['do_ok'] ? 'OK' : htmlspecialchars($r['do_status']) ?>
                                         </span>
                                         <span class="px-1.5 py-0.2 rounded font-bold border <?= $r['paid_ok'] ? 'bg-emerald-50 text-emerald-700 border-emerald-200' : 'bg-rose-50 text-rose-700 border-rose-200' ?>">
-                                            Odoo: <?= $r['paid_ok'] ? 'LUNAS' : ($r['unpaid_cnt'] . ' Tagihan') ?>
+                                            Billing: <?= $r['paid_ok'] ? 'LUNAS' : ($r['unpaid_cnt'] . ' Tagihan') ?>
                                         </span>
+                                        <?php if (!$r['paid_ok']): ?>
+                                            <form method="POST" action="dashboard.php?page=reefer" class="inline">
+                                                <input type="hidden" name="action_type" value="pay_reefer_bill">
+                                                <input type="hidden" name="container_number" value="<?= htmlspecialchars($r['id']) ?>">
+                                                <button type="submit" class="px-1.5 py-0.2 rounded bg-rose-600 hover:bg-rose-700 text-white font-extrabold text-[9.5px] cursor-pointer" title="Lunasi tagihan listrik &amp; terminal 1-klik">
+                                                    Lunasi &check;
+                                                </button>
+                                            </form>
+                                        <?php endif; ?>
                                     </div>
-                                    <div class="text-[10px] font-semibold <?= $r['status'] === 'alarm' ? 'text-rose-700' : ($r['status'] === 'unplugged' ? 'text-slate-600' : 'text-cyan-800') ?>">
+                                    <div class="text-[10px] font-semibold <?= $r['status'] === 'alarm' ? 'text-rose-700' : ($r['status'] === 'on_rail' ? 'text-blue-700' : ($r['status'] === 'unplugged' ? (!empty($r['is_rail_mode']) && !$r['sppb_ok'] ? 'text-amber-700' : 'text-emerald-700') : 'text-cyan-800')) ?>">
                                         <?= htmlspecialchars($r['status_text']) ?>
                                     </div>
                                 </td>
                                 <td class="p-3 text-right whitespace-nowrap">
                                     <div class="cidp-cell-actions inline-flex items-center justify-end gap-1 whitespace-nowrap" data-align="right">
-                                        <?php if ($r['status'] === 'pending_plug'): ?>
+                                        <?php if ($r['status'] === 'on_rail'): ?>
+                                            <a href="dashboard.php?page=intermodal" class="px-2.5 py-1 bg-blue-700 hover:bg-blue-800 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                Operasi Rel KA &rarr;
+                                            </a>
+                                        <?php elseif ($r['status'] === 'pending_plug'): ?>
                                             <a href="dashboard.php?page=alat&mode=liftoff#alatWorkOrderPanel" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px] rounded-lg transition">
                                                 Lift-Off RS-03 &rarr;
                                             </a>
@@ -707,9 +899,30 @@ $firstRf = $active_reefers[0] ?? null;
                                                 Auto Colok
                                             </button>
                                         <?php elseif ($r['status'] === 'unplugged'): ?>
-                                            <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10.5px] rounded-lg transition">
-                                                Siap Lift-On &rarr;
-                                            </a>
+                                            <?php if (!empty($r['is_rail_mode'])): ?>
+                                                <?php if (!$r['sppb_ok']): ?>
+                                                    <a href="dashboard.php?page=customs&search=<?= urlencode($r['id']) ?>" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                        Terbitkan NPE (BC) &rarr;
+                                                    </a>
+                                                <?php else: ?>
+                                                    <a href="dashboard.php?page=intermodal&search=<?= urlencode($r['id']) ?>" class="px-2.5 py-1 bg-[#004b87] hover:bg-[#0170b9] text-white font-bold text-[10.5px] rounded-lg transition">
+                                                        Muat ke Kereta &rarr;
+                                                    </a>
+                                                    <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-2 py-1 bg-emerald-50 hover:bg-emerald-100 text-emerald-800 border border-emerald-200 font-bold text-[10px] rounded-lg transition" title="<?= !empty($r['open_rail_wo']) ? ('Work Order ' . htmlspecialchars($r['open_rail_wo']) . ' aktif') : 'Eksekusi WO Muat Rel di Alat Berat' ?>">
+                                                        <?= !empty($r['open_rail_wo']) ? htmlspecialchars($r['open_rail_wo']) : 'WO Rel' ?> &rarr;
+                                                    </a>
+                                                <?php endif; ?>
+                                            <?php else: ?>
+                                                <?php if (!$r['sppb_ok'] || !$r['do_ok']): ?>
+                                                    <a href="dashboard.php?page=customs&search=<?= urlencode($r['id']) ?>" class="px-2.5 py-1 bg-amber-500 hover:bg-amber-600 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                        <?= !$r['sppb_ok'] ? 'Bea Cukai &' : 'Rilis D/O &' ?> &rarr;
+                                                    </a>
+                                                <?php else: ?>
+                                                    <a href="dashboard.php?page=alat&mode=lifton#alatWorkOrderPanel" class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10.5px] rounded-lg transition">
+                                                        Siap Lift-On Truk &rarr;
+                                                    </a>
+                                                <?php endif; ?>
+                                            <?php endif; ?>
                                             <button type="button" onclick="openPlugInModal('<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>', '<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>')" class="px-2 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 font-bold text-[10.5px] rounded-lg cursor-pointer" title="Colok Steker Lagi">
                                                 Re-Plug
                                             </button>
@@ -718,16 +931,9 @@ $firstRf = $active_reefers[0] ?? null;
                                                 <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="px-2.5 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] rounded-lg shadow-2xs cursor-pointer">
                                                     <i class="fa-solid fa-plug-circle-xmark mr-1"></i>Siap Un-Plug K3
                                                 </button>
-                                            <?php elseif (!$r['sppb_ok'] || !$r['do_ok']): ?>
+                                            <?php else: ?>
                                                 <a href="dashboard.php?page=customs&search=<?= urlencode($r['id']) ?>" class="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-800 border border-amber-200 font-bold text-[10.5px] rounded-lg">
                                                     Bea Cukai &rarr;
-                                                </a>
-                                                <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 inline-flex items-center justify-center text-xs cursor-pointer" title="Lepas Steker Darurat / Manual">
-                                                    <i class="fa-solid fa-plug-circle-xmark"></i>
-                                                </button>
-                                            <?php else: ?>
-                                                <a href="dashboard.php?page=billing&search=<?= urlencode($r['id']) ?>" class="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-200 font-bold text-[10.5px] rounded-lg">
-                                                    Bayar Listrik &rarr;
                                                 </a>
                                                 <button type="button" onclick='openUnplugModal("<?= htmlspecialchars($r['id'], ENT_QUOTES) ?>", "<?= htmlspecialchars($r['slot'], ENT_QUOTES) ?>", <?= (float)$r['kwh_total'] ?>)' class="w-7 h-7 rounded-lg bg-red-50 hover:bg-red-100 text-red-600 inline-flex items-center justify-center text-xs cursor-pointer" title="Lepas Steker 380V">
                                                     <i class="fa-solid fa-plug-circle-xmark"></i>
@@ -877,9 +1083,9 @@ $firstRf = $active_reefers[0] ?? null;
                     <span class="text-[10.5px] text-gray-500 block">Toleransi &plusmn;2.0°C</span>
                 </div>
                 <div>
-                    <span class="text-[10px] text-cyan-800 font-bold uppercase block">Siklus Defrost Terakhir</span>
-                    <span class="font-mono font-bold text-gray-900 text-sm">04:15 WIB (Otomatis)</span>
-                    <span class="text-[10.5px] text-emerald-600 font-semibold block">Durasi 18 Menit (Normal)</span>
+                    <span class="text-[10px] text-cyan-800 font-bold uppercase block">Telemetri DB Terakhir</span>
+                    <span class="font-mono font-bold text-gray-900 text-sm" id="chartLastLogDisplay"><?= !empty($firstRf['tel_time']) ? date('d/m H:i', strtotime($firstRf['tel_time'])) . ' WIB' : '-' ?></span>
+                    <span class="text-[10.5px] text-emerald-600 font-semibold block" id="chartDevDisplay"><?= $firstRf ? htmlspecialchars($firstRf['status_text']) : 'Belum ada data HW-23' ?></span>
                 </div>
                 <div>
                     <span class="text-[10px] text-cyan-800 font-bold uppercase block">Audit Kepatuhan HACCP</span>
@@ -996,7 +1202,7 @@ $firstRf = $active_reefers[0] ?? null;
                 <i class="fa-solid fa-plug-circle-xmark"></i>
             </div>
             <h3 class="text-lg font-bold text-gray-900">Konfirmasi Lepas Steker (Un-Plug)</h3>
-            <p class="text-xs text-gray-500 mt-1">Lepas daya 380V untuk persiapan Gate-Out / Rail Siding?</p>
+            <p class="text-xs text-gray-500 mt-1">Lepas daya 380V, terbitkan tagihan listrik, &amp; aktifkan Work Order Muat Rel KA / Gate-Out.</p>
         </div>
 
         <form method="POST" action="dashboard.php?page=reefer" class="mt-4 space-y-3 text-xs">
@@ -1107,7 +1313,8 @@ $firstRf = $active_reefers[0] ?? null;
             <!-- Footer Modal Detail -->
             <div class="flex items-center justify-between pt-2">
                 <span class="text-gray-400 text-[11px]">Terverifikasi oleh Sensor LoRaWAN Gateway &bull; Armansyah M.</span>
-                <div class="flex items-center space-x-2">
+                <div class="flex items-center space-x-2 flex-wrap justify-end">
+                    <button type="button" id="btnModalDetailQuickAction" onclick="closeDetailModal()" class="hidden px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition items-center space-x-1 shadow-xs cursor-pointer"></button>
                     <button onclick="printReeferMonitoringSheet()" class="px-3.5 py-1.5 bg-cyan-700 hover:bg-[#0170b9] text-white rounded-lg text-xs font-bold transition flex items-center space-x-1.5 shadow-xs cursor-pointer">
                         <i class="fa-solid fa-print"></i>
                         <span>Cetak Berita Acara Suhu (A4)</span>
@@ -1121,10 +1328,35 @@ $firstRf = $active_reefers[0] ?? null;
 
 <!-- Script Interaktif Modul Reefer -->
 <script>
+window._cidpReeferSync = window._cidpReeferSync || {
+    activeTab: 'tab-tabel',
+    rackFilter: 'all',
+    knownSig: '',
+    refreshing: false,
+    started: false
+};
+
+function syncReeferClientData() {
+    const root = document.getElementById('reeferPageRoot');
+    if (!root) return;
+    try {
+        window.activeReefersData = JSON.parse(root.getAttribute('data-reefers') || '[]');
+    } catch (e) { window.activeReefersData = []; }
+    try {
+        window.reeferTelemetryHistory = JSON.parse(root.getAttribute('data-history') || '{}');
+    } catch (e) { window.reeferTelemetryHistory = {}; }
+    if (root.getAttribute('data-trigger-sync') === '1' && typeof window.cidpNotifyTwinSync === 'function') {
+        root.setAttribute('data-trigger-sync', '0');
+        window.cidpNotifyTwinSync('reefer_post_action');
+    }
+}
+syncReeferClientData();
+
 // Switch Tabs (2 Tab Terpadu: Monitoring Tabel & Peta Soket/Grafik)
 function switchReeferTab(tabId) {
     const scrollTarget = (tabId === 'tab-grafik') ? 'reeferGrafikSection' : null;
     const actualTab = (tabId === 'tab-grafik') ? 'tab-matrix' : tabId;
+    if (window._cidpReeferSync) window._cidpReeferSync.activeTab = actualTab;
 
     document.querySelectorAll('.reefer-tab-content').forEach(el => el.classList.add('hidden'));
     document.querySelectorAll('.reefer-tab-btn').forEach(btn => {
@@ -1141,9 +1373,10 @@ function switchReeferTab(tabId) {
         activeBtn.classList.remove('text-gray-600');
     }
 
-    if (actualTab === 'tab-matrix' && !window.reeferChartInstance) {
+    if (actualTab === 'tab-matrix') {
         setTimeout(() => {
-            if (typeof updateReeferChartFromSelect === 'function' && document.getElementById('selectReeferGraphBox')) {
+            const sel = document.getElementById('selectReeferGraphBox');
+            if (typeof updateReeferChartFromSelect === 'function' && sel && sel.options && sel.options.length > 0) {
                 updateReeferChartFromSelect();
             } else {
                 initReeferChart();
@@ -1161,13 +1394,13 @@ function switchReeferTab(tabId) {
 
 // Filter Tabel Kontainer
 function filterReeferTable() {
-    const q = document.getElementById('searchReeferInput').value.toLowerCase();
-    const cat = document.getElementById('filterCategorySelect').value;
-    const stat = document.getElementById('filterStatusSelect').value;
+    const q = (document.getElementById('searchReeferInput')?.value || '').toLowerCase();
+    const cat = document.getElementById('filterCategorySelect')?.value || 'all';
+    const stat = document.getElementById('filterStatusSelect')?.value || 'all';
 
     const rows = document.querySelectorAll('.reefer-row');
     rows.forEach(row => {
-        const text = row.innerText.toLowerCase();
+        const text = (row.textContent || row.innerText || '').toLowerCase();
         const rowCat = row.getAttribute('data-cat');
         const rowStat = row.getAttribute('data-status');
 
@@ -1185,12 +1418,14 @@ function filterReeferTable() {
 
 // Filter Rack Display
 function filterRackDisplay(rack) {
+    if (window._cidpReeferSync) window._cidpReeferSync.rackFilter = rack || 'all';
     document.querySelectorAll('.rack-filter-btn').forEach(b => {
-        b.classList.remove('bg-[#0170b9]', 'text-white');
-        b.classList.add('bg-gray-100', 'text-gray-700');
+        const isSel = b.getAttribute('data-rack') === (rack || 'all');
+        b.classList.toggle('bg-[#0170b9]', isSel);
+        b.classList.toggle('text-white', isSel);
+        b.classList.toggle('bg-gray-100', !isSel);
+        b.classList.toggle('text-gray-700', !isSel);
     });
-    event.currentTarget.classList.add('bg-[#0170b9]', 'text-white');
-    event.currentTarget.classList.remove('bg-gray-100', 'text-gray-700');
 
     document.querySelectorAll('.rack-block').forEach(blk => {
         const rId = blk.getAttribute('data-rack-id');
@@ -1205,8 +1440,7 @@ function filterRackDisplay(rack) {
 // Klik Slot Socket di Matriks
 function clickSocketSlot(slotCode, status, ctrId) {
     if (ctrId) {
-        // Cari data di active_reefers
-        const reefers = <?= json_encode($active_reefers) ?>;
+        const reefers = window.activeReefersData || [];
         const found = reefers.find(r => r.id === ctrId);
         if (found) {
             showReeferDetailModal(found);
@@ -1290,6 +1524,21 @@ function showReeferDetailModal(data) {
 
     const linkBill = document.getElementById('btnReeferLinkBill');
     if (linkBill) linkBill.href = 'dashboard.php?page=billing&search=' + cleanCtr;
+
+    const qBtn = document.getElementById('btnModalDetailQuickAction');
+    if (qBtn) {
+        if (data.status === 'normal' || data.status === 'warning' || data.status === 'alarm') {
+            qBtn.className = 'inline-flex px-3 py-1.5 bg-red-600 hover:bg-red-700 text-white rounded-lg text-xs font-bold transition items-center space-x-1 shadow-xs cursor-pointer';
+            qBtn.innerHTML = '<i class="fa-solid fa-plug-circle-xmark"></i><span>Lepas Steker (Un-Plug)</span>';
+            qBtn.onclick = function() { closeDetailModal(); openUnplugModal(data.id, data.slot, data.kwh_total); };
+        } else if (data.status === 'unplugged' && data.is_rail_mode && data.sppb_ok) {
+            qBtn.className = 'inline-flex px-3 py-1.5 bg-[#004b87] hover:bg-[#0170b9] text-white rounded-lg text-xs font-bold transition items-center space-x-1 shadow-xs cursor-pointer';
+            qBtn.innerHTML = '<i class="fa-solid fa-train"></i><span>Muat ke Kereta</span>';
+            qBtn.onclick = function() { window.location.href = 'dashboard.php?page=intermodal&search=' + cleanCtr; };
+        } else {
+            qBtn.className = 'hidden';
+        }
+    }
 }
 function closeDetailModal() {
     const modal = document.getElementById('modalDetail');
@@ -1311,9 +1560,9 @@ function printReeferMonitoringSheet() {
     window.open(`document.php?type=reefer_cert&container=${ctr}&autoprint=1`, '_blank');
 }
 
-// Chart.js Telemetri Suhu 24 Jam
+// Chart.js Telemetri Suhu Nyata Database (reefer_telemetry)
 window.reeferChartInstance = null;
-function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?>, ctrName = <?= json_encode($firstRf['id'] ?? 'REEFER') ?>) {
+function initReeferChart(setpoint = -18.0, ctrName = '') {
     const ctx = document.getElementById('reeferTempChart');
     if (!ctx) return;
 
@@ -1321,31 +1570,59 @@ function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?
         window.reeferChartInstance.destroy();
     }
 
-    // Generate 24 jam label
-    const hours = [];
-    const actualData = [];
-    const supplyData = [];
-    const returnData = [];
-    const setpointLine = [];
+    const histMap = window.reeferTelemetryHistory || {};
+    const ctrList = window.activeReefersData || [];
+    const targetId = ctrName || (ctrList[0] ? ctrList[0].id : '');
+    const pts = Array.isArray(histMap[targetId]) ? histMap[targetId] : [];
+    const matchedCtr = ctrList.find(r => r.id === targetId);
 
-    const nowHour = 18;
-    for (let i = 23; i >= 0; i--) {
-        const h = (nowHour - i + 24) % 24;
-        hours.push(String(h).padStart(2, '0') + ':00');
-        
-        // Sedikit fluktuasi acak realistis sekitar setpoint
-        const noise = (Math.sin(i * 0.7) * 0.4) + ((Math.random() - 0.5) * 0.2);
-        const actual = setpoint + noise;
-        actualData.push(Number(actual.toFixed(2)));
-        supplyData.push(Number((actual - 1.2).toFixed(2)));
-        returnData.push(Number((actual + 0.8).toFixed(2)));
-        setpointLine.push(setpoint);
+    const lastLogEl = document.getElementById('chartLastLogDisplay');
+    const devEl = document.getElementById('chartDevDisplay');
+
+    let labels = [];
+    let actualData = [];
+    let supplyData = [];
+    let returnData = [];
+    let setpointLine = [];
+
+    if (pts.length > 0) {
+        pts.forEach(pt => {
+            labels.push(pt.time);
+            actualData.push(Number(pt.actual));
+            supplyData.push(Number(pt.supply));
+            returnData.push(Number(pt.return));
+            setpointLine.push(Number(pt.setpoint));
+        });
+        const lastPt = pts[pts.length - 1];
+        if (lastLogEl) lastLogEl.innerText = lastPt.time;
+        if (devEl) {
+            const devAbs = Math.abs(lastPt.actual - lastPt.setpoint).toFixed(1);
+            devEl.innerText = `${pts.length} Log DB • Deviasi ±${devAbs}°C (${lastPt.status})`;
+        }
+    } else if (matchedCtr) {
+        labels = [matchedCtr.plug_time || 'Belum Colok'];
+        const sp = Number(matchedCtr.setpoint || setpoint || -18.0);
+        const ta = Number(matchedCtr.temp_actual || sp);
+        actualData = [ta];
+        supplyData = [Number(matchedCtr.temp_supply || ta)];
+        returnData = [Number(matchedCtr.temp_return || (ta + 0.8))];
+        setpointLine = [sp];
+        if (lastLogEl) lastLogEl.innerText = matchedCtr.plug_time || '-';
+        if (devEl) devEl.innerText = matchedCtr.status_text || 'Menunggu log HW-23';
+    } else {
+        labels = ['Belum Ada Reefer'];
+        actualData = [];
+        supplyData = [];
+        returnData = [];
+        setpointLine = [];
+        if (lastLogEl) lastLogEl.innerText = '-';
+        if (devEl) devEl.innerText = 'Belum ada kontainer reefer di yard';
     }
 
     window.reeferChartInstance = new Chart(ctx, {
         type: 'line',
         data: {
-            labels: hours,
+            labels: labels,
             datasets: [
                 {
                     label: 'Suhu Aktual Kontainer (°C)',
@@ -1353,9 +1630,9 @@ function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?
                     borderColor: '#0284c7',
                     backgroundColor: 'rgba(2, 132, 199, 0.1)',
                     fill: true,
-                    tension: 0.3,
+                    tension: 0.25,
                     borderWidth: 2.5,
-                    pointRadius: 2.5
+                    pointRadius: 3.5
                 },
                 {
                     label: 'Target Setpoint (°C)',
@@ -1370,18 +1647,18 @@ function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?
                     label: 'Supply Air Temp (°C)',
                     data: supplyData,
                     borderColor: '#10b981',
-                    borderWidth: 1.2,
+                    borderWidth: 1.4,
                     borderDash: [3, 3],
-                    pointRadius: 1.5,
+                    pointRadius: 2.5,
                     fill: false
                 },
                 {
                     label: 'Return Air Temp (°C)',
                     data: returnData,
                     borderColor: '#f59e0b',
-                    borderWidth: 1.2,
+                    borderWidth: 1.4,
                     borderDash: [3, 3],
-                    pointRadius: 1.5,
+                    pointRadius: 2.5,
                     fill: false
                 }
             ]
@@ -1421,7 +1698,7 @@ function initReeferChart(setpoint = <?= (float)($firstRf['setpoint'] ?? -18.0) ?
                 x: {
                     title: {
                         display: true,
-                        text: 'Waktu Perekaman (24 Jam Terakhir WIB)',
+                        text: 'Waktu Pembacaan Sensor Database (WIB)',
                         font: { size: 11, weight: 'bold' }
                     },
                     grid: { display: false }
@@ -1442,28 +1719,109 @@ function selectReeferGraph(ctrId, commodity, setpoint) {
 
 function updateReeferChartFromSelect() {
     const sel = document.getElementById('selectReeferGraphBox');
-    const opt = sel.options[sel.selectedIndex];
-    const ctrId = sel.value;
-    const commodity = opt.getAttribute('data-commodity');
-    const setpoint = parseFloat(opt.getAttribute('data-setpoint'));
+    if (!sel || !sel.options || sel.options.length === 0) {
+        initReeferChart(-18.0, '');
+        return;
+    }
+    const idx = sel.selectedIndex >= 0 ? sel.selectedIndex : 0;
+    const opt = sel.options[idx];
+    const ctrId = sel.value || '';
+    const commodity = opt ? opt.getAttribute('data-commodity') : '-';
+    const setpoint = opt ? (parseFloat(opt.getAttribute('data-setpoint')) || -18.0) : -18.0;
 
-    document.getElementById('chartCtrDisplay').innerText = ctrId;
-    document.getElementById('chartCommDisplay').innerText = commodity;
+    document.getElementById('chartCtrDisplay').innerText = ctrId || '-';
+    document.getElementById('chartCommDisplay').innerText = commodity || 'Tidak ada data';
     document.getElementById('chartSetpointDisplay').innerText = (setpoint > 0 ? '+' : '') + setpoint.toFixed(1) + '°C';
 
     initReeferChart(setpoint, ctrId);
 }
 
-// Data Global Peti Kemas Reefer Aktif
-window.activeReefersData = <?= json_encode($active_reefers) ?>;
+async function refreshReeferSilent() {
+    const state = window._cidpReeferSync;
+    if (!state || state.refreshing) return;
+    if (!document.getElementById('reeferTable')) return;
+    state.refreshing = true;
+    try {
+        const res = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok && typeof window.cidpApplyHtmlSnapshot === 'function') {
+            const htmlTxt = await res.text();
+            window.cidpApplyHtmlSnapshot(htmlTxt, { silentToast: true });
+        }
+    } catch (e) {
+        console.warn('Reefer live sync refresh skipped:', e);
+    } finally {
+        state.refreshing = false;
+    }
+}
+
 window.cidpOnSoftRefresh = function () {
-    const sel = document.getElementById('selectReeferGraphBox');
-    if (sel && sel.options && sel.options.length > 0) {
-        updateReeferChartFromSelect();
-    } else if (document.getElementById('reeferTempChart')) {
-        initReeferChart();
+    if (!document.getElementById('reeferTable')) return;
+    syncReeferClientData();
+    filterReeferTable();
+    const st = window._cidpReeferSync || {};
+    if (st.activeTab && st.activeTab !== 'tab-tabel') {
+        switchReeferTab(st.activeTab);
+    }
+    if (st.rackFilter && st.rackFilter !== 'all') {
+        filterRackDisplay(st.rackFilter);
     }
 };
+
+(function initReeferLiveSync() {
+    const root = document.getElementById('reeferPageRoot');
+    if (root && root.getAttribute('data-trigger-sync') === '1' && typeof window.cidpNotifyTwinSync === 'function') {
+        window.cidpNotifyTwinSync('reefer_post_action');
+    }
+
+    const state = window._cidpReeferSync;
+    if (!state || state.started) return;
+    state.started = true;
+
+    async function pollDbSig(triggerRefreshOnDiff) {
+        if (document.hidden) return;
+        const tbl = document.getElementById('reeferTable');
+        const m1 = document.getElementById('modalPlugIn');
+        const m2 = document.getElementById('modalUnplug');
+        const m3 = document.getElementById('modalDetail');
+        if (!tbl) return;
+        if ([m1, m2, m3].some(m => m && !m.classList.contains('hidden'))) return;
+        try {
+            const url = 'api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(state.knownSig || '');
+            const r = await fetch(url, { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+            if (!r.ok) return;
+            const d = await r.json();
+            const liveSig = d ? (d.db_signature || (d.system && d.system.db_signature) || '') : '';
+            if (liveSig) {
+                if (!state.knownSig) {
+                    state.knownSig = liveSig;
+                } else if (triggerRefreshOnDiff && !d.unchanged && liveSig !== state.knownSig) {
+                    state.knownSig = liveSig;
+                    await refreshReeferSilent();
+                }
+            }
+        } catch (e) {}
+    }
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('cidp_twin_sync');
+            bc.onmessage = () => { refreshReeferSilent(); };
+        }
+    } catch (e) {}
+
+    window.addEventListener('storage', function (ev) {
+        if (ev && ev.key === 'cidp_twin_sync_pulse') {
+            refreshReeferSilent();
+        }
+    });
+
+    pollDbSig(false);
+    setInterval(() => pollDbSig(true), 3500);
+})();
 
 // Ekspor Excel Data Reefer HACCP via SheetJS (dengan Fallback CSV Instan)
 function exportReeferExcel() {
@@ -1548,10 +1906,10 @@ function printReeferRekap() {
         {
             category: 'REEFER-COLD',
             stats: [
-                { label: 'Steker Terpasang', value: '<?= ($connected_plugs_count ?? 184) ?> / <?= ($total_plugs_capacity ?? 300) ?>' },
-                { label: 'Total Daya', value: '<?= number_format($total_kw_demand ?? 740.5, 1) ?> kW' },
-                { label: 'Kepatuhan HACCP', value: '<?= ($haccp_compliant_rate ?? 98.8) ?>%' },
-                { label: 'Status Alarm K3', value: '<?= ($alarm_count ?? 0) ?> Peringatan' }
+                { label: 'Steker Terpasang', value: '<?= (int)$connected_plugs_count ?> / <?= (int)$total_plugs_capacity ?>' },
+                { label: 'Total Daya', value: '<?= number_format((float)$total_kw_demand, 1) ?> kW' },
+                { label: 'Kepatuhan HACCP', value: '<?= number_format((float)$haccp_compliant_rate, 1) ?>%' },
+                { label: 'Status Alarm K3', value: '<?= (int)$alarm_count ?> Peringatan' }
             ]
         }
     );
@@ -1598,11 +1956,13 @@ document.addEventListener('DOMContentLoaded', function() {
             filterReeferTable();
         }
 
-        // Auto-open modal if exact container match is found
-        const reefers = <?= json_encode($active_reefers) ?>;
-        const matched = reefers.find(r => r.id.toUpperCase() === searchParam.toUpperCase());
-        if (matched) {
-            showReeferDetailModal(matched);
+        // Buka modal detail HANYA jika eksplisit diminta via &open=1 agar tombol aksi baris tidak tertutup
+        if (urlParams.get('open') === '1') {
+            const reefers = window.activeReefersData || [];
+            const matched = reefers.find(r => r.id.toUpperCase() === searchParam.toUpperCase());
+            if (matched) {
+                showReeferDetailModal(matched);
+            }
         }
     }
 

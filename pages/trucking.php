@@ -7,9 +7,13 @@
 // =============================================================================
 
 require_once __DIR__ . '/../connection.php';
+require_once __DIR__ . '/../api/preadvice_helper.php';
 require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/gate_lanes_helper.php';
 cidp_ensure_gate_schema($pdo);
+if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+    cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+}
 $gate_lanes_catalog = cidp_gate_lane_catalog();
 $inbound_lanes_list = array_values(array_filter($gate_lanes_catalog, fn($l) => $l['direction'] === 'IN'));
 $outbound_lanes_list = array_values(array_filter($gate_lanes_catalog, fn($l) => $l['direction'] === 'OUT'));
@@ -30,7 +34,7 @@ try {
         if ($apl !== '' && !isset($apptsByPlate[$apl])) $apptsByPlate[$apl] = $apr;
     }
     $pgByPlate = [];
-    $stPgMap = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, status, anomaly_code, resolution_status, gate_out_completed_at FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY','ARRIVED') ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, id DESC LIMIT 400");
+    $stPgMap = $pdo->query("SELECT pre_gate_code, truck_plate, container_number, status, anomaly_code, resolution_status, gate_out_completed_at FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY','ARRIVED') ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, id DESC LIMIT 1000");
     foreach ($stPgMap->fetchAll(PDO::FETCH_ASSOC) as $pgr) {
         $pcn = strtoupper(trim((string)($pgr['container_number'] ?? '')));
         $ppl = strtoupper(trim((string)($pgr['truck_plate'] ?? '')));
@@ -68,6 +72,10 @@ $assigned_rs = [
 
 // 1. Truk Eksternal (Highway Drayage / Angkutan Jalan Tol)
 $external_trucks = [];
+$extDoneTatSum = 0.0;
+$extDoneTatCnt = 0;
+$extRunTatSum  = 0.0;
+$extRunTatCnt  = 0;
 foreach ($raw_trucks as $idx => $t) {
     $t['fleet_type'] = 'external';
     $t['fleet_label'] = 'Truk Eksternal (Highway)';
@@ -81,6 +89,11 @@ foreach ($raw_trucks as $idx => $t) {
     $tPltKey = strtoupper(trim((string)($t['license_plate'] ?? '')));
     $tAppt   = ($tCtrKey !== '' && isset($apptsByCtr[$tCtrKey])) ? $apptsByCtr[$tCtrKey] : ($tPltKey !== '' && isset($apptsByPlate[$tPltKey]) ? $apptsByPlate[$tPltKey] : null);
     $tPgRow  = ($tCtrKey !== '' && isset($pgByCtr[$tCtrKey])) ? $pgByCtr[$tCtrKey] : (($tPltKey !== '' && isset($pgByPlate[$tPltKey])) ? $pgByPlate[$tPltKey] : null);
+    $tRefCtr = cidp_extract_truck_ref_container($t, $tPgRow);
+    if (!$tPgRow && $tRefCtr !== '' && isset($pgByCtr[$tRefCtr])) {
+        $tPgRow = $pgByCtr[$tRefCtr];
+    }
+    $t['ref_container']    = $tRefCtr;
     $t['appointment_code'] = $tAppt['appointment_code'] ?? '';
     $t['appt_lane']        = $tAppt['gate_lane'] ?? $resolvedInCode;
     $t['pre_gate_code']    = $tPgRow['pre_gate_code'] ?? '';
@@ -118,11 +131,19 @@ foreach ($raw_trucks as $idx => $t) {
 
     // Turnaround Time
     if (!empty($t['gate_in_time']) && !empty($t['gate_out_time'])) {
-        $mins = round((strtotime($t['gate_out_time']) - strtotime($t['gate_in_time'])) / 60);
+        $mins = max(1, round((strtotime($t['gate_out_time']) - strtotime($t['gate_in_time'])) / 60, 1));
         $t['tat_text'] = "{$mins} Menit (Selesai)";
+        if ($mins <= 1440) {
+            $extDoneTatSum += $mins;
+            $extDoneTatCnt++;
+        }
     } elseif (!empty($t['gate_in_time'])) {
-        $mins = round((time() - strtotime($t['gate_in_time'])) / 60);
+        $mins = max(0, round((time() - strtotime($t['gate_in_time'])) / 60, 1));
         $t['tat_text'] = "{$mins} Menit (Berjalan)";
+        if ($mins <= 1440) {
+            $extRunTatSum += $mins;
+            $extRunTatCnt++;
+        }
     } else {
         $t['tat_text'] = "Menunggu Gate-In";
     }
@@ -223,33 +244,8 @@ $internal_trucks = [
 // Gabungkan armada: internal shunting di baris atas untuk visualisasi demo
 $trucks = array_merge($internal_trucks, $external_trucks);
 
-// Hitung KPI
-$total_in_yard = 0;
-$total_queuing = 0;
-$total_at_gate = 0;
-$total_gate_out = 0;
-$total_internal = count($internal_trucks);
-$total_ext_in_yard = 0;
-
-foreach ($trucks as $t) {
-    if ($t['fleet_type'] === 'external') {
-        if ($t['status'] === 'in_yard' || $t['status'] === 'loading') {
-            $total_ext_in_yard++;
-            $total_in_yard++;
-        } elseif ($t['status'] === 'queuing') {
-            $total_queuing++;
-        } elseif ($t['status'] === 'at_gate') {
-            $total_at_gate++;
-        } elseif ($t['status'] === 'gate_out') {
-            $total_gate_out++;
-        }
-    } else {
-        // Internal shunting selalu aktif di area terminal
-        $total_in_yard++;
-    }
-}
-$total_trucks = count($trucks);
 $waitOutIds = [];
+$waitOutClearance = [];
 $flex_trucks = [];
 $flex_counts = ['ALL' => 0, 'IMPORT' => 0, 'EXPORT' => 0, 'EMPTY' => 0, 'REEFER' => 0, 'CFS' => 0, 'DG' => 0, 'PICKUP' => 0, 'GATE_OUT' => 0];
 $flex_lanes_in = ['IN-01', 'IN-02', 'IN-03', 'IN-04', 'IN-05', 'IN-06'];
@@ -386,35 +382,16 @@ try {
         ];
     }
 
-    // 3. HANYA tampilkan di kategori Siap Gate-Out jika truk SUDAH 100% SELESAI BONGKAR (Lift-Off / Stripping CFS) atau SUDAH SELESAI MUAT (Lift-On)!
-    $waitOutRows = $pdo->query("SELECT t.*
-        FROM trucks t
-        WHERE t.status = 'at_gate'
-          AND (
-            (COALESCE(t.job_type, 'drop_off') = 'drop_off'
-             AND (t.container_number IS NULL OR t.container_number = '')
-             AND NOT EXISTS (
-                 SELECT 1 FROM work_orders w
-                 WHERE w.wo_type = 'UNLOAD_TRUCK_TO_YARD'
-                   AND w.status IN ('QUEUED', 'IN_PROGRESS')
-                   AND w.notes LIKE CONCAT('%', t.license_plate, '%')
-             ))
-            OR
-            (t.job_type = 'pick_up'
-             AND t.container_number IS NOT NULL AND t.container_number <> ''
-             AND (
-                 EXISTS (SELECT 1 FROM work_orders w WHERE w.container_number = t.container_number AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED')
-                 OR EXISTS (SELECT 1 FROM yard_events y WHERE y.container_number = t.container_number AND y.event_type IN ('LIFT_ON_OUTBOUND', 'PICKING_OUTBOUND'))
-             ))
-          )
-        ORDER BY t.id DESC
-        LIMIT 25")->fetchAll(PDO::FETCH_ASSOC);
+    // 3. HANYA tampilkan di kategori Siap Gate-Out jika truk SUDAH 100% SELESAI BONGKAR (Lift-Off / Stripping CFS) atau SUDAH SELESAI MUAT (Lift-On / LCL Stuffing)!
+    $waitOutRows = cidp_fetch_ready_gate_out_trucks($pdo, 200);
     foreach ($waitOutRows as $wor) {
         $waitOutIds[(int)$wor['id']] = true;
-        $isPuTrk = (($wor['job_type'] ?? 'drop_off') === 'pick_up');
-        $wCtr    = strtoupper(trim((string)($wor['container_number'] ?? '')));
-        $wBlk    = strtoupper(trim((string)($wor['target_block'] ?: 'A')));
-        $wLane   = $isPuTrk ? 'OUT-01' : 'OUT-03';
+        $isLclPuTrk = (($wor['mission_type'] ?? '') === 'lcl_pickup');
+        $isPuTrk    = (($wor['job_type'] ?? 'drop_off') === 'pick_up') && !$isLclPuTrk;
+        $wCtr       = strtoupper(trim((string)($wor['container_number'] ?? '')));
+        $wBlk       = strtoupper(trim((string)($wor['target_block'] ?: ($isLclPuTrk ? 'CFS' : 'A'))));
+        $wSavedOut  = strtoupper(trim((string)($wor['gate_out_lane'] ?? '')));
+        $wLane      = $wSavedOut !== '' ? cidp_normalize_gate_lane($wSavedOut, 'OUT') : ($isLclPuTrk ? 'OUT-02' : ($isPuTrk ? 'OUT-01' : 'OUT-03'));
         $ruleOp  = function_exists('cidp_resolve_block_operator')
             ? cidp_resolve_block_operator($pdo, $wBlk)
             : ['equipment_id' => 'RS-01', 'operator_name' => 'Budi Santoso'];
@@ -434,6 +411,7 @@ try {
                 'check_approval'   => true,
             ])
             : ['allowed' => false, 'billing_paid' => false, 'gate_out_approved' => false, 'can_approve' => false, 'unpaid_amount' => 0];
+        $waitOutClearance[(int)$wor['id']] = $evalOutTrk;
         array_unshift($flex_trucks, [
             'row_mode'    => 'TRUCK_GATE_OUT',
             'cat'         => 'GATE_OUT',
@@ -442,11 +420,11 @@ try {
             'plate'       => $wPlate,
             'driver'      => trim((string)($wor['driver_name'] ?: 'Pengemudi Terdaftar')),
             'company'     => trim((string)($wor['company'] ?: 'Ekspedisi Mitra')),
-            'container'   => $isPuTrk ? $wCtr : 'CHASSIS KOSONG',
+            'container'   => $isPuTrk ? $wCtr : ($isLclPuTrk ? ($wCtr ?: 'KARGO LCL') : 'CHASSIS KOSONG'),
             'raw_ctr'     => $isPuTrk ? $wCtr : '',
             'exit_mode'   => $isPuTrk ? 'PICKUP_CONTAINER' : 'EMPTY_CHASSIS',
-            'size_type'   => $isPuTrk ? 'Selesai Lift-On' : 'Selesai Bongkar',
-            'flow'        => $isPuTrk ? 'PICKUP_OUT' : 'DROP_OFF_EXIT',
+            'size_type'   => $isLclPuTrk ? 'Selesai Muat LCL' : ($isPuTrk ? 'Selesai Lift-On' : 'Selesai Bongkar'),
+            'flow'        => $isLclPuTrk ? 'LCL_PICKUP_OUT' : ($isPuTrk ? 'PICKUP_OUT' : 'DROP_OFF_EXIT'),
             'cargo'       => 'dry',
             'line'        => '-',
             'party'       => $wor['destination'] ?: 'Siap Keluar di Gate-Out',
@@ -476,19 +454,51 @@ try {
 
     <?php
     $msStageCounts = ['ALL' => count($trucks), 'pregate' => 0, 'at_gate' => 0, 'yard' => 0, 'ready_out' => 0, 'gate_out' => 0, 'shunting' => 0];
+    $total_in_yard = 0;
+    $total_queuing = 0;
+    $total_at_gate_vgm = 0;
+    $total_ready_out = 0;
+    $total_gate_out = 0;
+    $total_ext_in_yard = 0;
+    $total_internal = count($internal_trucks);
+    $total_internal_active = 0;
     foreach ($trucks as $mt) {
         $isSh = (($mt['fleet_type'] ?? '') === 'internal_shunting');
+        $st = (string)($mt['status'] ?? '');
         if ($isSh) {
             $msStageCounts['shunting']++;
+            if (in_array($st, ['in_yard', 'loading'], true)) {
+                $total_internal_active++;
+                $total_in_yard++;
+            }
             continue;
         }
-        $st = (string)($mt['status'] ?? '');
-        if ($st === 'gate_out') $msStageCounts['gate_out']++;
-        elseif ($st === 'at_gate' && !empty($waitOutIds[(int)($mt['id'] ?? 0)])) $msStageCounts['ready_out']++;
-        elseif ($st === 'at_gate') $msStageCounts['at_gate']++;
-        elseif (in_array($st, ['in_yard', 'loading'], true)) $msStageCounts['yard']++;
-        else $msStageCounts['pregate']++;
+        if ($st === 'gate_out') {
+            $msStageCounts['gate_out']++;
+            $total_gate_out++;
+        } elseif ($st === 'at_gate' && !empty($waitOutIds[(int)($mt['id'] ?? 0)])) {
+            $msStageCounts['ready_out']++;
+            $total_ready_out++;
+        } elseif ($st === 'at_gate') {
+            $msStageCounts['at_gate']++;
+            $total_at_gate_vgm++;
+        } elseif (in_array($st, ['in_yard', 'loading'], true)) {
+            $msStageCounts['yard']++;
+            $total_ext_in_yard++;
+            $total_in_yard++;
+        } else {
+            $msStageCounts['pregate']++;
+            $total_queuing++;
+        }
     }
+    $total_trucks = count($trucks);
+    $extTatNumStr = $extDoneTatCnt > 0
+        ? (string)round($extDoneTatSum / $extDoneTatCnt, 1)
+        : ($extRunTatCnt > 0 ? (string)round($extRunTatSum / $extRunTatCnt, 1) : '--');
+    $extTatSubLbl = $extDoneTatCnt > 0
+        ? ('Avg ' . $extDoneTatCnt . ' Trip Selesai')
+        : ($extRunTatCnt > 0 ? ($extRunTatCnt . ' Truk Berjalan') : 'Belum ada Gate-In');
+    $intTatNumStr = $total_internal_active > 0 ? '8.2' : 'Standby';
     $preGateValidList = array_values(array_filter($flex_trucks, fn($fx) => ($fx['row_mode'] ?? '') === 'GATE_IN' && empty($fx['anomaly_code'])));
     $readyOutFlexList = array_values(array_filter($flex_trucks, fn($fx) => ($fx['row_mode'] ?? '') === 'TRUCK_GATE_OUT'));
     ?>
@@ -790,7 +800,7 @@ try {
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-amber-300 transition">
             <div>
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Head Truck Langsir</p>
-                <h3 class="text-[13.5px] font-extrabold text-amber-700 tracking-tight leading-tight mt-0.5"><?= $total_internal ?> <span class="text-[10px] font-medium text-amber-600">Unit Aktif</span></h3>
+                <h3 class="text-[13.5px] font-extrabold text-amber-700 tracking-tight leading-tight mt-0.5"><?= $total_internal_active ?>/<?= $total_internal ?> <span class="text-[10px] font-medium text-amber-600"><?= $total_internal_active > 0 ? 'Unit Aktif' : 'Siaga' ?></span></h3>
                 <div class="text-[9px] text-amber-700 font-medium">Terminal Tractor (Siding ↔ CFS)</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-xs">
@@ -800,9 +810,9 @@ try {
 
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-blue-300 transition">
             <div>
-                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Antrian Gerbang &amp; VGM</p>
-                <h3 class="text-[13.5px] font-extrabold text-blue-600 tracking-tight leading-tight mt-0.5"><?= $total_queuing + $total_at_gate ?> <span class="text-[10px] font-medium text-slate-400">Truk</span></h3>
-                <div class="text-[9px] text-blue-600 font-medium"><?= $total_at_gate ?> Timbang / <?= $total_queuing ?> Antri</div>
+                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Gerbang In/VGM &amp; Siap Out</p>
+                <h3 class="text-[13.5px] font-extrabold text-blue-600 tracking-tight leading-tight mt-0.5"><?= $total_at_gate_vgm + $total_ready_out ?> <span class="text-[10px] font-medium text-slate-400">Di Gate</span></h3>
+                <div class="text-[9px] text-blue-600 font-medium"><?= $total_at_gate_vgm ?> VGM / <?= $total_ready_out ?> Siap Out / <?= $total_queuing ?> Antre</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-blue-50 text-blue-600 flex items-center justify-center text-xs">
                 <i class="fa-solid fa-scale-balanced"></i>
@@ -812,8 +822,8 @@ try {
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-emerald-300 transition">
             <div>
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Turnaround Time (TAT)</p>
-                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight mt-0.5">21.5 <span class="text-[10px] font-medium text-slate-400">Min</span> / 8.2 <span class="text-[10px] font-medium text-slate-400">Min</span></h3>
-                <div class="text-[9px] text-emerald-600 font-medium"><i class="fa-solid fa-circle-check mr-1"></i>Eksternal vs Langsir</div>
+                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight mt-0.5"><?= htmlspecialchars($extTatNumStr) ?> <span class="text-[10px] font-medium text-slate-400">Min</span> / <?= htmlspecialchars($intTatNumStr) ?><?= $intTatNumStr !== 'Standby' ? ' <span class="text-[10px] font-medium text-slate-400">Min</span>' : '' ?></h3>
+                <div class="text-[9px] text-emerald-600 font-medium"><i class="fa-solid fa-circle-check mr-1"></i><?= htmlspecialchars($extTatSubLbl) ?> vs Langsir</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-xs">
                 <i class="fa-solid fa-stopwatch-20"></i>
@@ -976,6 +986,8 @@ try {
                         }
 
                         // Data JSON Lengkap untuk Modal
+                        $rowRefCtr = $t['ref_container'] ?? '';
+                        $rowClr    = $waitOutClearance[(int)($t['id'] ?? 0)] ?? null;
                         $json_pass = htmlspecialchars(json_encode([
                             'fleet_type' => $t['fleet_type'] ?? 'external',
                             'fleet_label' => $t['fleet_label'] ?? 'Truk Eksternal (Highway)',
@@ -991,10 +1003,12 @@ try {
                             'milestone_key' => $msKey,
                             'mission_label' => $t['mission_label'] ?? '',
                             'target_route' => $t['target_route'] ?? '',
-                            'container_number' => $t['container_number'] ?? 'Chassis Siap Muat',
+                            'container_number' => $t['container_number'] ?: ($rowRefCtr !== '' ? "Chassis Kosong (Eks {$rowRefCtr})" : 'Chassis Siap Muat'),
+                            'ref_container' => $rowRefCtr,
                             'gate_lane' => $t['gate_lane'],
                             'gate_in_time' => $t['gate_in_time'] ? date('d M Y, H:i:s \W\I\B', strtotime($t['gate_in_time'])) : 'Belum Masuk Gate',
-                            'gate_out_time' => $t['gate_out_time'] ? date('d M Y, H:i:s \W\I\B', strtotime($t['gate_out_time'])) : ($is_shunting ? 'Sirkulasi Terminal 35 Ha (Non-Gate)' : ($isReadyGateOut ? 'Siap Scan Gate-Out Sekarang' : 'Masih di Dalam Area')),
+                            'gate_out_time' => $t['gate_out_time'] ? date('d M Y, H:i:s \W\I\B', strtotime($t['gate_out_time'])) : ($is_shunting ? 'Sirkulasi Terminal 35 Ha (Non-Gate)' : ($isReadyGateOut ? (!empty($rowClr['allowed']) ? 'Siap Scan Gate-Out Sekarang' : (empty($rowClr['billing_paid']) ? 'Menunggu Pelunasan Tagihan' : 'Menunggu Setujui Keluar Gate')) : 'Masih di Dalam Area')),
+                            'gate_out_ready' => $rowClr ? !empty($rowClr['allowed']) : false,
                             'current_location' => $t['current_location'],
                             'handling_equipment' => $t['handling_equipment'],
                             'weight_gross' => number_format($t['weight_gross'], 0, ',', '.') . ' kg',
@@ -1007,6 +1021,7 @@ try {
                         ?>
                         <tr class="hover:bg-orange-50/30 transition cursor-pointer truck-row group"
                             onclick='showGatePassModal(<?= $json_pass ?>)'
+                            data-truck-json="<?= $json_pass ?>"
                             data-plate="<?= strtolower($t['license_plate']) ?>"
                             data-driver="<?= strtolower($t['driver_name']) ?>"
                             data-company="<?= strtolower($t['company']) ?>"
@@ -1014,7 +1029,7 @@ try {
                             data-milestone="<?= htmlspecialchars($msKey) ?>"
                             data-pg="<?= strtolower($t['pre_gate_code'] ?? '') ?>"
                             data-fleet-type="<?= strtolower($t['fleet_type'] ?? 'external') ?>"
-                            data-container="<?= strtolower($t['container_number'] ?? '') ?>"
+                            data-container="<?= strtolower($rowRefCtr ?: ($t['container_number'] ?? '')) ?>"
                             data-do="<?= strtolower($t['do_number']) ?>">
                             
                             <!-- No -->
@@ -1117,6 +1132,10 @@ try {
                                     <span class="font-mono font-bold text-orange-600 bg-orange-50 px-2 py-0.5 rounded border border-orange-200 text-[11px] block w-fit">
                                         <?= htmlspecialchars($t['container_number']) ?>
                                     </span>
+                                <?php elseif ($rowRefCtr !== ''): ?>
+                                    <span class="text-slate-600 text-[11px] block font-semibold">
+                                        Chassis Kosong <span class="font-mono text-slate-500 font-bold">(Eks <?= htmlspecialchars($rowRefCtr) ?>)</span>
+                                    </span>
                                 <?php else: ?>
                                     <span class="text-slate-400 italic text-[11px] block">Chassis Kosong</span>
                                 <?php endif; ?>
@@ -1153,15 +1172,31 @@ try {
                                             <span><?= (($t['target_block'] ?? '') === 'CFS') ? 'Proses CFS &rarr;' : 'Proses Alat Berat &rarr;' ?></span>
                                         </a>
                                     <?php elseif ($isReadyGateOut):
-                                        $trkIsPickup = (($t['job_type'] ?? 'drop_off') === 'pick_up');
+                                        $trkIsLclPu  = (($t['mission_type'] ?? '') === 'lcl_pickup');
+                                        $trkIsPickup = (($t['job_type'] ?? 'drop_off') === 'pick_up') && !$trkIsLclPu;
                                         $trkOutCtr   = $trkIsPickup ? ($t['container_number'] ?? '') : '';
-                                        $trkOutLane  = $trkIsPickup ? 'OUT-01' : 'OUT-03';
+                                        $trkSavedOut = strtoupper(trim((string)($t['gate_out_lane'] ?? '')));
+                                        $trkOutLane  = $trkSavedOut !== '' ? cidp_normalize_gate_lane($trkSavedOut, 'OUT') : ($trkIsLclPu ? 'OUT-02' : ($trkIsPickup ? 'OUT-01' : 'OUT-03'));
                                         $trkScanCode = !empty($t['pre_gate_code']) ? $t['pre_gate_code'] : ($trkOutCtr !== '' ? $trkOutCtr : $t['license_plate']);
+                                        $clrRowBtn   = $rowClr ?: ['allowed' => true, 'billing_paid' => true, 'gate_out_approved' => true];
+                                        $billKeyBtn  = !empty($clrRowBtn['primary_container']) ? $clrRowBtn['primary_container'] : ($rowRefCtr !== '' ? $rowRefCtr : $t['license_plate']);
                                     ?>
-                                        <a href="dashboard.php?page=gate&mode=scan_out&code=<?= urlencode($trkScanCode) ?>&lane=<?= urlencode($trkOutLane) ?>#gateBarcodeScannerPanel" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold rounded transition shadow-2xs inline-flex items-center space-x-1" title="Scan Barcode Gate-Out di Kamera Gerbang Keluar">
-                                            <i class="fa-solid fa-camera text-[9px]"></i>
-                                            <span>Scan Gate-Out &rarr;</span>
-                                        </a>
+                                        <?php if (empty($clrRowBtn['billing_paid'])): ?>
+                                            <a href="dashboard.php?page=billing&amp;search=<?= urlencode($billKeyBtn) ?>" class="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-extrabold rounded transition shadow-2xs inline-flex items-center space-x-1" title="Lunasi tagihan sebelum Scan Gate-Out">
+                                                <i class="fa-solid fa-file-invoice-dollar text-[9px]"></i>
+                                                <span>Bayar Tagihan &rarr;</span>
+                                            </a>
+                                        <?php elseif (empty($clrRowBtn['gate_out_approved'])): ?>
+                                            <a href="dashboard.php?page=gate&amp;focus=out#gateTriggerSection" class="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white text-[10px] font-extrabold rounded transition shadow-2xs inline-flex items-center space-x-1" title="Beri persetujuan Gate-Out di modul Gate">
+                                                <i class="fa-solid fa-stamp text-[9px]"></i>
+                                                <span>Setujui di Gate &rarr;</span>
+                                            </a>
+                                        <?php else: ?>
+                                            <a href="dashboard.php?page=gate&mode=scan_out&code=<?= urlencode($trkScanCode) ?>&lane=<?= urlencode($trkOutLane) ?>#gateBarcodeScannerPanel" class="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white text-[10px] font-extrabold rounded transition shadow-2xs inline-flex items-center space-x-1" title="Scan Barcode Gate-Out di Kamera Gerbang Keluar">
+                                                <i class="fa-solid fa-camera text-[9px]"></i>
+                                                <span>Scan Gate-Out &rarr;</span>
+                                            </a>
+                                        <?php endif; ?>
                                     <?php elseif (!$is_shunting && ($t['status'] ?? '') === 'at_gate'): ?>
                                         <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 bg-[#0170b9] hover:bg-[#004b87] text-white text-[10px] font-bold rounded transition shadow-2xs inline-flex items-center space-x-1" title="Masuk dari Gate — lanjutkan penugasan Yard / Alat Berat">
                                             <i class="fa-solid fa-crane text-[9px]"></i>
@@ -1172,8 +1207,9 @@ try {
                                         <i class="fa-solid fa-file-lines text-[9px]"></i>
                                         <span>Milestone</span>
                                     </button>
-                                    <?php if (!empty($t['container_number']) && $t['container_number'] !== 'Chassis Siap Muat'): ?>
-                                    <a href="dashboard.php?page=kontainer&search=<?= urlencode($t['container_number']) ?>" class="w-6 h-6 rounded bg-blue-50 hover:bg-blue-600 text-blue-600 hover:text-white flex items-center justify-center text-[10px] transition shadow-2xs" title="Lacak Kontainer <?= $t['container_number'] ?>">
+                                    <?php $trkTraceCtr = $rowRefCtr !== '' ? $rowRefCtr : (($t['container_number'] ?? '') !== 'Chassis Siap Muat' ? ($t['container_number'] ?? '') : ''); ?>
+                                    <?php if ($trkTraceCtr !== ''): ?>
+                                    <a href="dashboard.php?page=kontainer&search=<?= urlencode($trkTraceCtr) ?>" class="w-6 h-6 rounded bg-blue-50 hover:bg-blue-600 text-blue-600 hover:text-white flex items-center justify-center text-[10px] transition shadow-2xs" title="Lacak Kontainer <?= htmlspecialchars($trkTraceCtr) ?>">
                                         <i class="fa-solid fa-boxes-stacked"></i>
                                     </a>
                                     <?php endif; ?>
@@ -1313,7 +1349,7 @@ try {
                         </div>
                         <div class="bg-amber-50/70 p-3 rounded-xl border border-amber-200 flex justify-between items-center">
                             <span class="font-bold text-amber-950">1. Dispatch Langsir (DPMS)</span>
-                            <span class="text-[10px] text-amber-700 font-mono font-bold">DISPATCHED</span>
+                            <span id="pi_step1_state" class="text-[10px] text-amber-700 font-mono font-bold">DISPATCHED</span>
                         </div>
                     </div>
 
@@ -1339,7 +1375,7 @@ try {
                         <div class="bg-blue-50/50 p-3 rounded-xl border border-blue-100">
                             <div class="flex justify-between items-center">
                                 <span class="font-bold text-blue-950">3. Sirkulasi Internal 35 Ha</span>
-                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800">AKTIF</span>
+                                <span id="pi_step3_state" class="px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800">AKTIF</span>
                             </div>
                             <p class="text-gray-700 mt-1 font-semibold" id="pi_location">Jalur Sirkulasi Siding KA &harr; CFS Gudang</p>
                             <p class="text-gray-500 mt-0.5"><i class="fa-solid fa-shield-halved mr-1 text-emerald-600"></i>Batas kecepatan yard: <strong class="text-gray-800">Max 20 km/jam</strong></p>
@@ -1565,7 +1601,16 @@ function showGatePassModal(data) {
         if (lblTare) lblTare.innerText = 'Bobot Traktor (Tare):';
         if (certBadge) certBadge.innerHTML = '<i class="fa-solid fa-shield-check mr-1 text-amber-600"></i>Internal Terminal Only (Non-Highway)';
 
-        // Isi data internal
+        // Isi data internal sesuai status aktif vs standby
+        const isShIdle = (data.status_raw === 'queuing');
+        if (document.getElementById('pi_step1_state')) document.getElementById('pi_step1_state').innerText = isShIdle ? 'SIAGA STANDBY' : 'DISPATCHED';
+        if (document.getElementById('pi_step3_state')) {
+            const st3 = document.getElementById('pi_step3_state');
+            st3.innerText = isShIdle ? 'STANDBY POOL' : (data.status_raw === 'loading' ? 'LIFT-ON AKTIF' : 'AKTIF');
+            st3.className = isShIdle
+                ? 'px-2 py-0.5 rounded text-[10px] font-bold bg-slate-100 text-slate-700'
+                : 'px-2 py-0.5 rounded text-[10px] font-bold bg-blue-100 text-blue-800';
+        }
         if (document.getElementById('pi_route_origin')) document.getElementById('pi_route_origin').innerText = data.target_route || 'Siding KA Pasoso';
         if (document.getElementById('pi_equipment')) document.getElementById('pi_equipment').innerText = data.handling_equipment;
         if (document.getElementById('pi_location')) document.getElementById('pi_location').innerText = data.current_location;
@@ -1588,6 +1633,7 @@ function showGatePassModal(data) {
         document.getElementById('p_location').innerText = data.current_location;
         document.getElementById('p_equipment').innerText = data.handling_equipment;
 
+        const pgTxt = data.pre_gate_code ? ` (${data.pre_gate_code})` : '';
         const activeStep = parseInt(data.milestone_step || 1, 10);
         const stateText = (s) => (s < activeStep || activeStep === 5) ? 'SELESAI' : (s === activeStep ? 'TAHAP AKTIF' : 'MENUNGGU');
         for (let s = 1; s <= 5; s++) {
@@ -1610,30 +1656,33 @@ function showGatePassModal(data) {
                     ? 'bg-blue-50/70 p-3 rounded-xl border-2 border-[#0170b9] shadow-2xs'
                     : 'bg-slate-50 p-3 rounded-xl border border-slate-200');
             if (stEl) {
-                if (s === 1) stEl.textContent = isDone ? 'Pre-Advice Valid & Masuk' : 'Siap Scan Gate-In';
+                if (s === 1) stEl.textContent = isDone ? `Pre-Advice${pgTxt} Valid & Masuk` : `Siap Scan Gate-In${pgTxt}`;
                 if (s === 2) stEl.textContent = isDone ? 'RFID & Billing Auto-Paid Tervalidasi' : (isCur ? 'Proses Gate-In & Timbang VGM' : 'Menunggu Scan Barcode Masuk');
                 if (s === 3) stEl.textContent = stateText(3);
-                if (s === 4) stEl.textContent = isDone ? 'Siap / Selesai Klirens' : (isCur ? 'Siap Scan Barcode Gate-Out' : 'Menunggu Selesai Bongkar/Muat');
+                if (s === 4) stEl.textContent = isDone ? 'Siap / Selesai Klirens' : (isCur ? (data.gate_out_ready ? 'Siap Scan Barcode Gate-Out' : (data.gate_out_time || 'Menunggu Klirens Gate-Out')) : 'Menunggu Selesai Bongkar/Muat');
             }
         }
     }
 
-    // Tombol Lintas Modul
+    // Tombol Lintas Modul (dukung juga ref_container saat Chassis Kosong pasca Lift-Off)
     const btnC = document.getElementById('btnTrkCont');
     const btn3 = document.getElementById('btnTrk3D');
     const btnB = document.getElementById('btnTrkBilling');
-    if (data.container_number && data.container_number !== '-' && data.container_number !== 'Chassis Siap Muat') {
+    const modalTraceCtr = (data.ref_container && data.ref_container !== '-')
+        ? data.ref_container
+        : ((data.container_number && data.container_number !== '-' && data.container_number !== 'Chassis Siap Muat' && !String(data.container_number).startsWith('Chassis Kosong')) ? data.container_number : '');
+    if (modalTraceCtr !== '') {
         if (btnC) {
             btnC.classList.remove('hidden');
-            btnC.href = `dashboard.php?page=kontainer&search=${encodeURIComponent(data.container_number)}&open=1`;
+            btnC.href = `dashboard.php?page=kontainer&search=${encodeURIComponent(modalTraceCtr)}&open=1`;
         }
         if (btn3) {
             btn3.classList.remove('hidden');
-            btn3.href = `dashboard.php?page=twin&focus_box=${encodeURIComponent(data.container_number)}`;
+            btn3.href = `dashboard.php?page=twin&focus_box=${encodeURIComponent(modalTraceCtr)}`;
         }
         if (btnB) {
             btnB.classList.remove('hidden');
-            btnB.href = `dashboard.php?page=billing&search=${encodeURIComponent(data.container_number)}`;
+            btnB.href = `dashboard.php?page=billing&search=${encodeURIComponent(modalTraceCtr)}`;
         }
     } else {
         if (btnC) btnC.classList.add('hidden');
@@ -1655,6 +1704,7 @@ setTimeout(() => {
         const searchParam = urlParams.get('search') || urlParams.get('plate') || urlParams.get('q');
         const statusParam = urlParams.get('status');
         const fleetParam = urlParams.get('fleet');
+        const milestoneParam = urlParams.get('milestone');
         const pgParam = urlParams.get('pg');
         if (pgParam) {
             const input = document.getElementById('searchTruckInput');
@@ -1665,6 +1715,9 @@ setTimeout(() => {
             if (window.cidpToast) {
                 cidpToast('Milestone Truk', `Menampilkan progress milestone untuk tiket ${pgParam}.`, 'info');
             }
+        }
+        if (milestoneParam) {
+            setTruckMilestoneFilter(milestoneParam);
         }
         if (searchParam) {
             const input = document.getElementById('searchTruckInput');
@@ -1701,28 +1754,26 @@ function getTruckingExportData() {
     const headers = ['Nopol', 'Nama Supir', 'Perusahaan', 'No. Kontainer', 'Lokasi Saat Ini', 'Status', 'Gate In', 'Gate Out', 'Turnaround Time (TAT)'];
     const rows = [];
     const tableRows = document.querySelectorAll('#truckTable tbody tr.truck-row');
-    
+
     tableRows.forEach(row => {
-        if (row.style.display !== 'none') {
-            const onclickStr = row.getAttribute('onclick') || '';
-            const match = onclickStr.match(/showGatePassModal\((.*?)\)/);
-            if (match && match[1]) {
-                try {
-                    const data = JSON.parse(match[1]);
-                    rows.push([
-                        data.license_plate,
-                        data.driver_name,
-                        data.company,
-                        data.container_number,
-                        data.current_location,
-                        data.status_text,
-                        data.gate_in_time,
-                        data.gate_out_time,
-                        data.tat_text
-                    ]);
-                } catch (e) {
-                    console.error("Error parsing row data", e);
-                }
+        if (row.dataset.filteredOut !== '1') {
+            const rawJson = row.getAttribute('data-truck-json');
+            if (!rawJson) return;
+            try {
+                const data = JSON.parse(rawJson);
+                rows.push([
+                    data.license_plate,
+                    data.driver_name,
+                    data.company,
+                    data.container_number,
+                    data.current_location,
+                    data.status_text,
+                    data.gate_in_time,
+                    data.gate_out_time,
+                    data.tat_text
+                ]);
+            } catch (e) {
+                console.error("Error parsing row data", e);
             }
         }
     });

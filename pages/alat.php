@@ -7,11 +7,18 @@
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
-if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
+if (isset($pdo) && $pdo instanceof PDO) {
+    ensure_integration_schema($pdo);
+    if (function_exists('cidp_auto_replenish_yard_pickup_preadvice')) {
+        cidp_auto_replenish_yard_pickup_preadvice($pdo, 50);
+    }
+}
 
 // Handle POST Aksi Dispatcher Alat Berat (VMT Live Binding)
 $alat_alert = null;
+$triggerAlatTwinSync = false;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_action'])) {
     if (isset($pdo)) {
         try {
@@ -29,12 +36,15 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $eq_id = $resolvedRule['equipment_id'];
                 $op_name = $resolvedRule['operator_name'];
 
-                // Ambil info koordinat kontainer saat ini
-                $stmtC = $pdo->prepare("SELECT block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
+                // Ambil info koordinat & status kontainer saat ini
+                $stmtC = $pdo->prepare("SELECT status, block, bay, `row`, tier FROM containers WHERE container_number = ? LIMIT 1");
                 $stmtC->execute([$ctr_num]);
                 $cData = $stmtC->fetch(PDO::FETCH_ASSOC);
+                $prevCStat = strtolower(trim((string)($cData['status'] ?? '')));
                 $from_b = $cData['block'] ?? 'A';
                 $from_by = $cData['bay'] ?? 1;
+                $from_rw = $cData['row'] ?? 1;
+                $from_tr = $cData['tier'] ?? 1;
 
                 if (empty($notes)) {
                     $notes = "Instruksi VMT $job_type kontainer $ctr_num dari Blok $from_b-Bay $from_by ke Blok $t_block-Bay $t_bay.";
@@ -58,7 +68,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                     $t_tier  = (int)$vRes['tier'];
                 }
 
-                // 1. Update status armada alat + koordinat GPS/RTK blok tujuan presisi 3D Digital Twin
+                // 1. Update status armada alat ke idle pasca eksekusi + koordinat GPS/RTK blok tujuan presisi 3D Digital Twin
                 $blockCoords = [
                     'A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0],
                     'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0],
@@ -71,15 +81,31 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $gy = ($isYardZone && !in_array($eq_id, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true))
                     ? round($bc[1] + (($t_row - 1) % 4 - 1.5) * 33.58, 1)
                     : $bc[1];
-                $stmtUpEq = $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?");
+                $stmtUpEq = $pdo->prepare("UPDATE equipment SET status = 'idle', operator_name = ?, current_container = NULL, last_block = ?, gps_x = ?, gps_y = ?, hours_today = hours_today + 0.2, last_updated = NOW() WHERE equipment_id = ?");
                 $stmtUpEq->execute([$op_name, $t_block, $gx, $gy, $eq_id]);
 
-                // 2. Update koordinat fisik kontainer & tutup Work Order terkait agar SSoT selaras
+                // 2. Update koordinat fisik kontainer, restack kolom asal jika berpindah, & tutup Work Order terkait
                 $newStatus = $isRailJob ? 'on_rail' : 'in_yard';
                 $stmtUpCtr = $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = ? WHERE container_number = ?");
                 $stmtUpCtr->execute([$t_block, yard_format_coord($t_bay), yard_format_coord($t_row), yard_format_coord($t_tier), $newStatus, $ctr_num]);
+                if (function_exists('cidp_restack_column_after_pickup')) {
+                    cidp_restack_column_after_pickup($pdo, strtoupper((string)$from_b), max(1, (int)$from_by), max(1, (int)$from_rw), max(1, (int)$from_tr));
+                }
+                if ($t_block === 'REEFER' && function_exists('cidp_reefer_auto_plugin')) {
+                    cidp_reefer_auto_plugin($pdo, $ctr_num, ['source' => "Dispatch VMT {$eq_id} -> Blok REEFER"]);
+                }
+                $stWoTypes = $pdo->prepare("SELECT wo_type FROM work_orders WHERE container_number = ? AND status IN ('QUEUED', 'IN_PROGRESS')");
+                $stWoTypes->execute([$ctr_num]);
+                $activeWoTypes = $stWoTypes->fetchAll(PDO::FETCH_COLUMN);
                 $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND status IN ('QUEUED', 'IN_PROGRESS')")
                     ->execute([$eq_id, $op_name, $ctr_num]);
+                if (function_exists('cidp_advance_truck_after_yard_op')) {
+                    if ($prevCStat === 'in_transit' || in_array('UNLOAD_TRUCK_TO_YARD', $activeWoTypes, true)) {
+                        cidp_advance_truck_after_yard_op($pdo, $ctr_num, 'drop_off');
+                    } elseif (in_array('LOAD_YARD_TO_TRUCK', $activeWoTypes, true)) {
+                        cidp_advance_truck_after_yard_op($pdo, $ctr_num, 'pick_up');
+                    }
+                }
                 if (function_exists('cidp_recompute_container_holds')) {
                     cidp_recompute_container_holds($pdo, $ctr_num);
                 }
@@ -93,6 +119,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 accrue_billing($pdo, $ctr_num, "Alat Berat $job_type ($eq_id)", 'lolo_amount', $fee);
 
                 cidp_invalidate_live_twin_cache();
+                $triggerAlatTwinSync = true;
 
                 $alat_alert = [
                     'type' => 'success',
@@ -115,6 +142,7 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['alat_actio
                 $stmtLog->execute([$eq_id, $op_name, $cur_c]);
 
                 cidp_invalidate_live_twin_cache();
+                $triggerAlatTwinSync = true;
 
                 $alat_alert = [
                     'type' => 'success',
@@ -175,13 +203,11 @@ try {
         if ((int)$chkLoWo->fetchColumn() === 0) {
             $blkLo = strtoupper(trim((string)($loRow['block'] ?: 'A')));
             $rOp   = $block_op_rules[$blkLo] ?? $block_op_rules['A'];
-            $wType = ($loRow['status'] === 'on_rail') ? 'UNLOAD_RAIL_TO_YARD' : 'UNLOAD_TRUCK_TO_YARD';
             $wNo   = 'WO-IN-' . substr(md5($loRow['container_number']), 0, 5) . '-' . rand(10, 99);
             $pdo->prepare("INSERT INTO work_orders (wo_number, container_number, wo_type, priority, from_location, to_block, to_bay, to_row, to_tier, equipment_id, operator_name, status, notes)
-                VALUES (?, ?, ?, 'NORMAL', ?, ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
+                VALUES (?, ?, 'UNLOAD_TRUCK_TO_YARD', 'NORMAL', 'GATE_IN', ?, ?, ?, ?, ?, ?, 'QUEUED', ?)")
                 ->execute([
-                    $wNo, $loRow['container_number'], $wType,
-                    ($loRow['status'] === 'on_rail') ? 'SIDING_KA' : 'GATE_IN',
+                    $wNo, $loRow['container_number'],
                     $blkLo, (int)$loRow['bay'], (int)$loRow['row'], (int)$loRow['tier'],
                     $rOp['equipment_id'], $rOp['operator_name'],
                     "Lift-Off otomatis ke {$blkLo}-B" . str_pad((string)$loRow['bay'], 2, '0', STR_PAD_LEFT) . "-R" . str_pad((string)$loRow['row'], 2, '0', STR_PAD_LEFT) . "-T" . str_pad((string)$loRow['tier'], 2, '0', STR_PAD_LEFT),
@@ -210,6 +236,9 @@ try {
             VALUES (?, ?, 'LOAD_YARD_TO_TRUCK', 'HIGH', ?, 'GATE_OUT', ?, ?, 'QUEUED', ?)")
             ->execute([$wNoLn, $lnRow['container_number'], $fromS, $rOpLn['equipment_id'], $rOpLn['operator_name'], "Lift-On {$lnRow['container_number']} dari {$fromS} ke Chassis " . ($lnRow['pu_plate'] ?: 'Penjemput')]);
     }
+    if (function_exists('cidp_auto_sync_rail_work_orders')) {
+        cidp_auto_sync_rail_work_orders($pdo);
+    }
 } catch (Exception $e) {
     $active_containers = [];
 }
@@ -219,15 +248,27 @@ $total_units = count($equipment_list);
 $operating_units = 0;
 $idle_units = 0;
 $cnt_rs = 0; $cnt_rtg = 0; $cnt_fl = 0; $cnt_tt = 0;
+$sum_hours_today = 0.0;
 foreach ($equipment_list as $eq) {
     if ($eq['status'] === 'operating' || $eq['status'] === 'carrying') $operating_units++;
     else $idle_units++;
+    $sum_hours_today += (float)($eq['hours_today'] ?? 0);
     $et = strtoupper($eq['equipment_type'] ?? '');
     if (strpos($et, 'STACKER') !== false) $cnt_rs++;
     elseif (strpos($et, 'RTG') !== false) $cnt_rtg++;
     elseif (strpos($et, 'FORKLIFT') !== false) $cnt_fl++;
     elseif (strpos($et, 'TRACTOR') !== false) $cnt_tt++;
 }
+$fleet_util_pct = $total_units > 0 ? round(min(100.0, ($sum_hours_today / max(1.0, $total_units * 8.0)) * 100), 1) : 0.0;
+$moves_today_cnt = 0;
+$completed_wo_cnt = 0;
+try {
+    if (isset($pdo)) {
+        $moves_today_cnt = (int)$pdo->query("SELECT COUNT(*) FROM yard_events WHERE DATE(created_at) = CURDATE() AND event_type NOT IN ('RELEASE')")->fetchColumn();
+        $completed_wo_cnt = (int)$pdo->query("SELECT COUNT(*) FROM work_orders WHERE status = 'COMPLETED'")->fetchColumn();
+    }
+} catch (Throwable $e) {}
+$prod_moves_per_hour = $sum_hours_today > 0.05 ? round($moves_today_cnt / $sum_hours_today, 1) : 0.0;
 ?>
 
 <!-- Alert Feedback Pasca Aksi Dispatcher Alat Berat -->
@@ -246,7 +287,7 @@ foreach ($equipment_list as $eq) {
 </div>
 <?php endif; ?>
 
-<div class="space-y-4">
+<div id="alatPageRoot" class="space-y-4" data-trigger-sync="<?= $triggerAlatTwinSync ? '1' : '0' ?>">
 
     <!-- Header & Subtitle (Executive Compact) -->
     <div class="flex flex-col sm:flex-row sm:items-center justify-between gap-2.5 bg-white px-3.5 py-2.5 rounded-xl border border-slate-200/80 shadow-2xs">
@@ -280,12 +321,14 @@ foreach ($equipment_list as $eq) {
     <?php
     $queued_wos = [];
     $wo_cat_counts = ['all' => 0, 'liftoff' => 0, 'lifton' => 0, 'ops' => 0];
+    $alat_active_out_train = '';
     try {
+        $alat_active_out_train = strtoupper(trim((string)($pdo->query("SELECT train_code FROM trains WHERE UPPER(COALESCE(direction,'OUTBOUND')) = 'OUTBOUND' AND LOWER(status) IN ('loading','arrived') ORDER BY (arrival_kind = 'EMPTY') DESC, id ASC LIMIT 1")->fetchColumn() ?: '')));
         $queued_wos = $pdo->query("SELECT w.*, c.flow_direction, c.load_status, c.cargo_type, c.block AS ctr_block, c.shipping_line, c.size_type, c.customs_status, c.do_status,
-                (SELECT COUNT(*) FROM billing_invoices b WHERE b.container_number = w.container_number AND b.payment_status <> 'PAID') AS unpaid_cnt,
-                (SELECT rt.status FROM reefer_telemetry rt WHERE rt.container_number = w.container_number ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status
+                (SELECT COUNT(*) FROM billing_invoices b WHERE UPPER(b.container_number) = UPPER(w.container_number) AND UPPER(COALESCE(b.payment_status,'PENDING')) <> 'PAID') AS unpaid_cnt,
+                (SELECT rt.status FROM reefer_telemetry rt WHERE UPPER(rt.container_number) = UPPER(w.container_number) ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status
             FROM work_orders w
-            LEFT JOIN containers c ON c.container_number = w.container_number
+            LEFT JOIN containers c ON UPPER(c.container_number) = UPPER(w.container_number)
             WHERE w.status IN ('QUEUED','IN_PROGRESS')
             ORDER BY FIELD(w.priority, 'URGENT_CLOSING', 'RED_LANE', 'HIGH', 'NORMAL'), w.id ASC")->fetchAll(PDO::FETCH_ASSOC);
         foreach ($queued_wos as $wq) {
@@ -335,11 +378,23 @@ foreach ($equipment_list as $eq) {
                 <?php endforeach; ?>
             </div>
             <div class="flex flex-wrap items-center gap-1.5">
-                <?php $batchLiftOffCnt = (int)$wo_cat_counts['liftoff'] + (int)$wo_need_slot_cnt; ?>
+                <?php
+                $batchLiftOffCnt = (int)$wo_cat_counts['liftoff'] + (int)$wo_need_slot_cnt;
+                $batchTruckLiftOnCnt = 0;
+                foreach ($queued_wos as $qWoTmp) {
+                    if (($qWoTmp['wo_type'] ?? '') === 'LOAD_YARD_TO_TRUCK') $batchTruckLiftOnCnt++;
+                }
+                ?>
                 <?php if ($batchLiftOffCnt > 0): ?>
-                <button type="button" onclick="runBatchLiftOffWorkOrders(<?= $batchLiftOffCnt ?>, this)" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs transition cursor-pointer inline-flex items-center gap-1.5">
+                <button type="button" onclick="runBatchLiftOffWorkOrders(<?= $batchLiftOffCnt ?>, this, 'LIFTOFF')" class="px-3 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white text-[11px] font-extrabold shadow-xs transition cursor-pointer inline-flex items-center gap-1.5">
                     <i class="fa-solid fa-layer-group"></i>
-                    <span>Jalankan Semua WO Masuk Yard (<?= $batchLiftOffCnt ?>)</span>
+                    <span>Jalankan Semua Lift-Off Yard (<?= $batchLiftOffCnt ?>)</span>
+                </button>
+                <?php endif; ?>
+                <?php if ($batchTruckLiftOnCnt > 0): ?>
+                <button type="button" onclick="runBatchLiftOffWorkOrders(<?= $batchTruckLiftOnCnt ?>, this, 'LIFTON')" class="px-3 py-1 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white text-[11px] font-extrabold shadow-xs transition cursor-pointer inline-flex items-center gap-1.5">
+                    <i class="fa-solid fa-truck-ramp-box"></i>
+                    <span>Muat Semua Lift-On ke Truk Jemput (<?= $batchTruckLiftOnCnt ?>)</span>
                 </button>
                 <?php endif; ?>
                 <span class="px-2.5 py-1 rounded-lg bg-blue-50 text-[#004b87] border border-blue-200 text-[11px] font-extrabold">
@@ -387,8 +442,9 @@ foreach ($equipment_list as $eq) {
                                 : ($wo['priority'] === 'RED_LANE' ? 'bg-amber-100 text-amber-900 border-amber-200'
                                 : ($wo['priority'] === 'HIGH' ? 'bg-indigo-100 text-indigo-800 border-indigo-200' : 'bg-slate-100 text-slate-700 border-slate-200'));
                             $destTxt = $wo['to_block'] . ($wo['to_bay'] ? sprintf('-B%02d-R%02d-T%02d', (int)$wo['to_bay'], (int)$wo['to_row'], (int)$wo['to_tier']) : '');
-            if (($wo['wo_type'] ?? '') === 'LOAD_YARD_TO_RAIL' && !empty($wo['train_code'])) {
-                $destTxt = $wo['train_code'] . ' (Siding Rel)';
+            if (($wo['wo_type'] ?? '') === 'LOAD_YARD_TO_RAIL') {
+                $shownTrain = $alat_active_out_train !== '' ? $alat_active_out_train : ($wo['train_code'] ?: 'KA 2519');
+                $destTxt = $shownTrain . ($alat_active_out_train !== '' ? ' (Track-02 Aktif)' : ' (Track-02 Kosong)');
             }
                             $woRuleBlk = strtoupper(trim((string)($wo['to_block'] ?: '')));
                             if ($woRuleBlk === '' || $woRuleBlk === 'GATE_OUT') {
@@ -400,7 +456,7 @@ foreach ($equipment_list as $eq) {
                             $isLiftOnAny = in_array($wo['wo_type'], ['LOAD_YARD_TO_TRUCK', 'LOAD_YARD_TO_RAIL'], true);
                             $isLiftOnTruck = ($wo['wo_type'] === 'LOAD_YARD_TO_TRUCK');
                             $isFullWo = (($wo['load_status'] ?? 'FULL') === 'FULL');
-                            $sppbOkWo = !$isFullWo || (($wo['customs_status'] ?? '') === 'SPPB_CLEARED');
+                            $sppbOkWo = !$isFullWo || in_array(strtoupper((string)($wo['customs_status'] ?? '')), ['SPPB_CLEARED', 'NPE_ISSUED'], true);
                             $paidOkWo = !$isFullWo || ((int)($wo['unpaid_cnt'] ?? 0) === 0);
                             $isReeferWo = (($wo['cargo_type'] ?? '') === 'reefer' || strtoupper((string)($wo['ctr_block'] ?? '')) === 'REEFER' || strpos(strtoupper((string)($wo['from_location'] ?? '')), 'REEFER') === 0);
                             $reeferPluggedWo = $isLiftOnAny && $isReeferWo && in_array(strtoupper((string)($wo['reefer_plug_status'] ?? '')), ['NORMAL', 'ALARM', 'PLUGGED'], true);
@@ -453,9 +509,14 @@ foreach ($equipment_list as $eq) {
                                         <i class="fa-solid fa-plug-circle-xmark"></i>
                                         <span>Reefer: Cabut Steker 380V &rarr;</span>
                                     </a>
-                                <?php elseif ($blockedLiftOn): ?>
+                            <?php elseif ($blockedLiftOn): ?>
                                     <a href="dashboard.php?page=<?= !$sppbOkWo ? 'customs' : 'billing' ?>&search=<?= urlencode($wo['container_number']) ?>" class="px-3 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[11px] inline-flex items-center gap-1">
                                         <span><?= !$sppbOkWo ? 'Tahap 5: Bea Cukai' : 'Tahap 6: Billing' ?> &rarr;</span>
+                                    </a>
+                                <?php elseif (($wo['wo_type'] ?? '') === 'LOAD_YARD_TO_RAIL' && $alat_active_out_train === ''): ?>
+                                    <a href="dashboard.php?page=intermodal&search=<?= urlencode($wo['container_number']) ?>" class="px-3 py-1.5 rounded-lg bg-indigo-600 hover:bg-indigo-700 text-white font-extrabold text-[11px] inline-flex items-center gap-1" title="Datangkan kereta kosong di Kereta &amp; Manifest sebelum menjalankan WO muat rel">
+                                        <i class="fa-solid fa-train"></i>
+                                        <span>Datangkan KA di Rel &rarr;</span>
                                     </a>
                                 <?php else: ?>
                                     <button type="button" onclick="runQueuedWorkOrder(<?= (int)$wo['id'] ?>, 'qwo_eq_<?= $wIdx ?>', 'qwo_op_<?= $wIdx ?>', this)" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer inline-flex items-center gap-1.5">
@@ -472,15 +533,18 @@ foreach ($equipment_list as $eq) {
         <?php endif; ?>
     </div>
     <script>
-    window.runBatchLiftOffWorkOrders = function(cnt, btn) {
+    window.runBatchLiftOffWorkOrders = function(cnt, btn, woMode = 'ALL') {
+        const isLiftOn = (woMode === 'LIFTON');
         return window.cidpTriggerAction({
-            title: 'Eksekusi Massal Work Order Lift-Off (Masuk Yard)',
-            target: cnt + ' Kontainer Antrean Masuk Yard',
-            message: 'Jalankan seluruh ' + cnt + ' Work Order Lift-Off secara berurutan sesuai SOP (anti-bentrok, tumpuk vertikal Tier 1-4 di Blok Yard, catat tagihan, truk lanjut antre Gate-Out, dan sinkron langsung ke Digital Twin 3D)?',
-            confirmText: 'Ya, Tumpuk Semua ke Yard',
+            title: isLiftOn ? 'Eksekusi Massal Lift-On ke Truk Penjemput' : 'Eksekusi Massal Work Order Lift-Off (Masuk Yard)',
+            target: cnt + (isLiftOn ? ' Kontainer Muat ke Truk Penjemput' : ' Kontainer Antrean Masuk Yard'),
+            message: isLiftOn
+                ? ('Angkat seluruh ' + cnt + ' kontainer dari Lapangan Yard ke atas Chassis Truk Penjemput (otomatis restack/turunkan tier di atasnya & arahkan truk ke antrean Gate-Out)?')
+                : ('Jalankan seluruh ' + cnt + ' Work Order Lift-Off secara berurutan sesuai SOP (anti-bentrok, tumpuk vertikal Tier 1-4 di Blok Yard, catat tagihan, truk lanjut antre Gate-Out, dan sinkron langsung ke Digital Twin 3D)?'),
+            confirmText: isLiftOn ? 'Ya, Muat Semua ke Truk' : 'Ya, Tumpuk Semua ke Yard',
             cancelText: 'Batal',
             btn: btn,
-            payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt) }
+            payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt), wo_mode: woMode }
         });
     };
     window.runQueuedWorkOrder = function(woId, eqSelId, opInpId, btn) {
@@ -494,20 +558,6 @@ foreach ($equipment_list as $eq) {
             cancelText: 'Tidak',
             btn: btn,
             payload: { action: 'execute_work_order', wo_id: woId, equipment_id: eq, operator_name: op }
-        });
-    };
-    window.filterAlatWorkOrders = function(cat) {
-        const useCat = cat || 'all';
-        document.querySelectorAll('.alat-wo-tab-btn').forEach(btn => {
-            const act = (btn.dataset.woTab === useCat);
-            btn.className = 'alat-wo-tab-btn px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer flex items-center gap-1 ' + (act ? 'bg-[#004b87] text-white border-[#004b87]' : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50');
-            const badge = btn.querySelector('span:last-child');
-            if (badge) {
-                badge.className = 'px-1.5 py-0.2 rounded-full text-[9.5px] font-mono ' + (act ? 'bg-amber-400 text-slate-950' : 'bg-slate-100 text-slate-700');
-            }
-        });
-        document.querySelectorAll('#alatUnifiedWoTable tbody tr.alat-wo-row').forEach(tr => {
-            tr.classList.toggle('hidden', useCat !== 'all' && tr.dataset.woCat !== useCat);
         });
     };
     </script>
@@ -542,8 +592,8 @@ foreach ($equipment_list as $eq) {
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-indigo-300 transition">
             <div>
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Rata-Rata Utilisasi</p>
-                <h3 class="text-[13.5px] font-extrabold text-indigo-600 tracking-tight leading-tight mt-0.5">82.5%</h3>
-                <div class="text-[9px] text-emerald-600 font-medium"><i class="fa-solid fa-arrow-trend-up mr-1"></i>Sangat Efisien</div>
+                <h3 class="text-[13.5px] font-extrabold text-indigo-600 tracking-tight leading-tight mt-0.5"><?= number_format($fleet_util_pct, 1, '.', '') ?>%</h3>
+                <div class="text-[9px] text-emerald-600 font-medium"><i class="fa-solid fa-clock mr-1"></i><?= number_format($sum_hours_today, 1, '.', '') ?> Jam Operasi Hari Ini</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center text-xs">
                 <i class="fa-solid fa-chart-line"></i>
@@ -553,8 +603,8 @@ foreach ($equipment_list as $eq) {
         <div class="bg-white rounded-xl p-2.5 border border-slate-200/80 shadow-2xs flex items-center justify-between hover:border-emerald-300 transition">
             <div>
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Produktivitas Gerakan</p>
-                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight mt-0.5">24.2 <span class="text-[10px] font-medium text-slate-400">M/Jam</span></h3>
-                <div class="text-[9px] text-blue-600 font-medium">Siklus Lift-Off/On</div>
+                <h3 class="text-[13.5px] font-extrabold text-emerald-600 tracking-tight leading-tight mt-0.5"><?= number_format($prod_moves_per_hour, 1, '.', '') ?> <span class="text-[10px] font-medium text-slate-400">M/Jam</span></h3>
+                <div class="text-[9px] text-blue-600 font-medium"><?= $moves_today_cnt ?> Event Hari Ini &bull; <?= $completed_wo_cnt ?> WO Selesai</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-xs">
                 <i class="fa-solid fa-gauge-high"></i>
@@ -970,10 +1020,34 @@ foreach ($equipment_list as $eq) {
 </div>
 
 <script>
-let currentAlatCategory = 'ALL';
+window._cidpAlatSync = window._cidpAlatSync || {
+    woTab: <?= json_encode($init_alat_tab) ?>,
+    fleetCategory: 'ALL',
+    knownSig: '',
+    refreshing: false,
+    started: false
+};
+let currentAlatCategory = window._cidpAlatSync.fleetCategory || 'ALL';
+
+window.filterAlatWorkOrders = function(cat) {
+    const useCat = cat || 'all';
+    if (window._cidpAlatSync) window._cidpAlatSync.woTab = useCat;
+    document.querySelectorAll('.alat-wo-tab-btn').forEach(btn => {
+        const act = (btn.dataset.woTab === useCat);
+        btn.className = 'alat-wo-tab-btn px-2.5 py-1 rounded-lg font-extrabold border transition cursor-pointer flex items-center gap-1 ' + (act ? 'bg-[#004b87] text-white border-[#004b87]' : 'bg-white text-slate-700 border-slate-200 hover:bg-blue-50');
+        const badge = btn.querySelector('span:last-child');
+        if (badge) {
+            badge.className = 'px-1.5 py-0.2 rounded-full text-[9.5px] font-mono ' + (act ? 'bg-amber-400 text-slate-950' : 'bg-slate-100 text-slate-700');
+        }
+    });
+    document.querySelectorAll('#alatUnifiedWoTable tbody tr.alat-wo-row').forEach(tr => {
+        tr.classList.toggle('hidden', useCat !== 'all' && tr.dataset.woCat !== useCat);
+    });
+};
 
 function filterAlatFleet(cat) {
     currentAlatCategory = cat || 'ALL';
+    if (window._cidpAlatSync) window._cidpAlatSync.fleetCategory = currentAlatCategory;
     document.querySelectorAll('.alat-flt-btn').forEach(btn => {
         const active = btn.id === ('fltAlat_' + currentAlatCategory);
         btn.className = active
@@ -1037,6 +1111,9 @@ window.saveAlatBlockRule = async function(blkCode, eqSelId, opInpId, btn) {
         if (window.ALAT_BLOCK_OP_RULES) {
             window.ALAT_BLOCK_OP_RULES[blkCode] = Object.assign({}, window.ALAT_BLOCK_OP_RULES[blkCode] || {}, { equipment_id: eq, operator_name: op });
         }
+        if (typeof window.cidpNotifyTwinSync === 'function') {
+            window.cidpNotifyTwinSync('alat_block_rule_saved');
+        }
         if (window.cidpToast) window.cidpToast('Aturan Blok Tersimpan', data.message, 'success');
     } catch (e) {
         if (window.cidpToast) window.cidpToast('Gagal Simpan', e.message, 'error');
@@ -1051,4 +1128,89 @@ window.addEventListener('click', function(e) {
         closeJobModal();
     }
 });
+
+function checkAlatPostTrigger() {
+    const root = document.getElementById('alatPageRoot');
+    if (root && root.getAttribute('data-trigger-sync') === '1' && typeof window.cidpNotifyTwinSync === 'function') {
+        root.setAttribute('data-trigger-sync', '0');
+        window.cidpNotifyTwinSync('alat_post_action');
+    }
+}
+
+async function refreshAlatSilent() {
+    const st = window._cidpAlatSync;
+    if (!st || st.refreshing || !document.getElementById('alatPageRoot')) return;
+    st.refreshing = true;
+    try {
+        const res = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok && typeof window.cidpApplyHtmlSnapshot === 'function') {
+            const htmlTxt = await res.text();
+            window.cidpApplyHtmlSnapshot(htmlTxt, { silentToast: true });
+        }
+    } catch (e) {
+        console.warn('Alat live sync refresh skipped:', e);
+    } finally {
+        st.refreshing = false;
+    }
+}
+
+window.cidpOnSoftRefresh = function() {
+    if (!document.getElementById('alatPageRoot')) return;
+    checkAlatPostTrigger();
+    const st = window._cidpAlatSync || {};
+    if (st.woTab && typeof window.filterAlatWorkOrders === 'function') {
+        window.filterAlatWorkOrders(st.woTab);
+    }
+    if (st.fleetCategory) {
+        filterAlatFleet(st.fleetCategory);
+    }
+};
+
+(function initAlatLiveSync() {
+    checkAlatPostTrigger();
+    const st = window._cidpAlatSync;
+    if (!st || st.started) return;
+    st.started = true;
+
+    async function pollDbSig(triggerRefresh) {
+        if (document.hidden || !document.getElementById('alatPageRoot')) return;
+        const jModal = document.getElementById('jobModal');
+        if (jModal && !jModal.classList.contains('hidden')) return;
+        try {
+            const url = 'api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(st.knownSig || '');
+            const r = await fetch(url, { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+            if (!r.ok) return;
+            const d = await r.json();
+            const liveSig = d ? (d.db_signature || (d.system && d.system.db_signature) || '') : '';
+            if (liveSig) {
+                if (!st.knownSig) {
+                    st.knownSig = liveSig;
+                } else if (triggerRefresh && !d.unchanged && liveSig !== st.knownSig) {
+                    st.knownSig = liveSig;
+                    await refreshAlatSilent();
+                }
+            }
+        } catch (e) {}
+    }
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('cidp_twin_sync');
+            bc.onmessage = () => { refreshAlatSilent(); };
+        }
+    } catch (e) {}
+
+    window.addEventListener('storage', function(ev) {
+        if (ev && ev.key === 'cidp_twin_sync_pulse') {
+            refreshAlatSilent();
+        }
+    });
+
+    pollDbSig(false);
+    setInterval(() => pollDbSig(true), 3500);
+})();
 </script>

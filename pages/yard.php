@@ -14,21 +14,21 @@ $yard_info = [
     'status' => 'Matriks YMS Real-Time & RTK Terintegrasi'
 ];
 
-// Data KPI Yard Lapangan 16.5 Ha (Blok A-E, kapasitas desain 12.500 TEU)
+// KPI Ringkas Yard Lapangan (dihitung nyata dari SSoT MySQL & Matriks CY)
 $yard_kpis = [
     [
-        'label' => 'Kapasitas Yard',
-        'val' => '12.500',
-        'unit' => 'TEUs',
-        'sub' => 'Yard 16.5 Hektar',
+        'label' => 'Kapasitas Matriks CY',
+        'val' => '1.024',
+        'unit' => 'Slot CY',
+        'sub' => '8 Blok Penumpukan',
         'icon' => 'fa-cubes-stacked',
         'color' => 'blue'
     ],
     [
-        'label' => 'Okupansi Yard',
-        'val' => '68,4%',
-        'unit' => '(10.260 TEUs)',
-        'sub' => 'Batas Max 75%',
+        'label' => 'Okupansi Yard Aktif',
+        'val' => '0,0%',
+        'unit' => '(0 Slot / 0 TEUs)',
+        'sub' => 'Real-Time SSoT',
         'icon' => 'fa-chart-pie',
         'color' => 'emerald'
     ],
@@ -60,11 +60,13 @@ $yard_kpis = [
 
 require_once __DIR__ . '/../connection.php';
 require_once __DIR__ . '/../api/preadvice_helper.php';
+require_once __DIR__ . '/../api/dryport_flow_engine.php';
 require_once __DIR__ . '/../api/twin_state_helper.php';
 if (isset($pdo) && $pdo instanceof PDO) { ensure_integration_schema($pdo); }
 
 // Handle Form Aksi POST (Relokasi Kontainer / VMT Dispatch)
 $yard_alert = null;
+$triggerYardTwinSync = false;
 if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_action'])) {
     if ($_POST['yard_action'] === 'relocate_container') {
         $ctr_num   = strtoupper(trim($_POST['container_number'] ?? ''));
@@ -95,26 +97,40 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
                 $from_row   = yard_format_coord($oldPos['row'] ?? 1);
                 $from_tier  = yard_format_coord($oldPos['tier'] ?? 1);
 
-                // Update posisi baru di containers (canonical zero-padded coordinates)
+                // Update posisi baru di containers & restack kolom asal jika perlu
                 $stmtUp = $pdo->prepare("UPDATE containers SET block = ?, bay = ?, `row` = ?, tier = ?, status = 'in_yard' WHERE container_number = ?");
                 $stmtUp->execute([$val['block'], $val['bay'], $val['row'], $val['tier'], $ctr_num]);
+                if (function_exists('cidp_restack_column_after_pickup')) {
+                    cidp_restack_column_after_pickup($pdo, strtoupper($from_block), max(1, (int)$from_bay), max(1, (int)$from_row), max(1, (int)$from_tier));
+                }
+                if (strtoupper((string)$val['block']) === 'REEFER' && function_exists('cidp_reefer_auto_plugin')) {
+                    cidp_reefer_auto_plugin($pdo, $ctr_num, ['source' => "Relokasi VMT {$equip_id} -> Blok REEFER"]);
+                } elseif (strtoupper((string)$val['block']) === 'CFS' && function_exists('cidp_cfs_assign_free_ramp_auto')) {
+                    cidp_cfs_assign_free_ramp_auto($pdo, ['container_number' => $ctr_num, 'job_type' => 'STRIPPING', 'source' => "Relokasi VMT {$equip_id} -> CFS"]);
+                } elseif (strtoupper((string)$val['block']) === 'D' && function_exists('cidp_mark_block_d_rail_buffer')) {
+                    cidp_mark_block_d_rail_buffer($pdo, $ctr_num);
+                }
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $ctr_num);
+                }
 
                 // Catat ke yard_events
                 $stmtEv = $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier, to_block, to_bay, to_row, to_tier, operator_name, notes, created_at) VALUES ('RELOCATION', ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW())");
                 $stmtEv->execute([$ctr_num, $equip_id, $from_block, $from_bay, $from_row, $from_tier, $val['block'], $val['bay'], $val['row'], $val['tier'], $operator, "Relokasi VMT oleh $equip_id ke {$val['code']}"]);
 
-                // Update equipment status, GPS presisi 3D, tutup Work Order shifting/inspeksi, & billing
+                // Update equipment status ke idle, GPS presisi 3D, tutup Work Order shifting/inspeksi, & billing
                 $yCenters = ['A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0], 'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0], 'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0]];
                 $yc = $yCenters[$val['block']] ?? [490.0, 250.0];
                 $ygx = round($yc[0] + (((int)$val['bay'] - 1) % 3 - 1) * 51.18, 1);
                 $ygy = in_array($equip_id, ['RTG-02', 'RTG-03', 'RTG-04', 'RTG-05'], true) ? $yc[1] : round($yc[1] + (((int)$val['row'] - 1) % 4 - 1.5) * 33.58, 1);
-                $stmtEq = $pdo->prepare("UPDATE equipment SET current_container = NULL, operator_name = ?, last_block = ?, gps_x = ?, gps_y = ?, status = 'operating', last_updated = NOW() WHERE equipment_id = ?");
+                $stmtEq = $pdo->prepare("UPDATE equipment SET current_container = NULL, operator_name = ?, last_block = ?, gps_x = ?, gps_y = ?, status = 'idle', hours_today = hours_today + 0.1, last_updated = NOW() WHERE equipment_id = ?");
                 $stmtEq->execute([$operator, $val['block'], $ygx, $ygy, $equip_id]);
                 $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, completed_at = NOW() WHERE container_number = ? AND wo_type IN ('SHIFTING_YARD', 'MOVE_TO_INSPECTION', 'MOVE_TO_REPAIR') AND status IN ('QUEUED', 'IN_PROGRESS')")
                     ->execute([$equip_id, $operator, $ctr_num]);
                 accrue_billing($pdo, $ctr_num, "Relokasi Yard ($from_block -> {$val['block']})", 'lolo_amount', 200000);
 
                 cidp_invalidate_live_twin_cache();
+                $triggerYardTwinSync = true;
 
                 $warnNote = !empty($val['gravity_warning']) ? (' <br><span class="text-amber-700 font-semibold">' . htmlspecialchars($val['gravity_warning']) . '</span>') : '';
                 $yard_alert = [
@@ -129,38 +145,8 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['yard_actio
     }
 }
 
-// Dataset Sampel Kontainer Lapangan di Blok A, B, C, D, E & Reefer (Fallback)
-$yard_containers = [
-    // Blok A: Laden Ekspor (Navy Blue)
-    ['id' => 'MSKU9821458', 'iso' => '45G1 (40ft HC)', 'tipe' => 'laden_exp', 'blok' => 'A', 'bay' => 1, 'row' => 1, 'tier' => 1, 'berat' => '28.450 kg', 'line' => 'Maersk Line', 'pod' => 'Rotterdam (NLRTM)', 'dwell' => '1 hari', 'pabean' => 'Jalur Hijau (NPE)', 'seal' => 'ML-ID99214', 'rtk' => 'RS-01 (1.2cm)'],
-    ['id' => 'MSKU3412901', 'iso' => '45G1 (40ft HC)', 'tipe' => 'laden_exp', 'blok' => 'A', 'bay' => 1, 'row' => 1, 'tier' => 2, 'berat' => '24.120 kg', 'line' => 'Maersk Line', 'pod' => 'Hamburg (DEHAM)', 'dwell' => '2 hari', 'pabean' => 'Jalur Hijau (NPE)', 'seal' => 'ML-ID88210', 'rtk' => 'RS-01 (1.1cm)'],
-    ['id' => 'CMAU7712390', 'iso' => '42G1 (40ft GP)', 'tipe' => 'laden_exp', 'blok' => 'A', 'bay' => 1, 'row' => 2, 'tier' => 1, 'berat' => '26.800 kg', 'line' => 'CMA CGM', 'pod' => 'Le Havre (FRLEH)', 'dwell' => '1 hari', 'pabean' => 'Jalur Hijau (NPE)', 'seal' => 'CMA-77129', 'rtk' => 'RS-01 (1.4cm)'],
-    ['id' => 'CMAU8834120', 'iso' => '42G1 (40ft GP)', 'tipe' => 'laden_exp', 'blok' => 'A', 'bay' => 1, 'row' => 2, 'tier' => 2, 'berat' => '21.400 kg', 'line' => 'CMA CGM', 'pod' => 'Antwerp (BEANR)', 'dwell' => '3 hari', 'pabean' => 'Jalur Hijau (NPE)', 'seal' => 'CMA-99412', 'rtk' => 'RS-01 (1.0cm)'],
-    ['id' => 'SUDU4421098', 'iso' => '45G1 (40ft HC)', 'tipe' => 'laden_exp', 'blok' => 'A', 'bay' => 1, 'row' => 3, 'tier' => 1, 'berat' => '29.100 kg', 'line' => 'Hamburg Süd', 'pod' => 'Santos (BRSSZ)', 'dwell' => '2 hari', 'pabean' => 'Jalur Hijau (NPE)', 'seal' => 'HS-44210', 'rtk' => 'RS-02 (0.9cm)'],
-
-    // Blok B: Laden Impor (Sky Blue)
-    ['id' => 'ONEU6612984', 'iso' => '45G1 (40ft HC)', 'tipe' => 'laden_imp', 'blok' => 'B', 'bay' => 3, 'row' => 1, 'tier' => 1, 'berat' => '27.900 kg', 'line' => 'ONE Network', 'pod' => 'Cikarang (IDCBI)', 'dwell' => '2 hari', 'pabean' => 'SPPB Terbit', 'seal' => 'ONE-99214', 'rtk' => 'RS-02 (1.1cm)'],
-    ['id' => 'ONEU7719023', 'iso' => '45G1 (40ft HC)', 'tipe' => 'laden_imp', 'blok' => 'B', 'bay' => 3, 'row' => 1, 'tier' => 2, 'berat' => '22.300 kg', 'line' => 'ONE Network', 'pod' => 'Cikarang (IDCBI)', 'dwell' => '3 hari', 'pabean' => 'SPPB Terbit', 'seal' => 'ONE-88129', 'rtk' => 'RS-02 (1.3cm)'],
-    ['id' => 'HLCU9912041', 'iso' => '42G1 (40ft GP)', 'tipe' => 'laden_imp', 'blok' => 'B', 'bay' => 3, 'row' => 2, 'tier' => 1, 'berat' => '28.500 kg', 'line' => 'Hapag-Lloyd', 'pod' => 'Cikarang (IDCBI)', 'dwell' => '1 hari', 'pabean' => 'SPPB Terbit', 'seal' => 'HL-99120', 'rtk' => 'RS-03 (1.2cm)'],
-    ['id' => 'HLCU1190234', 'iso' => '42G1 (40ft GP)', 'tipe' => 'laden_imp', 'blok' => 'B', 'bay' => 3, 'row' => 2, 'tier' => 2, 'berat' => '19.800 kg', 'line' => 'Hapag-Lloyd', 'pod' => 'Cikarang (IDCBI)', 'dwell' => '4 hari', 'pabean' => 'Jalur Merah (Behandle)', 'seal' => 'JT701-E-SEAL', 'rtk' => 'RS-03 (1.4cm)'],
-
-    // Blok C: Domestik (Emerald Green)
-    ['id' => 'SPNU2019482', 'iso' => '22G1 (20ft GP)', 'tipe' => 'domestic', 'blok' => 'C', 'bay' => 5, 'row' => 1, 'tier' => 1, 'berat' => '18.400 kg', 'line' => 'Spil Logistics', 'pod' => 'Surabaya (IDSUB)', 'dwell' => '2 hari', 'pabean' => 'Domestik Bebas Pabean', 'seal' => 'SPIL-00214', 'rtk' => 'RS-04 (1.1cm)'],
-    ['id' => 'SPNU2088192', 'iso' => '22G1 (20ft GP)', 'tipe' => 'domestic', 'blok' => 'C', 'bay' => 5, 'row' => 1, 'tier' => 2, 'berat' => '14.200 kg', 'line' => 'Spil Logistics', 'pod' => 'Semarang (IDSRG)', 'dwell' => '1 hari', 'pabean' => 'Domestik Bebas Pabean', 'seal' => 'SPIL-00891', 'rtk' => 'RS-04 (0.8cm)'],
-    ['id' => 'MRKU2219401', 'iso' => '22G1 (20ft GP)', 'tipe' => 'domestic', 'blok' => 'C', 'bay' => 5, 'row' => 2, 'tier' => 1, 'berat' => '20.100 kg', 'line' => 'Meratus Line', 'pod' => 'Makassar (IDMAK)', 'dwell' => '3 hari', 'pabean' => 'Domestik Bebas Pabean', 'seal' => 'MRT-77219', 'rtk' => 'RS-04 (1.2cm)'],
-
-    // Blok D: Buffer Siding KA (Purple)
-    ['id' => 'TEMU4491024', 'iso' => '45G1 (40ft HC)', 'tipe' => 'buffer_rail', 'blok' => 'D', 'bay' => 7, 'row' => 1, 'tier' => 1, 'berat' => '27.400 kg', 'line' => 'KAI Logistik', 'pod' => 'Priok Siding Track 1', 'dwell' => '6 jam', 'pabean' => 'Manifest KA Disetujui', 'seal' => 'KAI-88190', 'rtk' => 'RS-05 (1.0cm)'],
-    ['id' => 'TEMU8819402', 'iso' => '45G1 (40ft HC)', 'tipe' => 'buffer_rail', 'blok' => 'D', 'bay' => 7, 'row' => 1, 'tier' => 2, 'berat' => '23.600 kg', 'line' => 'KAI Logistik', 'pod' => 'Priok Siding Track 1', 'dwell' => '4 jam', 'pabean' => 'Manifest KA Disetujui', 'seal' => 'KAI-77218', 'rtk' => 'RS-05 (0.9cm)'],
-
-    // Blok E: Dangerous Goods (Hazard Red)
-    ['id' => 'DGNU9921401', 'iso' => '22T1 (Tank DG)', 'tipe' => 'dg_hazard', 'blok' => 'E', 'bay' => 9, 'row' => 1, 'tier' => 1, 'berat' => '24.000 kg', 'line' => 'Bertschi Global', 'pod' => 'Cikarang DG Storage', 'dwell' => '1 hari', 'pabean' => 'IMO Class 3 Flammable', 'seal' => 'DG-SEAL-01', 'rtk' => 'RS-06 (1.1cm)'],
-
-    // Reefer Yard: Cold Chain (Cyan)
-    ['id' => 'MNBU9920194', 'iso' => '45R1 (40ft Reefer)', 'tipe' => 'reefer', 'blok' => 'Reefer', 'bay' => 11, 'row' => 1, 'tier' => 1, 'berat' => '29.300 kg', 'line' => 'Maersk Reefer', 'pod' => 'Cold Storage Cikarang', 'dwell' => '2 hari', 'pabean' => 'Suhu -20°C (Plugged In)', 'seal' => 'RF-99210-TEMP', 'rtk' => 'RS-06 (0.8cm)']
-];
-
 // Sinkronisasi Data Nyata dari Basis Data MySQL (containers)
+$yard_containers = [];
 $db_all_containers = [];
 $yard_initial_twin = [];
 if (isset($pdo)) {
@@ -170,85 +156,90 @@ if (isset($pdo)) {
         $db_all_containers = $rawYard;
         $validCyBlocks = array_values(array_diff(array_keys(yard_block_catalog()), ['CFS']));
 
-        if (true || !empty($rawYard)) {
-            $yard_containers = [];
-            $live_mapped = [];
-            foreach ($rawYard as $c) {
-                $blkRaw = !empty($c['block']) ? strtoupper(trim($c['block'])) : '';
-                if ($blkRaw === 'RAIL') $blkRaw = 'D';
-                // Kecualikan kontainer yang sedang di GATE/OUTSIDE/CFS agar tidak menumpuk palsu ke Blok A
-                if ($blkRaw === '' || !in_array($blkRaw, $validCyBlocks, true)) {
-                    continue;
-                }
-
-                $cargoType = strtolower(trim($c['cargo_type'] ?? 'dry'));
-                $blk = $blkRaw;
-
-                if ($blk === 'REEFER' || $cargoType === 'reefer') {
-                    $tipe = 'reefer';
-                } elseif ($blk === 'DG' || $blk === 'E' || $cargoType === 'dg') {
-                    $tipe = 'dg_hazard';
-                } elseif ($blk === 'B') {
-                    $tipe = 'laden_imp';
-                } elseif ($blk === 'C' || $blk === 'EMPTY') {
-                    $tipe = 'domestic';
-                } elseif ($blk === 'D') {
-                    $tipe = 'buffer_rail';
-                } else {
-                    $tipe = 'laden_exp';
-                }
-
-                $grossKg = (float)($c['gross_weight_kg'] ?? 24000);
-                $cornerLoadKn = round(($grossKg * 9.81 / 4) / 1000, 1);
-                $tierNum = max(1, (int)($c['tier'] ?? 1));
-
-                $live_mapped[] = [
-                    'id'               => $c['container_number'],
-                    'iso'              => $c['iso_code'] ? ($c['iso_code'] . ' (' . ($c['size_type'] ?? '40ft') . ')') : '42G1 (40ft GP)',
-                    'tipe'             => $tipe,
-                    'blok'             => $blk,
-                    'bay'              => max(1, (int)($c['bay'] ?? 1)),
-                    'row'              => max(1, (int)($c['row'] ?? 1)),
-                    'tier'             => $tierNum,
-                    'berat'            => number_format($grossKg, 0, ',', '.') . ' kg',
-                    'gross_kg'         => $grossKg,
-                    'point_load'       => $cornerLoadKn . ' kN / corner',
-                    'pavement_status'  => 'PQC 800 kN/m² (Aman)',
-                    'stability_factor' => ($grossKg >= 22000 ? 'SF 3.1 (>1.5 BMKG)' : 'SF 2.4 (>1.5 BMKG)'),
-                    'layer_type'       => ($tierNum === 1 ? 'Tier 1 (Heavy Base Foundation)' : ($tierNum === 2 ? 'Tier 2 (Intermediate)' : 'Tier ' . $tierNum . ' (Top Layer)')),
-                    'line'             => !empty($c['owner_company']) ? $c['owner_company'] : 'Shipping Carrier',
-                    'pod'              => ($blk === 'B' ? 'Cikarang (IDCBI)' : ($blk === 'C' ? 'Surabaya (IDSUB)' : 'Rotterdam (NLRTM)')),
-                    'dwell'            => '2 hari 6 jam',
-                    'pabean'           => ($c['customs_status'] === 'SPPB_CLEARED' ? 'SPPB Terbit (Hijau)' : (in_array($c['customs_status'], ['RED_LANE', 'RED_LANE_CHECK', 'DOC_HOLD', 'VGM_HOLD'], true) ? 'Hold / Jalur Merah' : 'Pemeriksaan Pabean')),
-                    'customs_status'   => $c['customs_status'] ?? 'PENDING',
-                    'seal'             => !empty($c['seal_number']) ? $c['seal_number'] : 'SEAL-OK',
-                    'rtk'              => 'RS-01 (Akurasi 1.2cm)',
-                    'is_live_db'       => true
-                ];
+        $live_mapped = [];
+        foreach ($rawYard as $c) {
+            $blkRaw = !empty($c['block']) ? strtoupper(trim($c['block'])) : '';
+            if ($blkRaw === 'RAIL') $blkRaw = 'D';
+            // Kecualikan kontainer yang sedang di GATE/OUTSIDE/CFS agar tidak menumpuk palsu ke Blok A
+            if ($blkRaw === '' || !in_array($blkRaw, $validCyBlocks, true)) {
+                continue;
             }
-            if (true || !empty($live_mapped)) {
-                $yard_containers = $live_mapped;
-                $__teu = 0; foreach ($yard_containers as $__yc) { $__teu += (strpos($__yc['iso'] ?? '', '22') === 0 ? 1 : 2); }
-                $yard_kpis[1]['val'] = number_format(round(($__teu / 12500) * 100, 2), 2, ',', '.') . '%';
-                $yard_kpis[1]['unit'] = '(' . $__teu . ' TEUs)';
 
-                // SSoT KPI dinamis: CRP Reshuffle Ratio, Rata-rata Dwell Time & Armada MHE dari MySQL
-                try {
-                    $evTot = max(1, (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn());
-                    $evReloc = (int)$pdo->query("SELECT COUNT(*) FROM yard_events WHERE event_type IN ('RELOCATION','CRP_RESHUFFLE')")->fetchColumn();
-                    $crpPct = round(($evReloc / $evTot) * 100, 1);
-                    $yard_kpis[2]['val'] = number_format($crpPct, 1, ',', '.') . '%';
+            $cargoType = strtolower(trim($c['cargo_type'] ?? 'dry'));
+            $blk = $blkRaw;
 
-                    $avgH = $pdo->query("SELECT AVG(TIMESTAMPDIFF(HOUR, gate_in_time, NOW())) FROM containers WHERE status IN ('in_yard','in_transit') AND gate_in_time IS NOT NULL")->fetchColumn();
-                    $avgD = ($avgH !== false && $avgH !== null) ? max(0.2, round(((float)$avgH) / 24.0, 1)) : 0.0;
-                    $yard_kpis[3]['val'] = count($yard_containers) > 0 ? number_format($avgD, 1, ',', '.') : '0,0';
-
-                    $eqAct = (int)$pdo->query("SELECT COUNT(*) FROM equipment WHERE status <> 'maintenance'")->fetchColumn();
-                    $yard_kpis[4]['val'] = (string)$eqAct;
-                } catch (Throwable $e) {}
+            if ($blk === 'REEFER' || $cargoType === 'reefer') {
+                $tipe = 'reefer';
+            } elseif ($blk === 'DG' || $blk === 'E' || $cargoType === 'dg') {
+                $tipe = 'dg_hazard';
+            } elseif ($blk === 'B') {
+                $tipe = 'laden_imp';
+            } elseif ($blk === 'C' || $blk === 'EMPTY') {
+                $tipe = 'domestic';
+            } elseif ($blk === 'D') {
+                $tipe = 'buffer_rail';
+            } else {
+                $tipe = 'laden_exp';
             }
+
+            $grossKg = (float)($c['gross_weight_kg'] ?? 24000);
+            $cornerLoadKn = round(($grossKg * 9.81 / 4) / 1000, 1);
+            $tierNum = max(1, (int)($c['tier'] ?? 1));
+            $ginTs = !empty($c['gate_in_time']) ? strtotime($c['gate_in_time']) : (!empty($c['created_at']) ? strtotime($c['created_at']) : time());
+            $dwellHours = max(0, (int)round((time() - $ginTs) / 3600));
+            $dDays = (int)floor($dwellHours / 24);
+            $dRem  = $dwellHours % 24;
+            $dwellStr = ($dwellHours === 0) ? '< 1j' : (($dDays > 0 ? "{$dDays}h " : "") . "{$dRem}j");
+
+            $live_mapped[] = [
+                'id'               => $c['container_number'],
+                'iso'              => $c['iso_code'] ? ($c['iso_code'] . ' (' . ($c['size_type'] ?? '40ft') . ')') : '42G1 (40ft GP)',
+                'tipe'             => $tipe,
+                'blok'             => $blk,
+                'bay'              => max(1, (int)($c['bay'] ?? 1)),
+                'row'              => max(1, (int)($c['row'] ?? 1)),
+                'tier'             => $tierNum,
+                'berat'            => number_format($grossKg, 0, ',', '.') . ' kg',
+                'gross_kg'         => $grossKg,
+                'point_load'       => $cornerLoadKn . ' kN / corner',
+                'pavement_status'  => 'PQC 800 kN/m² (Aman)',
+                'stability_factor' => ($grossKg >= 22000 ? 'SF 3.1 (>1.5 BMKG)' : 'SF 2.4 (>1.5 BMKG)'),
+                'layer_type'       => ($tierNum === 1 ? 'Tier 1 (Heavy Base Foundation)' : ($tierNum === 2 ? 'Tier 2 (Intermediate)' : 'Tier ' . $tierNum . ' (Top Layer)')),
+                'line'             => !empty($c['owner_company']) ? $c['owner_company'] : 'Shipping Carrier',
+                'pod'              => ($blk === 'B' ? 'Cikarang (IDCBI)' : ($blk === 'C' ? 'Surabaya (IDSUB)' : 'Tg. Priok / Ekspor')),
+                'dwell'            => $dwellStr,
+                'pabean'           => (in_array(strtoupper((string)($c['customs_status'] ?? '')), ['SPPB_CLEARED', 'NPE_ISSUED'], true) ? 'Clearence Terbit (Hijau)' : (in_array(strtoupper((string)($c['customs_status'] ?? '')), ['RED_LANE', 'RED_LANE_CHECK', 'DOC_HOLD', 'VGM_HOLD'], true) ? 'Hold / Jalur Merah' : 'Pemeriksaan Pabean')),
+                'customs_status'   => $c['customs_status'] ?? 'PENDING',
+                'seal'             => !empty($c['seal_number']) ? $c['seal_number'] : '-',
+                'rtk'              => ($yard_block_op_rules[$blk]['equipment_id'] ?? 'RS-01') . ' (Akurasi 1.2cm)',
+                'is_live_db'       => true
+            ];
         }
+        $yard_containers = $live_mapped;
         $yard_initial_twin = get_live_twin_state($pdo, true);
+        $__initYm = $yard_initial_twin['physical']['yard_matrix_stats'] ?? [];
+        $__totSlotsKpi = (int)($__initYm['total_slots'] ?? 1024);
+        $__occSlotsKpi = (int)($__initYm['occupied_yard_slots'] ?? count($yard_containers));
+        $__teuKpi      = (int)($__initYm['teus_in_yard'] ?? 0);
+        $__pctKpi      = (float)($__initYm['occupancy_pct'] ?? ($__totSlotsKpi > 0 ? round(($__occSlotsKpi / $__totSlotsKpi) * 100, 1) : 0.0));
+        $yard_kpis[0]['val']  = number_format($__totSlotsKpi, 0, ',', '.');
+        $yard_kpis[1]['val']  = number_format($__pctKpi, 1, ',', '.') . '%';
+        $yard_kpis[1]['unit'] = "({$__occSlotsKpi} Slot / {$__teuKpi} TEUs)";
+
+        // SSoT KPI dinamis: CRP Reshuffle Ratio, Rata-rata Dwell Time & Armada MHE dari MySQL
+        try {
+            $evTot = max(1, (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn());
+            $evReloc = (int)$pdo->query("SELECT COUNT(*) FROM yard_events WHERE event_type IN ('RELOCATION','CRP_RESHUFFLE')")->fetchColumn();
+            $crpPct = round(($evReloc / $evTot) * 100, 1);
+            $yard_kpis[2]['val'] = number_format($crpPct, 1, ',', '.') . '%';
+
+            $avgH = $pdo->query("SELECT AVG(TIMESTAMPDIFF(HOUR, gate_in_time, NOW())) FROM containers WHERE status IN ('in_yard','in_transit') AND gate_in_time IS NOT NULL")->fetchColumn();
+            $avgD = ($avgH !== false && $avgH !== null) ? round(((float)$avgH) / 24.0, 1) : 0.0;
+            $yard_kpis[3]['val'] = count($yard_containers) > 0 ? number_format($avgD, 1, ',', '.') : '0,0';
+
+            $eqAct = (int)$pdo->query("SELECT COUNT(*) FROM equipment WHERE status <> 'maintenance'")->fetchColumn();
+            $yard_kpis[4]['val'] = (string)$eqAct;
+        } catch (Throwable $e) {}
     } catch (Exception $e) {}
 }
 
@@ -263,10 +254,14 @@ if (isset($pdo)) {
 // Data Antrean Alokasi Slot Masuk (Yard Planner), Kontainer Sudah Dialokasikan (Menunggu Alat Berat), & Riwayat Penataan Yard
 $slot_unassigned_rows = [];
 $slot_assigned_rows   = [];
+$yard_active_wos      = [];
 $yard_history_logs    = [];
 
 if (isset($pdo) && $pdo instanceof PDO) {
     try {
+        if (function_exists('cidp_auto_sync_rail_work_orders')) {
+            cidp_auto_sync_rail_work_orders($pdo);
+        }
         // 1. Kontainer baru masuk Gate/Rel (in_transit / on_rail): pisahkan yang BELUM punya koordinat slot vs SUDAH dialokasikan
         $stmtPutQ = $pdo->query("
             SELECT c.*,
@@ -300,7 +295,23 @@ if (isset($pdo) && $pdo instanceof PDO) {
             $slot_unassigned_rows[] = $pq;
         }
 
-        // 2. Laporan Riwayat Alokasi Slot & Penataan Yard
+        // 2. Sinkronkan Work Order Aktif Lapangan (Rail, Lift-On, Lift-Off, Relokasi)
+        try {
+            $stmtYWo = $pdo->query("
+                SELECT w.*, c.cargo_type, c.customs_status, c.load_status, c.departure_mode,
+                       (SELECT rt.status FROM reefer_telemetry rt WHERE UPPER(rt.container_number) = UPPER(w.container_number) ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status
+                FROM work_orders w
+                LEFT JOIN containers c ON UPPER(c.container_number) = UPPER(w.container_number)
+                WHERE w.status IN ('QUEUED', 'IN_PROGRESS')
+                ORDER BY FIELD(w.priority, 'URGENT_CLOSING', 'RED_LANE', 'HIGH', 'NORMAL'), w.id DESC
+                LIMIT 30
+            ");
+            $yard_active_wos = $stmtYWo->fetchAll(PDO::FETCH_ASSOC);
+        } catch (Throwable $e) {
+            $yard_active_wos = [];
+        }
+
+        // 3. Laporan Riwayat Alokasi Slot & Penataan Yard
         $stmtHist = $pdo->query("
             SELECT id, event_type, container_number, equipment_id, from_block, from_bay, from_row, from_tier,
                    to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at
@@ -314,6 +325,10 @@ if (isset($pdo) && $pdo instanceof PDO) {
 }
 $yard_occupied_map = (isset($pdo) && function_exists('cidp_get_occupied_yard_map')) ? cidp_get_occupied_yard_map($pdo) : [];
 $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog() : [];
+$__woContainers = [];
+foreach ($yard_active_wos as $__yw) { $__woContainers[strtoupper((string)$__yw['container_number'])] = true; }
+foreach ($slot_assigned_rows as $__sa) { $__woContainers[strtoupper((string)$__sa['container_number'])] = true; }
+$yard_wo_total_cnt = count($__woContainers);
 ?>
 
 <!-- Alert Feedback Pasca Aksi Relokasi -->
@@ -332,7 +347,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
 </div>
 <?php endif; ?>
 
-<div class="space-y-2.5 pb-12">
+<div id="yardPageRoot" class="space-y-2.5 pb-12" data-trigger-sync="<?= $triggerYardTwinSync ? '1' : '0' ?>">
     <!-- Header Modul: Compact Executive Style (Aligned with Sidebar) -->
     <div class="bg-white rounded-xl px-3 py-2 shadow-2xs border border-slate-200/80 mb-2.5 flex flex-col sm:flex-row sm:items-center justify-between gap-2">
         <div class="flex items-center space-x-2.5">
@@ -362,7 +377,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             </a>
             <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5">
                 <i class="fa-solid fa-dolly text-amber-300 text-[10px]"></i>
-                <span>Ke Tahap 4: Alat Berat (<?= count($slot_assigned_rows) ?> Work Order)</span>
+                <span>Ke Tahap 4: Alat Berat (<?= $yard_wo_total_cnt ?> Work Order)</span>
             </a>
             <button onclick="openModalYardRelocate()" class="px-2.5 py-1 bg-gradient-to-r from-orange-500 to-orange-600 hover:from-orange-600 hover:to-orange-700 text-white text-[11px] font-bold rounded-lg shadow-xs transition flex items-center space-x-1.5 cursor-pointer">
                 <i class="fa-solid fa-arrows-up-down-left-right text-[10px]"></i>
@@ -409,7 +424,7 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
             <div class="flex items-center gap-1.5 text-[11px]">
                 <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold flex items-center gap-1.5">
                     <span>Tahap 4: Buka Alat Berat (Work Order)</span>
-                    <span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono text-[9.5px]"><?= count($slot_assigned_rows) ?></span>
+                    <span class="px-1.5 py-0.2 rounded-full bg-amber-400 text-slate-950 font-mono text-[9.5px]"><?= $yard_wo_total_cnt ?></span>
                     <i class="fa-solid fa-arrow-right text-[9px]"></i>
                 </a>
             </div>
@@ -434,6 +449,68 @@ $yard_block_cat    = function_exists('yard_block_catalog') ? yard_block_catalog(
                 <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] shrink-0">
                     Buka Alat Berat &rarr;
                 </a>
+            </div>
+        </div>
+        <?php endif; ?>
+
+        <?php if (!empty($yard_active_wos)): ?>
+        <div class="p-3 rounded-xl bg-blue-50/70 border border-blue-200 space-y-2 text-xs">
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex items-center gap-2 font-bold text-[#004b87]">
+                    <i class="fa-solid fa-clipboard-check text-[#0170b9]"></i>
+                    <span>Work Order Aktif Lapangan &amp; Siding Rel (<?= count($yard_active_wos) ?> Antrean)</span>
+                </div>
+                <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px]">
+                    Jalankan di Alat Berat &rarr;
+                </a>
+            </div>
+            <div class="grid grid-cols-1 md:grid-cols-2 xl:grid-cols-3 gap-2">
+                <?php foreach (array_slice($yard_active_wos, 0, 9) as $ywo):
+                    $isRailYwo = (($ywo['wo_type'] ?? '') === 'LOAD_YARD_TO_RAIL');
+                    $ywoDest = $isRailYwo
+                        ? ('Rel ' . ($ywo['train_code'] ?: 'KA 2519'))
+                        : (($ywo['to_block'] ?: 'YARD') . (!empty($ywo['to_bay']) ? sprintf('-B%02d', (int)$ywo['to_bay']) : ''));
+                    $ywoCust = strtoupper((string)($ywo['customs_status'] ?? 'PENDING'));
+                    $ywoFull = (strtoupper((string)($ywo['load_status'] ?? 'FULL')) === 'FULL');
+                    $ywoNpeOk = !$ywoFull || in_array($ywoCust, ['SPPB_CLEARED', 'NPE_ISSUED'], true);
+                    $ywoRfStat = strtoupper((string)($ywo['reefer_plug_status'] ?? ''));
+                    $ywoRfPlug = (strtolower((string)($ywo['cargo_type'] ?? '')) === 'reefer' && in_array($ywoRfStat, ['NORMAL', 'ALARM', 'PLUGGED'], true));
+                ?>
+                <div class="p-2.5 rounded-lg bg-white border border-slate-200 flex items-center justify-between gap-2">
+                    <div class="min-w-0">
+                        <div class="flex items-center gap-1.5 flex-wrap">
+                            <span class="font-mono font-extrabold text-[#004b87] text-[11px]"><?= htmlspecialchars($ywo['wo_number']) ?></span>
+                            <span class="px-1.5 py-0.2 rounded text-[9px] font-bold <?= $isRailYwo ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-100 text-slate-700' ?>"><?= htmlspecialchars($ywo['wo_type']) ?></span>
+                        </div>
+                        <div class="font-mono font-bold text-slate-900 text-[11px] mt-0.5">
+                            <?= htmlspecialchars($ywo['container_number']) ?> &bull; <span class="text-slate-500"><?= htmlspecialchars($ywo['from_location'] ?: '-') ?> &rarr; <?= htmlspecialchars($ywoDest) ?></span>
+                        </div>
+                        <div class="text-[9.5px] text-slate-500 mt-0.5">
+                            Alat: <strong><?= htmlspecialchars($ywo['equipment_id'] ?: 'RTG-01') ?></strong>
+                            <?php if ($isRailYwo && !$ywoNpeOk): ?>
+                                &bull; <span class="text-amber-700 font-bold">Tunggu NPE/SPPB</span>
+                            <?php elseif ($ywoRfPlug): ?>
+                                &bull; <span class="text-rose-700 font-bold">Steker 380V Aktif</span>
+                            <?php endif; ?>
+                        </div>
+                    </div>
+                    <div class="shrink-0">
+                        <?php if ($isRailYwo && $ywoNpeOk && !$ywoRfPlug): ?>
+                            <a href="dashboard.php?page=intermodal&search=<?= urlencode($ywo['container_number']) ?>" class="px-2 py-1 rounded bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] whitespace-nowrap">
+                                Muat KA &rarr;
+                            </a>
+                        <?php elseif ($isRailYwo && !$ywoNpeOk): ?>
+                            <a href="dashboard.php?page=customs&search=<?= urlencode($ywo['container_number']) ?>" class="px-2 py-1 rounded bg-amber-500 hover:bg-amber-600 text-white font-extrabold text-[10px] whitespace-nowrap">
+                                NPE BC &rarr;
+                            </a>
+                        <?php else: ?>
+                            <a href="dashboard.php?page=alat&mode=<?= $isRailYwo ? 'lifton' : 'all' ?>#alatWorkOrderPanel" class="px-2 py-1 rounded bg-[#0170b9] hover:bg-[#004b87] text-white font-extrabold text-[10px] whitespace-nowrap">
+                                Alat Berat &rarr;
+                            </a>
+                        <?php endif; ?>
+                    </div>
+                </div>
+                <?php endforeach; ?>
             </div>
         </div>
         <?php endif; ?>
@@ -1378,6 +1455,9 @@ async function submitYardPutaway(event) {
         }
         selectedMatrixBlock = blk;
         selectedMatrixBay = pad2(bay);
+        if (typeof window.cidpNotifyTwinSync === 'function') {
+            window.cidpNotifyTwinSync('yard_relocate_putaway');
+        }
         const msg = data.gravity_warning ? `${data.message} (${data.gravity_warning})` : data.message;
         if (data.state && data.state.physical) {
             renderLiveYardMatrix(data.state.physical, msg, true);
@@ -1736,8 +1816,9 @@ function renderLiveYardMatrix(physical, toastHint = null, force3DRebuild = false
 
     const setTxt = (id, v) => { const el = document.getElementById(id); if (el) el.textContent = String(v); };
     setTxt('yardHeaderBoxCount', `MySQL Sync (${occCnt} Box)`);
-    setTxt('yardKpiVal-1', `${((teus / 12500) * 100).toFixed(2).replace('.', ',')}%`);
-    setTxt('yardKpiUnit-1', `(${teus} TEUs)`);
+    setTxt('yardKpiVal-0', String(totalSlots).replace(/\B(?=(\d{3})+(?!\d))/g, '.'));
+    setTxt('yardKpiVal-1', `${occPct.toFixed(1).replace('.', ',')}%`);
+    setTxt('yardKpiUnit-1', `(${occCnt} Slot / ${teus} TEUs)`);
     setTxt('yardGateStageCnt', stats.gate_staging_count ?? 0);
     setTxt('yardCfsStageCnt', stats.cfs_dock_count ?? 0);
     setTxt('yardRailStageCnt', stats.on_rail_count ?? 0);
@@ -1850,6 +1931,22 @@ function initYardLiveSync() {
         relocForm.addEventListener('submit', async function(e) {
             e.preventDefault();
             const fd = new FormData(relocForm);
+            const ctr = String(fd.get('container_number') || '');
+            const tBlk = String(fd.get('to_block') || 'A');
+            const tBay = pad2(fd.get('to_bay') || 1);
+            const tRow = pad2(fd.get('to_row') || 1);
+            const tTier = pad2(fd.get('to_tier') || 1);
+            if (window.cidpConfirm) {
+                const okReloc = await window.cidpConfirm({
+                    title: 'Konfirmasi Relokasi VMT Kontainer',
+                    target: `${ctr} → ${tBlk}-B${tBay}-R${tRow}-T${tTier}`,
+                    message: `Pindahkan peti kemas ${ctr} ke slot ${tBlk}-B${tBay}-R${tRow}-T${tTier} dengan unit ${fd.get('equipment_id') || 'RS-01'}?`,
+                    confirmText: 'Ya, Eksekusi Relokasi',
+                    cancelText: 'Batal',
+                    tone: 'primary'
+                });
+                if (!okReloc) return;
+            }
             const errBox = document.getElementById('relocYardErrorBox');
             const btn = document.getElementById('btnSubmitYardReloc');
             errBox?.classList.add('hidden');
@@ -1881,6 +1978,9 @@ function initYardLiveSync() {
                 closeModalYardRelocate();
                 selectedMatrixBlock = String(fd.get('to_block') || 'A').toUpperCase();
                 selectedMatrixBay = pad2(fd.get('to_bay') || 1);
+                if (typeof window.cidpNotifyTwinSync === 'function') {
+                    window.cidpNotifyTwinSync('yard_relocate_vmt');
+                }
                 const msg = data.gravity_warning ? `${data.message} (${data.gravity_warning})` : data.message;
                 if (data.state && data.state.physical) {
                     renderLiveYardMatrix(data.state.physical, msg, true);
@@ -1900,16 +2000,58 @@ function initYardLiveSync() {
         renderLiveYardMatrix(currentYardTwinState.physical);
     }
 
+    if (!window._cidpYardSyncMeta) {
+        window._cidpYardSyncMeta = { knownSig: (currentYardTwinState?.system?.db_signature || ''), bcBound: false };
+    }
+    const yRoot = document.getElementById('yardPageRoot');
+    if (yRoot && yRoot.getAttribute('data-trigger-sync') === '1' && typeof window.cidpNotifyTwinSync === 'function') {
+        yRoot.setAttribute('data-trigger-sync', '0');
+        window.cidpNotifyTwinSync('yard_post_action');
+    }
+    if (!window._cidpYardSyncMeta.bcBound) {
+        window._cidpYardSyncMeta.bcBound = true;
+        const handleExternalPulse = async () => {
+            try {
+                const r = await fetch('api/stream_twin.php?poll=1', { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+                if (!r.ok) return;
+                const d = await r.json();
+                if (d && d.physical) {
+                    if (d.system && d.system.db_signature) window._cidpYardSyncMeta.knownSig = d.system.db_signature;
+                    renderLiveYardMatrix(d.physical);
+                }
+            } catch (e) {}
+        };
+        try {
+            if (typeof BroadcastChannel !== 'undefined') {
+                const bcY = new BroadcastChannel('cidp_twin_sync');
+                bcY.onmessage = handleExternalPulse;
+            }
+        } catch (e) {}
+        window.addEventListener('storage', ev => {
+            if (ev && ev.key === 'cidp_twin_sync_pulse') handleExternalPulse();
+        });
+    }
+
     const startFallback = () => {
         if (yardFallbackTimer) return;
         yardFallbackTimer = setInterval(async () => {
+            if (document.hidden || !document.getElementById('yardMatrixSection')) return;
             try {
-                const res = await fetch('api/stream_twin.php?poll=1');
+                const kSig = window._cidpYardSyncMeta ? (window._cidpYardSyncMeta.knownSig || '') : '';
+                const res = await fetch('api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(kSig), { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
                 if (!res.ok) return;
                 const payload = await res.json();
-                if (payload && payload.physical) renderLiveYardMatrix(payload.physical);
+                const liveSig = payload ? (payload.db_signature || (payload.system && payload.system.db_signature) || '') : '';
+                if (liveSig && window._cidpYardSyncMeta) {
+                    if (!payload.unchanged) {
+                        window._cidpYardSyncMeta.knownSig = liveSig;
+                        if (payload.physical) renderLiveYardMatrix(payload.physical);
+                    }
+                } else if (payload && payload.physical) {
+                    renderLiveYardMatrix(payload.physical);
+                }
             } catch (e) {}
-        }, 5000);
+        }, 4500);
     };
 
     const connectSse = () => {
@@ -1992,7 +2134,7 @@ window.runBatchLiftOffToYard = function(cnt, btnEl) {
         cancelText: 'Batal',
         btn: btnEl,
         endpoint: 'api/dryport_action.php',
-        payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt) }
+        payload: { action: 'execute_batch_work_orders', limit: Math.max(50, cnt), wo_mode: 'LIFTOFF' }
     });
 };
 
@@ -2111,7 +2253,7 @@ window.cidpOnSoftRefresh = function() {
             </button>
         </div>
 
-        <form method="POST" id="modalRelocateYardForm" class="p-6 space-y-4">
+        <form method="POST" id="modalRelocateYardForm" data-cidp-bypass="1" data-no-intercept="1" class="p-6 space-y-4">
             <input type="hidden" name="yard_action" value="relocate_container">
 
             <div>

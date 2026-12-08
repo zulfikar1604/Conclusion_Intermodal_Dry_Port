@@ -18,6 +18,8 @@ $total_dry = 0;
 $total_reefer = 0;
 $total_dg = 0;
 $total_empty = 0;
+$yard_teu_used = 0;
+$status_counts = ['ALL' => 0, 'YARD' => 0, 'TRANSIT' => 0, 'RAIL' => 0, 'OUT' => 0];
 
 try {
     $stmt = $pdo->query("SELECT * FROM containers WHERE status != 'expected' ORDER BY GREATEST(COALESCE(UNIX_TIMESTAMP(gate_out_time), 0), COALESCE(UNIX_TIMESTAMP(gate_in_time), 0), COALESCE(UNIX_TIMESTAMP(created_at), 0)) DESC, id DESC");
@@ -33,36 +35,20 @@ try {
     $expected_containers = [];
 }
 
-// Fallback dataset realistis jika database kosong
-if (empty($containers)) {
-    $containers = [];
-}
-
-// Data rute dan atribut pendukung
-$origins = [
-    'Tg. Priok (JICT)',
-    'MM2100 Cikarang',
-    'KIIC Karawang',
-    'Depo Marunda',
-    'GIIC Cikarang',
-    'Surya Cipta'
-];
-
-$destinations = [
-    'KA Rel ➔ Surabaya',
-    'Tg. Priok (MSC Aries)',
-    'Jababeka V Cikarang',
-    'KA Parcel ➔ Semarang',
-    'Depo M&R Cakung',
-    'Patimban Subang'
-];
-
 $gate_lanes_catalog = cidp_gate_lane_catalog();
-$inbound_lanes_list = array_values(array_filter($gate_lanes_catalog, fn($l) => $l['direction'] === 'IN'));
 $ctr_truck_lane_map = [];
+$ctr_pa_plate_map   = [];
 $ctr_last_event_map = [];
+$ctr_events_map     = [];
 $ctr_unpaid_map     = [];
 try {
+    $pa_stmt = $pdo->query("SELECT container_number, truck_plate FROM preadvice WHERE container_number IS NOT NULL ORDER BY id ASC");
+    foreach ($pa_stmt->fetchAll(PDO::FETCH_ASSOC) as $par) {
+        $kCn = strtoupper(trim((string)$par['container_number']));
+        if (!empty($par['truck_plate'])) {
+            $ctr_pa_plate_map[$kCn] = $par['truck_plate'];
+        }
+    }
     $tl_stmt = $pdo->query("SELECT container_number, gate_lane, license_plate FROM trucks WHERE container_number IS NOT NULL ORDER BY id ASC");
     foreach ($tl_stmt->fetchAll(PDO::FETCH_ASSOC) as $tlr) {
         $kCn = strtoupper(trim((string)$tlr['container_number']));
@@ -73,16 +59,26 @@ try {
             $ctr_last_event_map[$kCn]['plate'] = $tlr['license_plate'];
         }
     }
-    $ev_stmt = $pdo->query("SELECT container_number, event_type, equipment_id, operator_name, created_at FROM yard_events WHERE container_number IS NOT NULL AND container_number <> '-' ORDER BY id ASC");
+    $ev_stmt = $pdo->query("SELECT container_number, event_type, notes, equipment_id, operator_name, created_at FROM yard_events WHERE container_number IS NOT NULL AND container_number <> '-' ORDER BY id ASC");
     foreach ($ev_stmt->fetchAll(PDO::FETCH_ASSOC) as $evr) {
         $kCn = strtoupper(trim((string)$evr['container_number']));
         $ctr_last_event_map[$kCn]['event_type'] = $evr['event_type'];
         if (!empty($evr['equipment_id'])) $ctr_last_event_map[$kCn]['equip'] = $evr['equipment_id'];
         if (!empty($evr['operator_name'])) $ctr_last_event_map[$kCn]['operator'] = $evr['operator_name'];
         $ctr_last_event_map[$kCn]['time'] = $evr['created_at'];
-        if (in_array($evr['event_type'], ['LIFT_ON_OUTBOUND','PICKING_OUTBOUND'], true)) {
+        if (in_array($evr['event_type'], ['LIFT_OFF', 'LIFT_OFF_INBOUND', 'STACKING', 'RAIL_UNLOAD', 'REHANDLING'], true)) {
+            $ctr_last_event_map[$kCn]['liftoff_time'] = $evr['created_at'];
+        }
+        if (in_array($evr['event_type'], ['LIFT_ON_OUTBOUND', 'PICKING_OUTBOUND'], true)) {
             $ctr_last_event_map[$kCn]['lifton_done'] = true;
         }
+        $ctr_events_map[$kCn][] = [
+            'event_type' => (string)($evr['event_type'] ?? ''),
+            'notes' => (string)($evr['notes'] ?? ''),
+            'equipment_id' => (string)($evr['equipment_id'] ?? ''),
+            'operator_name' => (string)($evr['operator_name'] ?? ''),
+            'created_at' => !empty($evr['created_at']) ? date('d/m H:i:s', strtotime($evr['created_at'])) . ' WIB' : '-'
+        ];
     }
     $ub_stmt = $pdo->query("SELECT container_number, COUNT(*) AS cnt FROM billing_invoices WHERE payment_status <> 'PAID' GROUP BY container_number");
     foreach ($ub_stmt->fetchAll(PDO::FETCH_ASSOC) as $ubr) {
@@ -90,62 +86,108 @@ try {
     }
 } catch (Exception $e) {}
 
-$truck_plates = ['B 9182 TE', 'B 1234 XY', 'D 5555 ZZ', 'B 7777 AB', 'L 8888 KL', 'B 9021 UJ', 'B 9481 FZ'];
 $block_op_catalog_ssot = isset($pdo) ? cidp_get_block_operator_map($pdo) : cidp_default_block_operator_catalog();
-$reach_stackers = ['RTG-02 (Budi Santoso)', 'RTG-03 (Agus Prayitno)', 'RTG-04 (Slamet Riyadi)', 'RTG-05 (Wahyu Hidayat)', 'RTG-01 (Hendro Wijaya)', 'RS-03 (Dedi Suryadi)', 'RS-04 (Eko Prasetyo)'];
 
 foreach ($containers as $idx => &$c) {
-    if ($c['cargo_type'] === 'dry') $total_dry++;
-    elseif ($c['cargo_type'] === 'reefer') $total_reefer++;
-    elseif ($c['cargo_type'] === 'dg') $total_dg++;
-    elseif ($c['cargo_type'] === 'empty') $total_empty++;
+    $stRaw     = strtolower(trim((string)($c['status'] ?? 'in_yard')));
+    $loadStat  = $c['load_status'] ?? (($c['cargo_type'] ?? '') === 'empty' ? 'EMPTY' : 'FULL');
+    $flowDir   = $c['flow_direction'] ?? ($loadStat === 'EMPTY' ? 'EMPTY_RETURN' : 'IMPORT_FULL');
+    $lifeState = $c['lifecycle_state'] ?? 'IN_YARD';
+    $holdsStr  = $c['hold_flags'] ?? '';
+    $customsSt = strtoupper(trim((string)($c['customs_status'] ?? '')));
+    $sppbOk    = in_array($customsSt, ['SPPB_CLEARED', 'NPE_ISSUED'], true);
+    $doOk      = (($c['do_status'] ?? 'RELEASED') === 'RELEASED');
 
-    $gate_in = !empty($c['gate_in_time']) ? strtotime($c['gate_in_time']) : (time() - 86400 * ($idx % 3 + 1));
-    $hours_in_yard = max(1, round((time() - $gate_in) / 3600));
-    $days = floor($hours_in_yard / 24);
+    if ($stRaw === 'gate_out' || $stRaw === 'departed') {
+        $filterSt = 'OUT';
+    } elseif ($stRaw === 'on_rail') {
+        $filterSt = 'RAIL';
+    } elseif ($stRaw === 'in_transit') {
+        $filterSt = 'TRANSIT';
+    } else {
+        $filterSt = 'YARD';
+    }
+    $c['filter_status'] = $filterSt;
+    $status_counts[$filterSt]++;
+    $status_counts['ALL']++;
+
+    if ($filterSt !== 'OUT') {
+        if ($c['cargo_type'] === 'dry') $total_dry++;
+        elseif ($c['cargo_type'] === 'reefer') $total_reefer++;
+        elseif ($c['cargo_type'] === 'dg') $total_dg++;
+        elseif ($c['cargo_type'] === 'empty') $total_empty++;
+    }
+
+    if ($stRaw === 'in_yard') {
+        $szStr = strtoupper((string)($c['size_type'] ?? $c['iso_code'] ?? ''));
+        $is40  = (strpos($szStr, '40') !== false || strpos($szStr, '45') !== false || strpos(strtoupper((string)($c['iso_code'] ?? '')), '4') === 0);
+        $yard_teu_used += ($is40 ? 2 : 1);
+    }
+
+    // Hitung Dwell Time nyata (berhenti di gate_out_time bila kontainer sudah keluar)
+    $startTs = !empty($c['gate_in_time'])
+        ? strtotime($c['gate_in_time'])
+        : (!empty($c['created_at']) ? strtotime($c['created_at']) : time());
+    $endTs = ($filterSt === 'OUT' && !empty($c['gate_out_time']))
+        ? strtotime($c['gate_out_time'])
+        : time();
+    if ($endTs < $startTs) $endTs = $startTs;
+    $hours_in_yard = max(0, (int)round(($endTs - $startTs) / 3600));
+    $days = (int)floor($hours_in_yard / 24);
     $rem_hours = $hours_in_yard % 24;
-    $c['dwell_time_text'] = ($days > 0 ? "{$days}h " : "") . "{$rem_hours}j";
+    $c['dwell_time_text'] = ($hours_in_yard === 0) ? '< 1j' : (($days > 0 ? "{$days}h " : "") . "{$rem_hours}j");
     $c['hours_in_yard'] = $hours_in_yard;
 
-    $c['origin'] = $origins[$idx % count($origins)];
-    $c['destination'] = $destinations[$idx % count($destinations)];
+    $trainCode = trim((string)($c['assigned_train_code'] ?? ''));
+    $trMode    = strtoupper(trim((string)($c['transport_mode'] ?? '')));
+    if ($flowDir === 'EXPORT_FULL') {
+        $c['origin'] = 'Kawasan Industri / Eksportir';
+        $c['destination'] = ($trMode === 'RAIL' || $trainCode !== '')
+            ? ('Rel KA ' . ($trainCode ?: 'Siding') . ' -> Tg. Priok')
+            : 'Pelabuhan Tanjung Priok (Ekspor)';
+    } elseif ($loadStat === 'EMPTY') {
+        $c['origin'] = 'Importir / Return Empty';
+        $c['destination'] = ($trMode === 'RAIL' || $trainCode !== '')
+            ? ('Reposisi Rel ' . ($trainCode ?: 'KA'))
+            : 'Alokasi Stuffing Ekspor / Depo M&R';
+    } else {
+        $c['origin'] = ($trMode === 'RAIL' || $trainCode !== '')
+            ? ('Pelabuhan Tg. Priok via ' . ($trainCode ?: 'KA'))
+            : 'Pelabuhan Tanjung Priok (Impor)';
+        $c['destination'] = 'Importir / Pabrik Tujuan';
+    }
+
     $ctrKey = strtoupper(trim((string)($c['container_number'] ?? '')));
     $evMeta = $ctr_last_event_map[$ctrKey] ?? [];
     $unpaidCnt = $ctr_unpaid_map[$ctrKey] ?? 0;
     $laneCode = $ctr_truck_lane_map[$ctrKey]
         ?? (($c['cargo_type'] === 'reefer' || $c['cargo_type'] === 'dg')
             ? 'IN-06'
-            : ($c['cargo_type'] === 'empty' ? 'IN-05' : $inbound_lanes_list[$idx % count($inbound_lanes_list)]['code']));
+            : ($c['cargo_type'] === 'empty' ? 'IN-05' : 'IN-01'));
     $c['inbound_gate'] = $gate_lanes_catalog[$laneCode]['name'] ?? $laneCode;
-    $c['inbound_truck'] = $evMeta['plate'] ?? $truck_plates[$idx % count($truck_plates)];
+    $c['inbound_truck'] = $evMeta['plate'] ?? ($ctr_pa_plate_map[$ctrKey] ?? '-');
     $blkKeyNorm = strtoupper(trim((string)($c['block'] ?? 'A')));
     $ssotRule = $block_op_catalog_ssot[$blkKeyNorm] ?? null;
-    $ssotLabel = $ssotRule ? ($ssotRule['equipment_id'] . ' (' . $ssotRule['operator_name'] . ')') : $reach_stackers[$idx % count($reach_stackers)];
+    $ssotLabel = $ssotRule ? ($ssotRule['equipment_id'] . ' (' . $ssotRule['operator_name'] . ')') : 'RS-01 (Operator Yard)';
     $c['handling_equipment'] = !empty($evMeta['equip'])
         ? ($evMeta['equip'] . (!empty($evMeta['operator']) ? ' (' . $evMeta['operator'] . ')' : ''))
         : $ssotLabel;
-    $c['commodity'] = ($c['cargo_type'] === 'reefer') ? 'Frozen Seafood (-18.5°C)' : 
-                      (($c['cargo_type'] === 'dg') ? 'Chemical Class 3 Flammable' : 
-                      (($c['cargo_type'] === 'empty') ? 'Empty Container' : 'Automotive Spare Parts'));
-
-    // Penentuan State Machine Kontainer Isi vs Kontainer Kosong (Section 5)
-    $stRaw     = $c['status'] ?? 'in_yard';
-    $loadStat  = $c['load_status'] ?? (($c['cargo_type'] ?? '') === 'empty' ? 'EMPTY' : 'FULL');
-    $flowDir   = $c['flow_direction'] ?? ($loadStat === 'EMPTY' ? 'EMPTY_RETURN' : 'IMPORT_FULL');
-    $lifeState = $c['lifecycle_state'] ?? 'IN_YARD';
-    $holdsStr  = $c['hold_flags'] ?? '';
-    $sppbOk    = (($c['customs_status'] ?? '') === 'SPPB_CLEARED');
-    $doOk      = (($c['do_status'] ?? 'RELEASED') === 'RELEASED');
+    $c['liftoff_time'] = !empty($evMeta['liftoff_time'])
+        ? date('d M Y, H:i:s \W\I\B', strtotime($evMeta['liftoff_time']))
+        : (!empty($evMeta['time']) ? date('d M Y, H:i:s \W\I\B', strtotime($evMeta['time'])) : '-');
+    $c['commodity'] = !empty($c['commodity']) ? (string)$c['commodity'] : (($c['cargo_type'] === 'reefer') ? 'Reefer / Cold Chain Cargo' :
+                      (($c['cargo_type'] === 'dg') ? 'Dangerous Goods (IMO Class)' :
+                      (($c['cargo_type'] === 'empty') ? 'Empty Container' : 'General Dry Cargo')));
 
     if ($loadStat === 'EMPTY') {
         if ($lifeState === 'CLEANING' || $lifeState === 'REPAIR' || $lifeState === 'DAMAGED_HOLD') {
             $c['stage_label'] = "EMPTY • {$lifeState} (Workshop)";
             $c['stage_cls']   = 'bg-amber-100 text-amber-900 border-amber-300';
-            $c['next_action'] = ['lbl' => 'Selesai Cuci/Repair', 'url' => 'dashboard.php?page=empty_depot#sectionRepair', 'cls' => 'bg-amber-600 hover:bg-amber-700 text-white'];
+            $c['next_action'] = ['lbl' => 'Cek / Rilis Empty', 'url' => 'dashboard.php?page=empty_depot&tab=inspection', 'cls' => 'bg-amber-600 hover:bg-amber-700 text-white'];
         } elseif ($lifeState === 'AVAILABLE') {
             $c['stage_label'] = 'EMPTY • AVAILABLE (Siap Pakai Ekspor)';
             $c['stage_cls']   = 'bg-emerald-50 text-emerald-800 border-emerald-300';
-            $c['next_action'] = ['lbl' => 'Alokasi Ekspor', 'url' => 'dashboard.php?page=empty_depot#sectionRelease', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
+            $c['next_action'] = ['lbl' => 'Alokasi Ekspor', 'url' => 'dashboard.php?page=empty_depot&tab=release', 'cls' => 'bg-emerald-600 hover:bg-emerald-700 text-white'];
         } elseif ($lifeState === 'RESERVED') {
             $c['stage_label'] = 'EMPTY • RESERVED (Siap Empty Gate-Out)';
             $c['stage_cls']   = 'bg-blue-50 text-[#004b87] border-blue-200';
@@ -163,9 +205,9 @@ foreach ($containers as $idx => &$c) {
         if ($lifeState === 'PORT_GATE_IN_CONFIRMED' || $stRaw === 'departed') {
             $c['stage_label'] = "EKSPOR • {$lifeState}";
             $c['stage_cls']   = 'bg-emerald-100 text-emerald-900 border-emerald-300';
-            $c['next_action'] = $lifeState === 'DEPARTED' ? ['lbl' => 'Konfirmasi Pelabuhan', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-emerald-600 text-white'] : null;
+            $c['next_action'] = $lifeState === 'DEPARTED' ? ['lbl' => 'Lihat Siding KA', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-emerald-600 text-white'] : null;
         } elseif ($stRaw === 'gate_out') {
-            $c['stage_label'] = 'IMPOR • GATE_OUT (Detention Aktif)';
+            $c['stage_label'] = 'IMPOR • GATE_OUT (Keluar Terminal)';
             $c['stage_cls']   = 'bg-slate-200 text-slate-800 border-slate-300';
             $c['next_action'] = ['lbl' => 'Cek Return Empty', 'url' => 'dashboard.php?page=empty_depot', 'cls' => 'bg-slate-700 text-white'];
         } elseif ($stRaw === 'in_transit') {
@@ -173,9 +215,9 @@ foreach ($containers as $idx => &$c) {
             $c['stage_cls']   = 'bg-indigo-100 text-indigo-800 border-indigo-300';
             $c['next_action'] = ['lbl' => 'Work Order Alat', 'url' => 'dashboard.php?page=alat', 'cls' => 'bg-indigo-600 hover:bg-indigo-700 text-white'];
         } elseif ($stRaw === 'on_rail') {
-            $c['stage_label'] = "{$flowDir} • LOADED TO RAIL";
+            $c['stage_label'] = "{$flowDir} • ON RAIL (" . ($trainCode ?: 'SIDING') . ")";
             $c['stage_cls']   = 'bg-blue-100 text-[#004b87] border-blue-300';
-            $c['next_action'] = ['lbl' => 'Berangkatkan Manifest', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-[#004b87] text-white'];
+            $c['next_action'] = ['lbl' => 'Operasi Rel KA', 'url' => 'dashboard.php?page=intermodal', 'cls' => 'bg-[#004b87] text-white'];
         } elseif (!$sppbOk || ($flowDir === 'IMPORT_FULL' && !$doOk)) {
             $c['stage_label'] = "HOLD • " . ($holdsStr ?: 'Menunggu SPPB / D/O');
             $c['stage_cls']   = 'bg-rose-50 text-rose-800 border-rose-200';
@@ -197,15 +239,20 @@ foreach ($containers as $idx => &$c) {
 }
 unset($c);
 
-$total_containers = count($containers);
+$total_containers     = count($containers);
+$active_containers_cnt = $status_counts['YARD'] + $status_counts['TRANSIT'] + $status_counts['RAIL'];
 $sum_dwell_h = 0;
 $cnt_sppb_ok = 0;
 foreach ($containers as $ccItem) {
-    $sum_dwell_h += (float)($ccItem['hours_in_yard'] ?? 0);
-    if (($ccItem['customs_status'] ?? '') === 'SPPB_CLEARED') $cnt_sppb_ok++;
+    if (($ccItem['filter_status'] ?? '') !== 'OUT') {
+        $sum_dwell_h += (float)($ccItem['hours_in_yard'] ?? 0);
+        if (in_array(strtoupper(trim((string)($ccItem['customs_status'] ?? ''))), ['SPPB_CLEARED', 'NPE_ISSUED'], true)) {
+            $cnt_sppb_ok++;
+        }
+    }
 }
-$avg_dwell_days_disp = $total_containers > 0 ? number_format(round(($sum_dwell_h / $total_containers) / 24, 1), 1, '.', '') : '0.0';
-$sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok / $total_containers) * 100, 1), 1, '.', '') . '%' : '0%';
+$avg_dwell_days_disp = $active_containers_cnt > 0 ? number_format(round(($sum_dwell_h / $active_containers_cnt) / 24, 1), 1, '.', '') : '0.0';
+$sppb_pct_disp       = $active_containers_cnt > 0 ? number_format(round(($cnt_sppb_ok / $active_containers_cnt) * 100, 1), 1, '.', '') . '%' : '0%';
 ?>
 
 <div class="space-y-2.5 animate-fadeIn pb-12">
@@ -248,9 +295,9 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
     <div class="grid grid-cols-2 lg:grid-cols-4 gap-2 mb-2.5">
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-orange-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
-                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Total Kontainer</p>
-                <h3 class="text-[13.5px] font-extrabold text-slate-900 leading-tight"><?= $total_containers ?> <span class="text-[9px] font-normal text-slate-400">Box</span></h3>
-                <div class="mt-0.5 text-[9px] text-blue-600 font-semibold">Kapasitas 200 TEU</div>
+                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Kontainer Aktif Terminal</p>
+                <h3 class="text-[13.5px] font-extrabold text-slate-900 leading-tight"><?= $active_containers_cnt ?> <span class="text-[9px] font-normal text-slate-400">Box</span></h3>
+                <div class="mt-0.5 text-[9px] text-blue-600 font-semibold"><?= $yard_teu_used ?> / 200 TEU Yard &bull; <?= $status_counts['OUT'] ?> Keluar</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-blue-50 text-[#0170b9] flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-solid fa-box-archive"></i>
@@ -259,13 +306,13 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-emerald-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
-                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Komposisi Muatan</p>
+                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Muatan Aktif Terminal</p>
                 <div class="flex items-center space-x-1 mt-0.5">
                     <span class="text-[9px] font-bold text-blue-700 bg-blue-50 px-1 py-0.2 rounded"><?= $total_dry ?> Dry</span>
                     <span class="text-[9px] font-bold text-cyan-700 bg-cyan-50 px-1 py-0.2 rounded"><?= $total_reefer ?> Rf</span>
                     <span class="text-[9px] font-bold text-red-700 bg-red-50 px-1 py-0.2 rounded"><?= $total_dg ?> DG</span>
                 </div>
-                <p class="mt-0.5 text-[9px] text-slate-400 truncate"><?= $total_empty ?> Empty Box</p>
+                <p class="mt-0.5 text-[9px] text-slate-400 truncate"><?= $total_empty ?> Empty Aktif</p>
             </div>
             <div class="w-7 h-7 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-solid fa-chart-pie"></i>
@@ -274,9 +321,9 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-amber-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
-                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Rata-Rata Dwell Time</p>
+                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Rata-Rata Dwell Aktif</p>
                 <h3 class="text-[13.5px] font-extrabold text-amber-600 leading-tight"><?= $avg_dwell_days_disp ?> <span class="text-[9px] font-normal text-slate-400">Hari</span></h3>
-                <div class="mt-0.5 text-[9px] text-emerald-600 font-semibold"><i class="fa-solid fa-circle-check mr-1 text-[8px]"></i>Target (&lt; 3 Hari)</div>
+                <div class="mt-0.5 text-[9px] text-emerald-600 font-semibold"><i class="fa-solid fa-circle-check mr-1 text-[8px]"></i>Dihitung Dari Gate-In</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-amber-50 text-amber-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-regular fa-clock"></i>
@@ -285,9 +332,9 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
         <div class="bg-white p-2.5 rounded-xl shadow-2xs border border-slate-200/80 hover:border-purple-200 transition-all flex items-center justify-between">
             <div class="min-w-0 pr-1.5">
-                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Kliring SPPB Bea Cukai</p>
+                <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider truncate mb-0.5">Kliring BC (SPPB / NPE)</p>
                 <h3 class="text-[13.5px] font-extrabold text-emerald-600 leading-tight"><?= $sppb_pct_disp ?> <span class="text-[9px] font-normal text-slate-400">Cleared</span></h3>
-                <div class="mt-0.5 text-[9px] text-purple-600 font-semibold"><i class="fa-solid fa-barcode mr-1 text-[8px]"></i><?= count($expected_containers) ?> Box di Pre-Gate</div>
+                <div class="mt-0.5 text-[9px] text-purple-600 font-semibold"><i class="fa-solid fa-barcode mr-1 text-[8px]"></i><?= count($expected_containers) ?> Pre-Gate &bull; <?= $status_counts['RAIL'] ?> di Rel KA</div>
             </div>
             <div class="w-7 h-7 rounded-lg bg-purple-50 text-purple-600 flex items-center justify-center text-[11px] shadow-2xs flex-shrink-0">
                 <i class="fa-solid fa-shield-halved"></i>
@@ -307,13 +354,18 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
         <div class="flex flex-wrap items-center gap-1.5 w-full md:w-auto">
             <select id="filterBlock" onchange="filterContainers()" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-orange-500">
-                <option value="">Semua Zona Yard</option>
+                <option value="">Semua Zona &amp; Blok</option>
                 <option value="A">Blok A (Dry 40ft)</option>
                 <option value="B">Blok B (Dry 20ft)</option>
                 <option value="C">Blok C (Buffer)</option>
+                <option value="D">Blok D (Ekspor / Siding)</option>
+                <option value="E">Blok E (Inspection / Custom)</option>
                 <option value="REEFER">Zona Reefer</option>
                 <option value="DG">Zona DG</option>
                 <option value="EMPTY">Zona Empty</option>
+                <option value="RAIL">Rel Siding KA</option>
+                <option value="CFS">Gudang CFS</option>
+                <option value="GATE">Koridor Gate</option>
             </select>
 
             <select id="filterType" onchange="filterContainers()" class="px-2 py-1 bg-white border border-slate-200 rounded-lg text-[11px] text-slate-700 focus:outline-none focus:ring-1 focus:ring-orange-500">
@@ -353,12 +405,21 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
 
     <!-- CLEAN & COMPACT CONTAINER TABLE -->
     <div class="bg-white rounded-xl shadow-2xs border border-slate-200/80 overflow-hidden">
-        <div class="px-3 py-2 border-b border-slate-100 flex items-center justify-between bg-slate-50/40">
-            <div class="flex items-center space-x-2">
-                <span class="w-1.5 h-3.5 bg-orange-500 rounded-full"></span>
-                <h3 class="font-extrabold text-slate-900 text-[12.5px] flex items-center">
-                    <i class="fa-solid fa-boxes-stacked mr-1.5 text-orange-600 text-[11px]"></i>Daftar Posisi &amp; Alur Kontainer
-                </h3>
+        <div class="px-3 py-2 border-b border-slate-100 flex flex-wrap items-center justify-between gap-2 bg-slate-50/40">
+            <div class="flex items-center flex-wrap gap-2">
+                <div class="flex items-center space-x-2">
+                    <span class="w-1.5 h-3.5 bg-orange-500 rounded-full"></span>
+                    <h3 class="font-extrabold text-slate-900 text-[12.5px] flex items-center">
+                        <i class="fa-solid fa-boxes-stacked mr-1.5 text-orange-600 text-[11px]"></i>Daftar Posisi &amp; Alur Kontainer
+                    </h3>
+                </div>
+                <div class="inline-flex flex-wrap items-center bg-white border border-slate-200 rounded-lg p-0.5 text-[10px] font-bold" id="kontainerStatusTabs">
+                    <button type="button" data-status-tab="ALL" onclick="setStatusFilter('ALL')" class="px-2 py-0.5 rounded-md bg-orange-600 text-white cursor-pointer transition">Semua (<?= $status_counts['ALL'] ?>)</button>
+                    <button type="button" data-status-tab="YARD" onclick="setStatusFilter('YARD')" class="px-2 py-0.5 rounded-md text-slate-600 hover:text-slate-900 cursor-pointer transition">Di Yard (<?= $status_counts['YARD'] ?>)</button>
+                    <button type="button" data-status-tab="TRANSIT" onclick="setStatusFilter('TRANSIT')" class="px-2 py-0.5 rounded-md text-slate-600 hover:text-slate-900 cursor-pointer transition">Transit Gate (<?= $status_counts['TRANSIT'] ?>)</button>
+                    <button type="button" data-status-tab="RAIL" onclick="setStatusFilter('RAIL')" class="px-2 py-0.5 rounded-md text-slate-600 hover:text-slate-900 cursor-pointer transition">Di Rel KA (<?= $status_counts['RAIL'] ?>)</button>
+                    <button type="button" data-status-tab="OUT" onclick="setStatusFilter('OUT')" class="px-2 py-0.5 rounded-md text-slate-600 hover:text-slate-900 cursor-pointer transition">Sudah Keluar (<?= $status_counts['OUT'] ?>)</button>
+                </div>
             </div>
             <span class="text-[10px] font-bold text-slate-500 bg-white px-2 py-0.5 rounded border border-slate-200" id="rowCountDisplay">
                 Menampilkan <?= count($containers) ?> Kontainer
@@ -395,47 +456,60 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         elseif ($c['cargo_type'] === 'empty') $badge_cargo = 'bg-gray-100 text-gray-700 border-gray-300';
 
                         // Format posisi ringkas sesuai tahap kontainer di Dry Port
+                        $trCodeRow = trim((string)($c['assigned_train_code'] ?? ''));
                         if (($c['status'] ?? '') === 'in_transit') {
                             $pos_text = 'Koridor Gate -> Menunggu Lift-Off';
                         } elseif (($c['status'] ?? '') === 'on_rail') {
-                            $pos_text = 'Siding KA -> Menunggu Unloading';
+                            $pos_text = 'Siding KA ' . ($trCodeRow ?: '-') . ' (Gerbong ' . ($c['bay'] ?: '-') . ')';
+                        } elseif (($c['status'] ?? '') === 'departed') {
+                            $pos_text = 'Berangkat via KA ' . ($trCodeRow ?: 'Pelabuhan');
                         } elseif (($c['status'] ?? '') === 'gate_out') {
                             $pos_text = 'Telah Keluar Terminal (EIR Out)';
                         } else {
                             $pos_text = "Blok {$c['block']} / B{$c['bay']}-R{$c['row']}-T{$c['tier']}";
                         }
 
+                        $ctrKeyJson = strtoupper(trim((string)($c['container_number'] ?? '')));
                         $json_detail = htmlspecialchars(json_encode([
                             'container_number' => $c['container_number'],
                             'iso_code' => $c['iso_code'],
                             'size_type' => $c['size_type'],
                             'cargo_type' => strtoupper($c['cargo_type']),
-                            'rfid_tag' => $c['rfid_tag'],
-                            'sscc_code' => $c['sscc_code'],
-                            'gross_weight' => number_format($c['gross_weight_kg'], 0, ',', '.') . ' kg',
+                            'rfid_tag' => $c['rfid_tag'] ?: '-',
+                            'sscc_code' => $c['sscc_code'] ?: '-',
+                            'gross_weight' => number_format((float)($c['gross_weight_kg'] ?? 0), 0, ',', '.') . ' kg',
                             'owner_company' => $c['owner_company'],
-                            'seal_number' => $c['seal_number'],
-                            'customs_status' => $c['customs_status'],
+                            'seal_number' => $c['seal_number'] ?: '-',
+                            'customs_status' => $c['customs_status'] ?: 'PENDING',
+                            'status_raw' => $c['status'] ?? 'in_yard',
+                            'filter_status' => $c['filter_status'],
+                            'stage_label' => $c['stage_label'],
+                            'pos_text' => $pos_text,
                             'block' => $c['block'],
                             'bay' => $c['bay'],
                             'row' => $c['row'],
                             'tier' => $c['tier'],
-                            'gate_in_time' => $c['gate_in_time'] ? date('d M Y, H:i:s \W\I\B', strtotime($c['gate_in_time'])) : '-',
+                            'gate_in_time' => !empty($c['gate_in_time']) ? date('d M Y, H:i:s \W\I\B', strtotime($c['gate_in_time'])) : (!empty($c['created_at']) ? date('d M Y, H:i:s \W\I\B', strtotime($c['created_at'])) : '-'),
+                            'gate_out_time' => !empty($c['gate_out_time']) ? date('d M Y, H:i:s \W\I\B', strtotime($c['gate_out_time'])) : '-',
+                            'liftoff_time' => $c['liftoff_time'] ?? '-',
                             'dwell_time' => $c['dwell_time_text'],
                             'origin' => $c['origin'],
                             'destination' => $c['destination'],
                             'inbound_gate' => $c['inbound_gate'],
                             'inbound_truck' => $c['inbound_truck'],
                             'handling_equipment' => $c['handling_equipment'],
-                            'commodity' => $c['commodity']
+                            'commodity' => $c['commodity'],
+                            'events' => $ctr_events_map[$ctrKeyJson] ?? []
                         ]), ENT_QUOTES, 'UTF-8');
                         ?>
                         <tr class="hover:bg-orange-50/30 transition cursor-pointer container-row group" 
-                            onclick='showJourneyModal(<?= $json_detail ?>)'
+                            data-detail="<?= $json_detail ?>"
+                            onclick="showJourneyModalFromRow(this)"
                             data-container="<?= strtolower($c['container_number'] ?? '') ?>" 
                             data-owner="<?= strtolower($c['owner_company'] ?? '') ?>"
                             data-block="<?= strtoupper($c['block'] ?? '') ?>"
                             data-type="<?= strtolower($c['cargo_type'] ?? '') ?>"
+                            data-status="<?= $c['filter_status'] ?>"
                             data-rfid="<?= strtolower($c['rfid_tag'] ?? '') ?>">
                             
                             <!-- No -->
@@ -515,7 +589,7 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                                     </a>
                                     <?php endif; ?>
                                     <!-- Detail Modal Button -->
-                                    <button onclick='showJourneyModal(<?= $json_detail ?>)' class="px-2 py-1 bg-slate-100 hover:bg-orange-600 text-slate-700 hover:text-white text-[10px] font-semibold rounded-md transition shadow-2xs inline-flex items-center space-x-1 cursor-pointer" title="Buka Detail Milestone Audit">
+                                    <button onclick="showJourneyModalFromRow(this.closest('tr'))" class="px-2 py-1 bg-slate-100 hover:bg-orange-600 text-slate-700 hover:text-white text-[10px] font-semibold rounded-md transition shadow-2xs inline-flex items-center space-x-1 cursor-pointer" title="Buka Detail Milestone Audit">
                                         <i class="fa-solid fa-timeline text-[9px]"></i>
                                         <span>Jejak</span>
                                     </button>
@@ -615,10 +689,10 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         <div class="bg-blue-50/50 p-3 rounded-xl border border-blue-100">
                             <div class="flex items-center justify-between">
                                 <span class="font-bold text-gray-900">1. Asal &amp; Gate-In</span>
-                                <span class="text-[10px] text-gray-400 font-mono" id="m_gate_time">2026-09-19 08:30 WIB</span>
+                                <span class="text-[10px] text-gray-500 font-mono" id="m_gate_time">-</span>
                             </div>
                             <p class="text-gray-600 mt-1">
-                                <strong class="text-gray-900" id="m_origin">Pelabuhan Tanjung Priok</strong> &bull; <strong class="text-blue-700 font-mono" id="m_truck">B 9182 TE</strong> (<strong class="text-gray-800" id="m_lane">Gate 01 Lane A</strong>)
+                                <strong class="text-gray-900" id="m_origin">-</strong> &bull; <strong class="text-blue-700 font-mono" id="m_truck">-</strong> (<strong class="text-gray-800" id="m_lane">-</strong>)
                             </p>
                             <div class="mt-1.5 text-[10px] text-gray-500 flex items-center space-x-3">
                                 <span><i class="fa-solid fa-scale-balanced mr-1 text-blue-500"></i>VGM: Terverifikasi</span>
@@ -634,10 +708,10 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         </div>
                         <div class="bg-gray-50 p-3 rounded-xl border border-gray-100">
                             <div class="flex items-center justify-between">
-                                <span class="font-bold text-gray-900">2. Lift-Off Lapangan</span>
-                                <span class="text-[10px] text-gray-400 font-mono">+15 menit Gate-In</span>
+                                <span class="font-bold text-gray-900">2. Penanganan Alat Terminal</span>
+                                <span class="text-[10px] text-gray-500 font-mono" id="m_liftoff_time">-</span>
                             </div>
-                            <p class="text-gray-600 mt-1">Alat berat: <strong class="text-blue-700" id="m_equipment">RS-01</strong></p>
+                            <p class="text-gray-600 mt-1">Alat berat: <strong class="text-blue-700" id="m_equipment">-</strong></p>
                         </div>
                     </div>
 
@@ -648,14 +722,12 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         </div>
                         <div class="bg-emerald-50/60 p-3 rounded-xl border border-emerald-200">
                             <div class="flex items-center justify-between">
-                                <span class="font-bold text-emerald-900">3. Posisi Yard Aktif</span>
-                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800">AKTIF</span>
+                                <span class="font-bold text-emerald-900" id="m_pos_title">3. Posisi &amp; Status Terkini</span>
+                                <span class="px-2 py-0.5 rounded text-[10px] font-bold bg-emerald-100 text-emerald-800" id="m_pos_badge">AKTIF</span>
                             </div>
                             <div class="mt-1.5 flex items-center flex-wrap gap-2">
-                                <span class="font-mono font-bold text-xs bg-white px-2.5 py-1 rounded border border-emerald-300 text-emerald-800" id="m_yard_pos">
-                                    Blok A / Bay 01 / Row 01 / Tier 01
-                                </span>
-                                <span class="text-gray-600">Inap: <strong class="text-gray-900" id="m_dwell">1 hari 4 jam</strong> &bull; <span id="m_commodity">Automotive Spare Parts</span></span>
+                                <span class="font-mono font-bold text-xs bg-white px-2.5 py-1 rounded border border-emerald-300 text-emerald-800" id="m_yard_pos">-</span>
+                                <span class="text-gray-600">Dwell: <strong class="text-gray-900" id="m_dwell">-</strong> &bull; <span id="m_commodity">-</span></span>
                             </div>
                         </div>
                     </div>
@@ -668,108 +740,39 @@ $sppb_pct_disp       = $total_containers > 0 ? number_format(round(($cnt_sppb_ok
                         <div class="bg-gray-50 p-3 rounded-xl border border-gray-100">
                             <div class="flex items-center justify-between">
                                 <span class="font-bold text-gray-900">4. Kliring Pabean (CEISA)</span>
-                                <span class="text-[10px] text-emerald-600 font-bold">SPPB Disetujui</span>
+                                <span class="text-[10px] font-bold text-emerald-600" id="m_customs_badge">-</span>
                             </div>
-                            <p class="text-gray-600 mt-1">Segel: <strong class="text-gray-800 font-mono" id="m_seal">SN-JKT-102938</strong></p>
+                            <p class="text-gray-600 mt-1">Segel: <strong class="text-gray-800 font-mono" id="m_seal">-</strong></p>
                         </div>
                     </div>
 
                     <!-- Milestone 5: Outbound Intermodal Destination -->
                     <div class="relative pl-6">
-                        <div class="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-gray-300 ring-4 ring-gray-100 flex items-center justify-center text-[8px] text-white">
+                        <div class="absolute -left-[9px] top-0 w-4 h-4 rounded-full bg-gray-400 ring-4 ring-gray-100 flex items-center justify-center text-[8px] text-white">
                             <i class="fa-solid fa-arrow-right"></i>
                         </div>
                         <div class="bg-slate-50 p-3 rounded-xl border border-slate-200">
                             <div class="flex items-center justify-between">
-                                <span class="font-bold text-gray-900">5. Rencana Keluar</span>
-                                <span class="text-[10px] text-blue-600 font-semibold">Terjadwal</span>
+                                <span class="font-bold text-gray-900">5. Rencana / Realisasi Keluar</span>
+                                <span class="text-[10px] text-blue-600 font-semibold" id="m_out_badge">-</span>
                             </div>
-                            <p class="text-gray-700 mt-1">Tujuan: <strong class="text-[#0170b9]" id="m_destination">KA Logistik (Rel Siding ➔ Surabaya)</strong></p>
+                            <p class="text-gray-700 mt-1">Tujuan: <strong class="text-[#0170b9]" id="m_destination">-</strong></p>
                         </div>
                     </div>
 
                 </div>
             </div>
 
-            <!-- ======================================================================= -->
-            <!-- NEW SECTION: DCSA EVENT TIMELINE (TRACK & TRACE API)                    -->
-            <!-- ======================================================================= -->
-            <div class="border-t border-gray-100 pt-6 mt-2">
-                <div class="flex items-center justify-between mb-4">
+            <!-- RIWAYAT LOG EVENT DATABASE REALTIME (yard_events) -->
+            <div class="border-t border-gray-100 pt-5 mt-2">
+                <div class="flex items-center justify-between mb-3">
                     <h4 class="text-xs font-bold uppercase tracking-wider text-gray-800 flex items-center">
-                        <i class="fa-solid fa-satellite-dish mr-2 text-[#0170b9]"></i>DCSA Track & Trace Event Timeline
+                        <i class="fa-solid fa-list-check mr-2 text-[#0170b9]"></i>Log Event Operasional Tercatat (Database)
                     </h4>
-                    <span class="px-2 py-0.5 text-[9px] font-bold bg-slate-100 text-slate-500 rounded border border-slate-200">API v2.2</span>
+                    <span class="px-2 py-0.5 text-[9px] font-bold bg-slate-100 text-slate-600 rounded border border-slate-200" id="m_events_count">0 Event</span>
                 </div>
-                
-                <div class="bg-slate-50 p-4 rounded-xl border border-slate-200 shadow-inner overflow-x-auto">
-                    <div class="min-w-[600px]">
-                        <!-- DCSA Timeline Node Container -->
-                        <div class="relative flex items-center justify-between before:absolute before:inset-0 before:top-1/2 before:-translate-y-1/2 before:h-0.5 before:bg-slate-200 before:w-full z-0">
-                            
-                            <!-- Event 1: DEPA SGSIN -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-indigo-100 border-2 border-indigo-500 text-indigo-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-ship"></i></div>
-                                <span class="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[9px] font-bold mb-1">DEPA</span>
-                                <span class="text-[9px] font-mono text-gray-500">SGSIN</span>
-                            </div>
-
-                            <!-- Event 2: ARRI IDTPP -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-indigo-100 border-2 border-indigo-500 text-indigo-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-anchor"></i></div>
-                                <span class="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[9px] font-bold mb-1">ARRI</span>
-                                <span class="text-[9px] font-mono text-gray-500">IDTPP</span>
-                            </div>
-
-                            <!-- Event 3: DISCHARGE IDTPP -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-blue-100 border-2 border-blue-500 text-blue-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-crane"></i></div>
-                                <span class="px-1.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[9px] font-bold mb-1">DISCHARGE</span>
-                                <span class="text-[9px] font-mono text-gray-500">IDTPP</span>
-                            </div>
-
-                            <!-- Event 4: LOAD onto KA2518 -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-blue-100 border-2 border-blue-500 text-blue-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-train"></i></div>
-                                <span class="px-1.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[9px] font-bold mb-1">LOAD</span>
-                                <span class="text-[9px] font-mono text-gray-500">KA 2518</span>
-                            </div>
-
-                            <!-- Event 5: DEPA IDTPP -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-indigo-100 border-2 border-indigo-500 text-indigo-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-train-tram"></i></div>
-                                <span class="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[9px] font-bold mb-1">DEPA</span>
-                                <span class="text-[9px] font-mono text-gray-500">IDTPP</span>
-                            </div>
-
-                            <!-- Event 6: ARRI IDCKG -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-indigo-100 border-2 border-indigo-500 text-indigo-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-map-pin"></i></div>
-                                <span class="px-1.5 py-0.5 bg-indigo-50 text-indigo-700 border border-indigo-200 rounded text-[9px] font-bold mb-1">ARRI</span>
-                                <span class="text-[9px] font-mono text-gray-500">IDCKG</span>
-                            </div>
-
-                            <!-- Event 7: GATE_IN CIDP -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-blue-100 border-2 border-blue-500 text-blue-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-door-open"></i></div>
-                                <span class="px-1.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[9px] font-bold mb-1">GATE_IN</span>
-                                <span class="text-[9px] font-mono text-gray-500">CIDP</span>
-                            </div>
-
-                            <!-- Event 8: DROP_OFF Yard Block A-01 -->
-                            <div class="relative z-10 flex flex-col items-center w-24">
-                                <div class="w-7 h-7 bg-blue-100 border-2 border-blue-500 text-blue-600 rounded-full flex items-center justify-center text-[10px] mb-2 shadow-sm font-bold"><i class="fa-solid fa-boxes-stacked"></i></div>
-                                <span class="px-1.5 py-0.5 bg-blue-50 text-blue-700 border border-blue-200 rounded text-[9px] font-bold mb-1">DROP_OFF</span>
-                                <span class="text-[9px] font-mono text-gray-500">Yard A-01</span>
-                            </div>
-                            
-                        </div>
-                        <div class="mt-4 flex justify-center space-x-6 text-[9px]">
-                            <div class="flex items-center"><span class="w-2.5 h-2.5 rounded bg-blue-500 mr-1.5"></span><span class="text-gray-500">EQUIPMENT Event</span></div>
-                            <div class="flex items-center"><span class="w-2.5 h-2.5 rounded bg-indigo-500 mr-1.5"></span><span class="text-gray-500">TRANSPORT Event</span></div>
-                            <div class="flex items-center"><span class="w-2.5 h-2.5 rounded bg-emerald-500 mr-1.5"></span><span class="text-gray-500">SHIPMENT Event</span></div>
-                        </div>
-                    </div>
+                <div class="bg-slate-50 p-3 rounded-xl border border-slate-200 space-y-2 max-h-52 overflow-y-auto" id="m_events_list">
+                    <p class="text-[11px] text-slate-400 italic text-center py-2">Memuat riwayat event...</p>
                 </div>
             </div>
 
@@ -852,26 +855,57 @@ function printKontainerRekap() {
     );
 }
 
+window._cidpKontainerSync = window._cidpKontainerSync || {
+    statusFilter: 'ALL',
+    knownSig: '',
+    refreshing: false,
+    started: false
+};
+
+function escKontainerHtml(str) {
+    return String(str || '').replace(/[&<>"']/g, s => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[s]));
+}
+
+function syncKontainerStatusTabUI() {
+    const active = (window._cidpKontainerSync && window._cidpKontainerSync.statusFilter) || 'ALL';
+    document.querySelectorAll('#kontainerStatusTabs [data-status-tab]').forEach(btn => {
+        const isMe = btn.getAttribute('data-status-tab') === active;
+        btn.className = isMe
+            ? 'px-2 py-0.5 rounded-md bg-orange-600 text-white cursor-pointer transition'
+            : 'px-2 py-0.5 rounded-md text-slate-600 hover:text-slate-900 cursor-pointer transition';
+    });
+}
+
+function setStatusFilter(st) {
+    if (!window._cidpKontainerSync) window._cidpKontainerSync = { statusFilter: 'ALL' };
+    window._cidpKontainerSync.statusFilter = st || 'ALL';
+    syncKontainerStatusTabUI();
+    filterContainers();
+}
+
 // Filter realtime tabel kontainer
 function filterContainers() {
-    const searchVal = document.getElementById('searchInput').value.toLowerCase();
-    const blockVal = document.getElementById('filterBlock').value.toUpperCase();
-    const typeVal = document.getElementById('filterType').value.toLowerCase();
+    const searchVal = (document.getElementById('searchInput')?.value || '').toLowerCase();
+    const blockVal = (document.getElementById('filterBlock')?.value || '').toUpperCase();
+    const typeVal = (document.getElementById('filterType')?.value || '').toLowerCase();
+    const statusVal = ((window._cidpKontainerSync && window._cidpKontainerSync.statusFilter) || 'ALL').toUpperCase();
 
     const rows = document.querySelectorAll('#containerTable tbody tr.container-row');
 
     rows.forEach(row => {
         const container = row.getAttribute('data-container') || '';
         const owner = row.getAttribute('data-owner') || '';
-        const block = row.getAttribute('data-block') || '';
+        const block = (row.getAttribute('data-block') || '').toUpperCase();
         const type = row.getAttribute('data-type') || '';
         const rfid = row.getAttribute('data-rfid') || '';
+        const stRow = (row.getAttribute('data-status') || 'YARD').toUpperCase();
 
-        const matchSearch = (container.includes(searchVal) || owner.includes(searchVal) || rfid.includes(searchVal));
+        const matchSearch = (!searchVal || container.includes(searchVal) || owner.includes(searchVal) || rfid.includes(searchVal));
         const matchBlock = (!blockVal || block === blockVal);
         const matchType = (!typeVal || type === typeVal);
+        const matchStatus = (statusVal === 'ALL' || stRow === statusVal);
 
-        row.dataset.filteredOut = (matchSearch && matchBlock && matchType) ? '0' : '1';
+        row.dataset.filteredOut = (matchSearch && matchBlock && matchType && matchStatus) ? '0' : '1';
     });
 
     if (window.CIDPTableTools) {
@@ -880,35 +914,78 @@ function filterContainers() {
 }
 
 function resetFilter() {
-    document.getElementById('searchInput').value = '';
-    document.getElementById('filterBlock').value = '';
-    document.getElementById('filterType').value = '';
-    filterContainers();
+    const s = document.getElementById('searchInput');
+    const b = document.getElementById('filterBlock');
+    const t = document.getElementById('filterType');
+    if (s) s.value = '';
+    if (b) b.value = '';
+    if (t) t.value = '';
+    setStatusFilter('ALL');
+}
+
+function showJourneyModalFromRow(tr) {
+    if (!tr) return;
+    try {
+        const raw = tr.getAttribute('data-detail');
+        if (!raw) return;
+        showJourneyModal(JSON.parse(raw));
+    } catch (e) {
+        console.error('Gagal membaca detail kontainer:', e);
+    }
 }
 
 // Buka Modal Jejak Perjalanan
 function showJourneyModal(data) {
-    document.getElementById('m_container_number').innerText = data.container_number;
-    document.getElementById('m_size_type').innerText = data.size_type;
-    document.getElementById('m_cargo_type').innerText = data.cargo_type;
-    document.getElementById('m_owner').innerText = data.owner_company;
+    document.getElementById('m_container_number').innerText = data.container_number || '-';
+    document.getElementById('m_size_type').innerText = data.size_type || '-';
+    document.getElementById('m_cargo_type').innerText = data.cargo_type || '-';
+    document.getElementById('m_owner').innerText = data.owner_company || '-';
 
-    document.getElementById('m_rfid').innerText = data.rfid_tag;
-    document.getElementById('m_sscc').innerText = data.sscc_code;
-    document.getElementById('m_weight').innerText = data.gross_weight;
-    document.getElementById('m_customs').innerText = (data.customs_status === 'SPPB_CLEARED') ? 'SPPB Cleared' : 'Cek Fisik / Behandle';
+    document.getElementById('m_rfid').innerText = data.rfid_tag || '-';
+    document.getElementById('m_sscc').innerText = data.sscc_code || '-';
+    document.getElementById('m_weight').innerText = data.gross_weight || '-';
+    const cStatRaw = (data.customs_status || 'PENDING').toUpperCase();
+    const isCustomsOk = (cStatRaw === 'SPPB_CLEARED' || cStatRaw === 'NPE_ISSUED');
+    document.getElementById('m_customs').innerText = cStatRaw;
 
-    document.getElementById('m_origin').innerText = data.origin;
-    document.getElementById('m_truck').innerText = data.inbound_truck;
-    document.getElementById('m_lane').innerText = data.inbound_gate;
-    document.getElementById('m_equipment').innerText = data.handling_equipment;
+    document.getElementById('m_origin').innerText = data.origin || '-';
+    document.getElementById('m_truck').innerText = data.inbound_truck || '-';
+    document.getElementById('m_lane').innerText = data.inbound_gate || '-';
+    document.getElementById('m_equipment').innerText = data.handling_equipment || '-';
+    document.getElementById('m_liftoff_time').innerText = data.liftoff_time || '-';
 
-    document.getElementById('m_yard_pos').innerText = `Blok ${data.block} / Bay ${data.bay} / Row ${data.row} / Tier ${data.tier}`;
-    document.getElementById('m_dwell').innerText = data.dwell_time + ' di Yard';
-    document.getElementById('m_commodity').innerText = data.commodity;
-    document.getElementById('m_seal').innerText = data.seal_number;
-    document.getElementById('m_destination').innerText = data.destination;
-    document.getElementById('m_gate_time').innerText = data.gate_in_time || '2026-09-19 08:30 WIB';
+    document.getElementById('m_yard_pos').innerText = data.pos_text || `Blok ${data.block} / Bay ${data.bay} / Row ${data.row} / Tier ${data.tier}`;
+    document.getElementById('m_pos_badge').innerText = data.filter_status === 'OUT' ? 'KELUAR' : (data.filter_status === 'RAIL' ? 'ON RAIL' : (data.filter_status === 'TRANSIT' ? 'TRANSIT' : 'AKTIF'));
+    document.getElementById('m_dwell').innerText = data.dwell_time || '-';
+    document.getElementById('m_commodity').innerText = data.commodity || '-';
+    document.getElementById('m_seal').innerText = data.seal_number || '-';
+    document.getElementById('m_customs_badge').innerText = isCustomsOk ? `${cStatRaw} Disetujui` : cStatRaw;
+    document.getElementById('m_customs_badge').className = isCustomsOk ? 'text-[10px] font-bold text-emerald-600' : 'text-[10px] font-bold text-amber-600';
+    document.getElementById('m_destination').innerText = data.destination || '-';
+    document.getElementById('m_gate_time').innerText = data.gate_in_time || '-';
+    document.getElementById('m_out_badge').innerText = (data.gate_out_time && data.gate_out_time !== '-') ? ('Keluar: ' + data.gate_out_time) : (data.stage_label || 'Dalam Proses');
+
+    const evList = Array.isArray(data.events) ? data.events : [];
+    const evCountEl = document.getElementById('m_events_count');
+    const evListEl = document.getElementById('m_events_list');
+    if (evCountEl) evCountEl.innerText = `${evList.length} Event`;
+    if (evListEl) {
+        if (evList.length === 0) {
+            evListEl.innerHTML = '<p class="text-[11px] text-slate-400 italic text-center py-2">Belum ada event lapangan tercatat untuk kontainer ini.</p>';
+        } else {
+            evListEl.innerHTML = evList.map(ev => {
+                const eqText = [ev.equipment_id, ev.operator_name].filter(Boolean).join(' • ');
+                return `<div class="bg-white px-3 py-2 rounded-lg border border-slate-200/80 flex items-start justify-between gap-2 text-[11px]">
+                    <div class="min-w-0">
+                        <span class="px-1.5 py-0.5 rounded bg-blue-50 text-[#0170b9] border border-blue-200 font-bold text-[9.5px] font-mono mr-1.5">${escKontainerHtml(ev.event_type)}</span>
+                        <span class="text-slate-700 font-medium">${escKontainerHtml(ev.notes || '-')}</span>
+                        ${eqText ? `<div class="text-[10px] text-slate-400 mt-0.5"><i class="fa-solid fa-wrench mr-1"></i>${escKontainerHtml(eqText)}</div>` : ''}
+                    </div>
+                    <span class="text-[10px] font-mono text-slate-500 whitespace-nowrap shrink-0">${escKontainerHtml(ev.created_at)}</span>
+                </div>`;
+            }).join('');
+        }
+    }
 
     // Konfigurasi Link Aksi Pintas Lintas Modul
     const btn3D = document.getElementById('btnLink3D');
@@ -918,11 +995,12 @@ function showJourneyModal(data) {
     if (btnBill) btnBill.href = `dashboard.php?page=billing&search=${encodeURIComponent(data.container_number)}`;
 
     const btnYard = document.getElementById('btnLinkYard');
-    if (btnYard) btnYard.href = `dashboard.php?page=yard&find=${encodeURIComponent(data.container_number)}`;
+    const yardBlk = (data.block === 'R') ? 'REEFER' : (data.block === 'RAIL' ? 'D' : (data.block || 'A'));
+    if (btnYard) btnYard.href = `dashboard.php?page=yard&block=${encodeURIComponent(yardBlk)}&focus_box=${encodeURIComponent(data.container_number)}`;
 
     const reeferBtn = document.getElementById('btnLinkReefer');
     if (reeferBtn) {
-        if (data.cargo_type === 'REEFER' || data.block === 'R') {
+        if (data.cargo_type === 'REEFER' || data.block === 'REEFER' || data.block === 'R') {
             reeferBtn.classList.remove('hidden');
             reeferBtn.href = `dashboard.php?page=reefer&search=${encodeURIComponent(data.container_number)}`;
         } else {
@@ -991,23 +1069,21 @@ window.addEventListener('click', function(e) {
 });
 
 function getKontainerExportData() {
-    const headers = ['Nomor Kontainer', 'Tipe Kargo', 'Pemilik', 'Posisi Yard', 'Gate In', 'Dwell Time', 'Asal', 'Tujuan', 'Status Bea Cukai'];
+    const headers = ['Nomor Kontainer', 'Tipe Kargo', 'Pemilik', 'Posisi / Lokasi', 'Gate In', 'Dwell Time', 'Asal', 'Tujuan', 'Status Bea Cukai'];
     const rows = [];
     const tableRows = document.querySelectorAll('#containerTable tbody tr.container-row');
-    
+
     tableRows.forEach(row => {
-        if (row.style.display !== 'none') {
-            // We can extract data from the onclick JSON payload
-            const onclickStr = row.getAttribute('onclick') || '';
-            const match = onclickStr.match(/showJourneyModal\((.*?)\)/);
-            if (match && match[1]) {
+        if (row.style.display !== 'none' && row.dataset.filteredOut !== '1') {
+            const raw = row.getAttribute('data-detail');
+            if (raw) {
                 try {
-                    const data = JSON.parse(match[1]);
+                    const data = JSON.parse(raw);
                     rows.push([
                         data.container_number,
                         data.cargo_type,
                         data.owner_company,
-                        `Blok ${data.block} / B${data.bay}-R${data.row}-T${data.tier}`,
+                        data.pos_text || `Blok ${data.block} / B${data.bay}-R${data.row}-T${data.tier}`,
                         data.gate_in_time,
                         data.dwell_time,
                         data.origin,
@@ -1032,5 +1108,77 @@ function exportKontainerPDF() {
     const { headers, rows } = getKontainerExportData();
     CIDPExport.toPDF('Laporan Posisi & Pelacakan Kontainer', headers, rows, 'Laporan_Kontainer_CIDP');
 }
+
+async function refreshKontainerSilent() {
+    const state = window._cidpKontainerSync;
+    if (!state || state.refreshing) return;
+    if (!document.getElementById('containerTable')) return;
+    state.refreshing = true;
+    try {
+        const res = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok && typeof window.cidpApplyHtmlSnapshot === 'function') {
+            const htmlTxt = await res.text();
+            window.cidpApplyHtmlSnapshot(htmlTxt, { silentToast: true });
+        }
+    } catch (e) {
+        console.warn('Kontainer live sync refresh skipped:', e);
+    } finally {
+        state.refreshing = false;
+    }
+}
+
+window.cidpOnSoftRefresh = function () {
+    if (!document.getElementById('containerTable')) return;
+    syncKontainerStatusTabUI();
+    filterContainers();
+};
+
+(function initKontainerLiveSync() {
+    const state = window._cidpKontainerSync;
+    if (!state || state.started) return;
+    state.started = true;
+
+    async function pollDbSig(triggerRefreshOnDiff) {
+        if (document.hidden) return;
+        const tbl = document.getElementById('containerTable');
+        const modal = document.getElementById('journeyModal');
+        if (!tbl || (modal && !modal.classList.contains('hidden'))) return;
+        try {
+            const url = 'api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(state.knownSig || '');
+            const r = await fetch(url, { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+            if (!r.ok) return;
+            const d = await r.json();
+            const liveSig = d ? (d.db_signature || (d.system && d.system.db_signature) || '') : '';
+            if (liveSig) {
+                if (!state.knownSig) {
+                    state.knownSig = liveSig;
+                } else if (triggerRefreshOnDiff && !d.unchanged && liveSig !== state.knownSig) {
+                    state.knownSig = liveSig;
+                    await refreshKontainerSilent();
+                }
+            }
+        } catch (e) {}
+    }
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('cidp_twin_sync');
+            bc.onmessage = () => { refreshKontainerSilent(); };
+        }
+    } catch (e) {}
+
+    window.addEventListener('storage', function (ev) {
+        if (ev && ev.key === 'cidp_twin_sync_pulse') {
+            refreshKontainerSilent();
+        }
+    });
+
+    pollDbSig(false);
+    setInterval(() => pollDbSig(true), 3500);
+})();
 </script>
 

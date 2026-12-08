@@ -51,13 +51,13 @@ try {
         $db_stats['total_wagons'] = (int)$row[1];
     }
 
-    // Reefer containers count
-    $rf_stmt = $pdo->query("SELECT COUNT(*) FROM containers WHERE LOWER(cargo_type) LIKE '%reefer%' OR UPPER(block) IN ('R', 'REEFER')");
+    // Reefer containers count (aktif di dalam terminal, tidak termasuk 'expected')
+    $rf_stmt = $pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit') AND (LOWER(cargo_type) LIKE '%reefer%' OR UPPER(block) IN ('R', 'REEFER'))");
     $db_stats['reefer_count'] = (int)$rf_stmt->fetchColumn();
 
-    // Customs clearance stats
+    // Customs clearance stats (hanya kontainer yang sudah masuk/selesai terminal)
     $db_stats['customs_total'] = $db_stats['total_containers'];
-    $cust_clr_stmt = $pdo->query("SELECT COUNT(*) FROM containers WHERE customs_status = 'SPPB_CLEARED'");
+    $cust_clr_stmt = $pdo->query("SELECT COUNT(*) FROM containers WHERE status != 'expected' AND customs_status = 'SPPB_CLEARED'");
     $db_stats['customs_cleared'] = (int)$cust_clr_stmt->fetchColumn();
     if ($db_stats['customs_total'] > 0) {
         $db_stats['customs_pct'] = round(($db_stats['customs_cleared'] / $db_stats['customs_total']) * 100, 1);
@@ -114,6 +114,7 @@ if ($page === 'denah' || $page === 'simulator') {
     header('Location: dashboard.php?page=twin');
     exit;
 }
+$isTwinEmbed = ($page === 'twin' && (string)($_GET['embed'] ?? '') === '1');
 
 // Badge & Deskripsi Peran Nyata (RBAC)
 $__roleCatalog = cidp_role_catalog();
@@ -249,30 +250,36 @@ $tanggal_sekarang = get_localized_date($current_lang);
     </style>
     <!-- SheetJS for Excel Export (Offline Local Vendor) -->
     <script src="assets/vendor/xlsx.full.min.js"></script>
+    <!-- QRCode for Scannable Print & Document QR (Offline Local Vendor) -->
+    <script src="assets/vendor/qrcode.min.js"></script>
     <!-- jsPDF for PDF Export (Offline Local Vendor) -->
     <script src="assets/vendor/jspdf.umd.min.js"></script>
     <script src="assets/vendor/jspdf.plugin.autotable.min.js"></script>
     <!-- CIDP Export Utilities -->
-    <script src="assets/js/export-utils.js"></script>
+    <script src="assets/js/export-utils.js?v=20261208a"></script>
     <!-- CIDP Official Print Engine & Digital Stamp System -->
-    <link rel="stylesheet" href="assets/css/print-document.css?v=20261207d">
-    <script src="assets/js/print-engine.js?v=20261207h"></script>
+    <link rel="stylesheet" href="assets/css/print-document.css?v=20261208a">
+    <script src="assets/js/print-engine.js?v=20261208a"></script>
     <!-- Grid.js (Offline Local Vendor) -->
     <link rel="stylesheet" href="assets/vendor/gridjs/mermaid.min.css?v=6.2.0">
     <!-- CIDP Executive UX Layer (Modern-Matte + Responsive Container Queries) -->
     <link rel="stylesheet" href="assets/css/executive-ux.css?v=20261207f">
     <script src="assets/js/executive-ux.js?v=20261206a"></script>
 </head>
-<body class="text-gray-800 antialiased min-h-screen h-[100dvh] w-full max-w-[100vw] overflow-hidden flex bg-cdp-light">
+<body class="text-gray-800 antialiased min-h-screen h-[100dvh] w-full max-w-[100vw] overflow-hidden flex <?= $isTwinEmbed ? 'cidp-twin-embed bg-slate-950' : 'bg-cdp-light' ?>">
 
+    <?php if (!$isTwinEmbed): ?>
     <!-- Sidebar Component -->
     <?php include_once __DIR__ . '/components/sidebar.php'; ?>
+    <?php endif; ?>
 
     <!-- Main Wrapper -->
     <div id="appFrame" class="flex-1 min-w-0 w-full max-w-full flex flex-col h-full overflow-hidden relative">
         
+        <?php if (!$isTwinEmbed): ?>
         <!-- Header & Top Navigation Component -->
         <?php include_once __DIR__ . '/components/header.php'; ?>
+        <?php endif; ?>
 
         <?php if (!empty($login_toast_data)): ?>
         <!-- ======================================================================= -->
@@ -344,12 +351,37 @@ $tanggal_sekarang = get_localized_date($current_lang);
         <?php endif; ?>
 
         <!-- Main Content Scrollable Area (Fluid Edge-to-Edge Container) -->
-        <main class="flex-1 overflow-x-hidden overflow-y-auto cdp-batik-canvas relative" style="container-type: inline-size; container-name: cidp-main;">
-            <div class="p-3 sm:p-4 lg:p-5 xl:p-6 w-full space-y-3.5 sm:space-y-4">
+        <main class="flex-1 <?= $isTwinEmbed ? 'overflow-hidden bg-slate-950' : 'overflow-x-hidden overflow-y-auto cdp-batik-canvas' ?> relative" style="container-type: inline-size; container-name: cidp-main;">
+            <!-- Print-Only Official Corporate Letterhead (when printing directly from browser) -->
+            <div id="cidpPrintGlobalLetterhead" class="hidden p-4 pb-3 border-b-2 border-[#002f5e] bg-white">
+                <div class="flex items-center justify-between gap-4">
+                    <div class="flex items-center gap-3">
+                        <img src="assets/img/logo.png" alt="Logo CIDP" style="width:44px; height:44px;" class="object-contain">
+                        <div>
+                            <div class="text-sm font-black text-[#002f5e] uppercase leading-tight">CONCLUSION INTERMODAL DRY PORT (35 HA)</div>
+                            <div class="text-[10px] font-bold text-slate-600">PT Multi Terminal Indonesia (Pelindo Group) &bull; Sistem Manajemen Dry Port Terpadu</div>
+                        </div>
+                    </div>
+                    <div class="flex items-center gap-3">
+                        <img src="assets/img/Logo_Baru_Pelindo_(2021).png" alt="Pelindo" style="height:18px; width:auto;" class="object-contain">
+                        <img src="assets/img/Bea%20cukai.png" alt="Kemenkeu Bea Cukai" style="height:26px; width:auto;" class="object-contain">
+                        <div class="text-right text-[9px] text-slate-600 border-l border-slate-300 pl-2">
+                            <div class="font-bold text-slate-900">RINGKASAN CONTROL TOWER</div>
+                            <div>Dicetak: <?= date('d/m/Y H:i') ?> WIB</div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+            <div id="cidpMainContentWrap" class="<?= $isTwinEmbed ? 'p-0 w-full h-full' : 'p-3 sm:p-4 lg:p-5 xl:p-6 w-full space-y-3.5 sm:space-y-4' ?>">
+
+                <?php if (!$isTwinEmbed): ?>
+                <!-- Banner Peringatan Global Saat Simulasi Gangguan Jaringan / Edge Buffer Aktif -->
+                <?php include_once __DIR__ . '/components/network_sim_banner.php'; ?>
 
                 <!-- Strip Status Eksekutif untuk Pusat Kendali; Penunjuk Estafet Alur untuk Halaman Stasiun Operasional -->
                 <?php if (in_array($page, ['beranda', 'twin', 'settings'], true)) { include_once __DIR__ . '/components/exec_status.php'; } ?>
                 <?php include_once __DIR__ . '/components/flow_banner.php'; ?>
+                <?php endif; ?>
 
                 <?php if ($page !== 'beranda' && !can_view($page, $role)): ?>
                 <div class="bg-white rounded-2xl p-8 sm:p-10 border border-rose-200 text-center flex flex-col items-center justify-center max-w-xl mx-auto my-8 animate-fadeIn">
@@ -393,8 +425,6 @@ $tanggal_sekarang = get_localized_date($current_lang);
                     <?php include_once __DIR__ . '/pages/cfs.php'; ?>
                 <?php elseif ($page === 'billing'): ?>
                     <?php include_once __DIR__ . '/pages/billing.php'; ?>
-                <?php elseif ($page === 'scanner'): ?>
-                    <?php include_once __DIR__ . '/pages/scanner.php'; ?>
                 <?php elseif ($page === 'customs'): ?>
                     <?php include_once __DIR__ . '/pages/customs.php'; ?>
                 <?php elseif ($page === 'settings'): ?>
@@ -416,8 +446,10 @@ $tanggal_sekarang = get_localized_date($current_lang);
 
             </div>
             
+            <?php if (!$isTwinEmbed): ?>
             <!-- Footer Component -->
             <?php include_once __DIR__ . '/components/footer.php'; ?>
+            <?php endif; ?>
         </main>
     </div>
 
@@ -426,6 +458,6 @@ $tanggal_sekarang = get_localized_date($current_lang);
     <script src="assets/js/cidp-grid.js?v=20261207f"></script>
     <script src="assets/js/table-tools.js?v=20261206a"></script>
     <script src="assets/js/dashboard.js?v=20261206a"></script>
-    <script src="assets/js/action-guard.js?v=20261207f"></script>
+    <script src="assets/js/action-guard.js?v=20261208b"></script>
 </body>
 </html>

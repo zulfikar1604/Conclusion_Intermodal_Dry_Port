@@ -75,6 +75,7 @@ try {
         $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, operator_name, notes, billable_amount, created_at) VALUES ('CFS_PALLET_OUT', ?, ?, ?, ?, 0, NOW())")
             ->execute([$pal['container_origin'] ?: '-', $cfsEqId, $cfsOpNm, "Dispatch kargo SSCC {$sscc} dari Gudang LCL via {$cfsEqId} ({$cfsOpNm})"]);
 
+        cidp_invalidate_live_twin_cache();
         $state = get_live_twin_state($pdo, true);
         cfs_json_out([
             'success' => true,
@@ -210,23 +211,146 @@ try {
             'bl_number'         => $in['bl_number'] ?? '',
             'source'            => 'Rampa CFS',
         ]);
+        cidp_invalidate_live_twin_cache();
         $state = get_live_twin_state($pdo, true);
-
         cfs_json_out([
             'success'    => true,
             'job_number' => $resJob['job_number'],
             'message'    => "Job {$resJob['job_type']} {$resJob['job_number']} untuk kontainer {$ctr} aktif di Rampa {$resJob['dock_ramp']} ({$resJob['equipment_id']} • {$resJob['operator_name']}).",
             'state'      => $state
         ]);
-    } elseif ($action === 'complete_cfs_job') {
+    } elseif ($action === 'auto_dock_in' || $action === 'create_job') {
+        $dock_ramp = strtoupper(trim((string)($in['dock_ramp'] ?? '')));
+        $ctr_num   = strtoupper(trim((string)($in['container_number'] ?? '')));
+        $plate     = strtoupper(trim((string)($in['truck_plate'] ?? '')));
+        $job_type  = strtoupper(trim((string)($in['job_type'] ?? 'STRIPPING')));
+        $consignee = trim((string)($in['shipper_consignee'] ?? ''));
+        $bl_no     = trim((string)($in['bl_number'] ?? ''));
+        $pkgs      = max(1, (int)($in['total_packages'] ?? 24));
+        $weight    = max(100.0, (float)($in['total_weight_kg'] ?? 9500.0));
+
+        if ($ctr_num === '') {
+            $autoRow = $pdo->query("SELECT c.container_number, c.booking_bl_number, c.consignee_shipper, c.gross_weight_kg,
+                    COALESCE(
+                        (SELECT t.license_plate FROM trucks t WHERE t.container_number = c.container_number AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1),
+                        (SELECT p.truck_plate FROM preadvice p WHERE p.container_number = c.container_number ORDER BY p.id DESC LIMIT 1),
+                        ''
+                    ) AS auto_plate,
+                    COALESCE(
+                        (SELECT t.mission_type FROM trucks t WHERE t.container_number = c.container_number AND t.status <> 'gate_out' ORDER BY t.id DESC LIMIT 1),
+                        ''
+                    ) AS auto_mission
+                FROM containers c
+                WHERE c.status IN ('in_yard','in_transit')
+                  AND (c.cargo_type = 'lcl' OR c.block = 'CFS')
+                  AND NOT EXISTS (SELECT 1 FROM cfs_jobs cj WHERE cj.container_number = c.container_number AND cj.status IN ('IN_PROGRESS','HOLD','COMPLETED'))
+                ORDER BY (c.status = 'in_transit') DESC, c.id DESC
+                LIMIT 1")->fetch(PDO::FETCH_ASSOC);
+            if (!$autoRow) {
+                cfs_json_out(['success' => false, 'message' => 'Tidak ada antrean truk/kontainer LCL di lapangan. Pindai masuk truk LCL dari Pre-Advice -> Kamera Scan Gate terlebih dahulu.'], 409);
+            }
+            $ctr_num   = strtoupper((string)$autoRow['container_number']);
+            $plate     = $plate !== '' ? $plate : strtoupper((string)$autoRow['auto_plate']);
+            $consignee = $consignee !== '' ? $consignee : (string)($autoRow['consignee_shipper'] ?: 'Customer Gudang LCL');
+            $bl_no     = $bl_no !== '' ? $bl_no : (string)($autoRow['booking_bl_number'] ?: '');
+            $weight    = (float)($autoRow['gross_weight_kg'] ?: $weight);
+            if (($autoRow['auto_mission'] ?? '') === 'lcl_pickup' || stripos($bl_no, 'LCL-AMB') === 0) {
+                $job_type = 'STUFFING';
+            }
+        }
+
+        $res = cidp_cfs_assign_free_ramp_auto($pdo, [
+            'container_number'  => $ctr_num,
+            'dock_ramp'         => $dock_ramp !== '' ? $dock_ramp : null,
+            'truck_plate'       => $plate,
+            'job_type'          => $job_type,
+            'shipper_consignee' => $consignee ?: 'Customer Gudang LCL',
+            'bl_number'         => $bl_no,
+            'total_packages'    => $pkgs,
+            'total_weight_kg'   => $weight,
+            'source'            => 'Sensor Ultrasonik HW-06 Rampa',
+        ]);
+        cidp_invalidate_live_twin_cache();
+        cfs_json_out([
+            'success' => true,
+            'title'   => "Rampa {$res['dock_ramp']} Aktif ({$res['mode_label']})",
+            'message' => "Armada " . ($res['truck_plate'] ?: 'Terdaftar') . " ({$res['container_number']}) merapat ke Rampa {$res['dock_ramp']} ({$res['job_number']}) • dilayani {$res['equipment_id']} ({$res['operator_name']}).",
+            'data'    => $res,
+        ]);
+    } elseif ($action === 'pickup_cargo_ramp') {
+        $sscc  = trim((string)($in['pallet_sscc'] ?? ''));
+        $plate = strtoupper(trim((string)($in['truck_plate'] ?? '')));
+        if ($sscc === '') {
+            cfs_json_out(['success' => false, 'message' => 'Pilih muatan kargo LCL yang akan diambil.'], 400);
+        }
+        $pSt = $pdo->prepare("SELECT * FROM cfs_pallets WHERE pallet_sscc = ? LIMIT 1");
+        $pSt->execute([$sscc]);
+        $pRow = $pSt->fetch(PDO::FETCH_ASSOC);
+        if (!$pRow) {
+            cfs_json_out(['success' => false, 'message' => "Data kargo LCL {$sscc} tidak ditemukan."], 404);
+        }
+        if (strtoupper((string)$pRow['status']) === 'DISPATCHED') {
+            cfs_json_out(['success' => false, 'message' => "Kargo LCL {$sscc} sudah diambil sebelumnya."], 409);
+        }
+        if ($plate === '') {
+            $waitPu = $pdo->query("SELECT license_plate FROM trucks WHERE mission_type = 'lcl_pickup' AND status IN ('in_yard','scheduled') ORDER BY (status = 'in_yard') DESC, id DESC LIMIT 1")->fetchColumn();
+            $plate  = $waitPu ? strtoupper((string)$waitPu) : ('B ' . rand(9100, 9899) . ' CFS');
+        }
+        $res = cidp_cfs_assign_free_ramp_auto($pdo, [
+            'container_number'  => $sscc,
+            'dock_ramp'         => $in['dock_ramp'] ?? null,
+            'truck_plate'       => $plate,
+            'job_type'          => 'STUFFING',
+            'shipper_consignee' => (string)($pRow['consignee'] ?: 'Penerima Kargo LCL'),
+            'bl_number'         => (string)($pRow['customs_doc'] ?: 'LCL-AMB'),
+            'total_packages'    => max(1, (int)($pRow['carton_count'] ?: 20)),
+            'total_weight_kg'   => max(100.0, (float)($pRow['gross_weight_kg'] ?: 1200.0)),
+            'total_cbm'         => max(0.5, (float)($pRow['cbm'] ?: 2.0)),
+            'source'            => 'Panggilan Ambil Kargo LCL (HW-06 Rampa)',
+        ]);
+        $pdo->prepare("UPDATE cfs_pallets SET status = 'STAGING_OUT' WHERE id = ?")->execute([$pRow['id']]);
+        cidp_invalidate_live_twin_cache();
+        cfs_json_out([
+            'success' => true,
+            'title'   => "Truk Pengambil Sandar di Rampa {$res['dock_ramp']} (AMBIL LCL)",
+            'message' => "Truk {$plate} merapat ke Rampa {$res['dock_ramp']} untuk memuat {$pRow['commodity_name']} ({$sscc}). Klik Selesai Ambil di kartu Rampa {$res['dock_ramp']} setelah barang naik ke truk.",
+            'data'    => $res,
+        ]);
+    } elseif ($action === 'weigh_add_cargo') {
+        $ctr_orig  = strtoupper(trim((string)($in['container_origin'] ?? '')));
+        $commodity = trim((string)($in['commodity_name'] ?? 'Kargo Konsolidasi LCL'));
+        $consignee = trim((string)($in['consignee'] ?? 'PT Mitra Penerima LCL'));
+        $cartons   = max(1, (int)($in['carton_count'] ?? 24));
+        $weight    = max(50.0, (float)($in['gross_weight_kg'] ?? 850.0));
+        $cbm       = max(0.5, (float)($in['cbm'] ?? round($weight / 350, 2)));
+        $sscc      = '001899' . date('His') . rand(100000, 999999);
+
+        $pdo->prepare("INSERT INTO cfs_pallets (pallet_sscc, container_origin, commodity_name, consignee, category, carton_count, gross_weight_kg, cbm, rack_location, customs_doc, customs_status, status, entry_date)
+            VALUES (?, ?, ?, ?, 'general', ?, ?, ?, 'STAGING-LCL', 'SPPB-LCL', 'CLEARED', 'IN_RACK', NOW())")
+            ->execute([$sscc, $ctr_orig ?: 'LCL-DIRECT', $commodity, $consignee, $cartons, $weight, $cbm]);
+
+        $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
+            VALUES ('FLOOR_SCALE_WEIGH', ?, ?, 'CFS', 'HW-21 Scale 3T & HW-19 Barcode', ?, NOW())")
+            ->execute([$ctr_orig ?: $sscc, $cfsEqId, "Timbangan HW-21 & Scan HW-19 mencatat kargo LCL {$sscc} ({$commodity}, {$cartons} koli, {$weight} kg, {$cbm} CBM) berstatus Siap Diambil."]);
+        cidp_invalidate_live_twin_cache();
+        cfs_json_out([
+            'success'     => true,
+            'pallet_sscc' => $sscc,
+            'title'       => 'Kargo LCL Ditimbang (HW-21) & Siap Diambil',
+            'message'     => "Label {$sscc} ({$commodity} • {$weight} kg • {$cbm} CBM) masuk daftar Siap Diambil & tampil di Digital Twin 3D.",
+        ]);
+    } elseif ($action === 'complete_cfs_job' || $action === 'complete_job') {
         $jobId = (int)($in['job_id'] ?? 0);
-        $resDone = cidp_cfs_complete_job_unified($pdo, $jobId);
-        $state = get_live_twin_state($pdo, true);
+        $dockRamp = strtoupper(trim((string)($in['dock_ramp'] ?? '')));
+        $resDone = cidp_cfs_complete_job_unified($pdo, $jobId, $dockRamp !== '' ? $dockRamp : null);
+        cidp_invalidate_live_twin_cache();
+        $modeDone = ($resDone['job_type'] === 'STRIPPING') ? 'Bongkar LCL' : 'Ambil LCL';
 
         cfs_json_out([
             'success' => true,
-            'message' => "Job {$resDone['job_number']} selesai." . ($resDone['extra_desc'] !== '' ? $resDone['extra_desc'] : " Stuffing kontainer {$resDone['container_number']} siap diberangkatkan."),
-            'state' => $state
+            'title'   => "Selesai {$modeDone} di Rampa {$resDone['dock_ramp']} — Truk Siap Gate-Out",
+            'message' => "Job {$resDone['job_number']} selesai & Rampa {$resDone['dock_ramp']} kembali kosong (Siaga)." . ($resDone['extra_desc'] ?? ''),
+            'data'    => $resDone,
         ]);
     } else {
         cfs_json_out(['success' => false, 'message' => 'Aksi tidak dikenali.'], 400);

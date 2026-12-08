@@ -1,167 +1,216 @@
-# Panduan Live Demo End-to-End, Simulasi Error & Penanganan Masalah — CIDP Dry Port
+# PANDUAN LIVE DEMO END-TO-END & SKENARIO UJI ERROR
+## Conclusion Intermodal Dry Port (CIDP) — Urutan Langkah Operasional Lengkap
 
-Dokumen ini adalah skenario demonstrasi operasional lengkap sekaligus **panduan lengkap simulasi gangguan/error, interlock proteksi, dan cara mengatasinya** yang selaras dengan aplikasi bersih terbaru (**7 Tahap + Depo Kosong**), [`PANDUAN_MASTER_PRESENTASI_FINAL_CIDP.md`](PANDUAN_MASTER_PRESENTASI_FINAL_CIDP.md), [`STATUS_IMPLEMENTASI.md`](STATUS_IMPLEMENTASI.md), dan [`TABEL_ASUMSI_DEMO.md`](TABEL_ASUMSI_DEMO.md).
+- **Pembaruan Terakhir:** 8 Desember 2026
+- **Tujuan Dokumen:** Menjadi buku pegangan langkah-demi-langkah (step-by-step) saat mendemokan aplikasi **CIDP 35 Ha** dari awal hingga selesai — mulai dari konfigurasi Pengaturan live ke Dashboard, siklus Truk & Yard/Alat, Reefer 380V, CFS LCL, Depo Kontainer Kosong, Kereta Api 2-Arah Strict Event-Driven, Milestone Truk & Strict Gate-Out, hingga **Uji Simulasi Error, Keamanan API, BCP Offline, dan Penanganan Anomali SOP**.
 
-> **Catatan Kejujuran Akademik:** Seluruh aturan bisnis, validasi barcode Gate IN/OUT 1x, interlock alat berat/Reefer/Bea Cukai/Billing, antrean DLQ, milestone truk, tagihan faktur otomatis, dan histori event tersimpan nyata di **MySQL** (lokal XAMPP & InfinityFree), sedangkan perangkat keras fisik lapangan dan sistem eksternal produksi (`CEISA 4.0`, `PT KAI`, `Odoo Cloud`) direpresentasikan lewat antarmuka web prototipe.
-
----
-
-## 1. Persiapan Sebelum Demo (30 Detik)
-
-1. Pastikan **Apache** dan **MySQL** di XAMPP dalam status **Running** (atau gunakan URL live hosting **InfinityFree** bila demo daring).
-2. Buka portal dan klik **`Masuk Portal`**, login menggunakan **`admin@cidp.ac.id` / `admin123`**.
-3. *(Disarankan)* Buka **`Dashboard & KPI`** di tab 1 dan **`Peta 3D (Live)`** di tab 2 agar penguji dapat melihat perubahan posisi kontainer dan status alert 3D secara langsung.
+> **Tips Presentasi Lancar:** Ikuti urutan **Tahap 0 -> Tahap 7** di bawah ini secara beruntun agar setiap layar saling terhubung dengan data transaksi nyata di MySQL dan animasi 3D WebGL.
 
 ---
 
-## 2. Alur Operasional Normal (End-to-End 7 Tahap + Jalur Khusus)
+## TAHAP 0 — Persiapan Awal, Cek Baseline 200 Pre-Advice & Pengaturan Live KPI
 
-### A. Jalur Utama FCL (`MSKU9182374` / Booking Baru)
-1. **Control Tower (`Dashboard & KPI` & `Peta 3D (Live)`):**
-   * Tunjukkan KPI utama, **Pita Alur 7 Tahap**, **`Pusat Pengecualian Operasional`** *(banner kuning/merah pengumpul seluruh masalah aktif)*, serta **Inspeksi Slot Live 3D (`KOSONG` vs `TERISI`)**.
-2. **Tahap 1 — `Pre-Advice & Booking`:**
-   * Daftarkan booking baru pada **`Registrasi Pre-Advice / Booking`** (`3.1 Inbound Impor`, `3.2 Outbound Ekspor`, atau `3.3 Empty Return`).
-   * Klik ikon **Barcode** pada baris untuk memperlihatkan **Tiket Barcode Gate Pass** + timestamp WIB, lalu klik **`Scan Gate-In ->`**.
-3. **Tahap 2A — `Gate & EIR Digital` (`Kamera Barcode Gate-In`):**
-   * Di panel **`Pemindai Kamera Barcode / QR Gate-In & Gate-Out`**, pastikan mode **`Gate-In (Masuk)`** aktif pada lajur **`IN-01..06`**.
-   * Pindai barcode tiket via kamera/foto/input scanner -> Gate-In sukses `1x`, EIR masuk tercatat, tiket otomatis terkunci dari scan masuk ulang (**anti-double scan**), dan biaya **`[SRV-GATE-IN]` (`Rp 50.000 + PPN`)** otomatis berstatus **`PAID`** untuk Odoo. *(Panel trigger manual disembunyikan terlipat khusus keadaan darurat kamera rusak)*.
-   * Buka **`Milestone Truk`** *(pengganti Appointment Truk)* untuk memperlihatkan progres 5 tahap nyata truk dan armada langsir internal **`KTT-01..03`** lengkap dengan timestamp WIB yang responsif.
-4. **Tahap 3 & 4 — `Yard Planning` -> `Alat & Work Order`:**
-   * Di **`Yard Planning`**, tetapkan slot kosong `Blok–Bay–Row–Tier` pada `Meja Kerja Yard Planner` -> klik **Tetapkan Slot (`-> Alat Berat`)**.
-   * Di **`Alat & Work Order`**, eksekusi **`Lift-Off`** -> box berpindah ke Yard (`in_yard`) dan tampil di **`Peta 3D (Live)`**. Truk pengantar otomatis masuk daftar **`Siap Gate-Out` (Chassis Kosong)**.
-5. **Tahap 5 & 6 (Paralel) — `Bea Cukai & D/O` + `Billing & Tarif`:**
-   * Di **`Bea Cukai & D/O`** (1 layar): klik **`Analisis Risiko Semua (CEISA)`** / **`Cek CEISA`** untuk menerbitkan **SPPB**, klik **`Rilis D/O`**, dan tunjukkan **Gantry X-Ray 6 MeV (`HW #19`)** + tabel **Smart GPS E-Seal (`JT701`)** & **`Cetak BAP E-Seal (A4)`**.
-   * Di **`Billing & Tarif`**: tunjukkan komponen biaya otomatis (*Gate-In, LOLO, Storage/Reefer/CFS*), klik **`Bayar Lunas`** pada faktur **`PENDING`** (melepas hold **`BILLING_UNPAID`**), dan tunjukkan tab **Integrasi Odoo ERP**.
-6. **Tahap 7 & 2B — Keluar Terminal (`Kamera Barcode Gate-Out` atau `Kereta & Manifest`):**
-   * **Keluar Truk (Impor):** Truk penjemput masuk **`Gate-In`** -> **`Alat & Work Order`** eksekusi **`Lift-On`** -> kembali ke **`Gate & EIR Digital`**, pilih mode **`Gate-Out (Keluar)`**, pindai barcode tiket (`Gate-Out Rp 0`). Palang terbuka karena semua syarat tuntas, lalu tiket terkunci permanen!
-   * **Keluar Kereta (Ekspor — `Kereta & Manifest`):** Perlihatkan **Peta GIS Koridor Rel `Cikarang (IDCKG) ↔ Tanjung Priok (IDJKT)`**, muat ekspor `SPPB_CLEARED` ke **`KA 2519`**, berangkatkan manifest, kelola **Gerbong Siding** + tautan **`Eksekusi Alat Berat (WO) ->`**, & unduh/salin **BAPLIE UN/EDIFACT**.
-
-### B. Jalur Khusus Terpadu
-* **Gudang CFS (LCL) (1 Layar):** Masuk via `Kamera Gate-In` -> di **`Gudang CFS (LCL)`** gunakan deteksi otomatis **`Auto HW-06`** pada **5 Pintu Rampa (`D1–D5`)** -> **`Selesai Bongkar -> Gate-Out`** (muatan LCL otomatis berstatus **`Siap Diambil`**, box kosong bekas LCL otomatis pindah ke **`Blok EMPTY`**). Truk lokal penjemput klik **`Ambil di Rampa ->`** -> **`Selesai Ambil -> Gate-Out`** -> keluar lewat **`Kamera Gate-Out` (`Rp 0`)**.
-* **Pendingin (Reefer) (2 Tab):** `Lift-Off RS-03` ke **`Blok REEFER`** otomatis menyambungkan listrik **`380V` (`HW-23`)** -> pantau suhu, tagihan kWh, & **Peta 300 Soket 380V** -> wajib tekan **`Un-Plug` K3** sebelum **`Lift-On`** diizinkan.
-* **Kontainer Kosong (`Kontainer Kosong`, 1 Layar):** **Cuci/Repair (`Selesai -> Siap Pakai`)** -> **Daftar Stok & Chip Pelayaran** -> **Release Order Ekspor (FIFO)** / **Street Turn** / **Order Reposisi**.
-* **Lacak & AI:** **`Lacak Kontainer`** *(khusus pantau read-only + tautan Next Action)*, **`Scan QR / Box`** *(Kamera Langsung, Unggah Gambar, Galeri DB)*, & **`AI Agent Otonom`** *(analitik MySQL + Chart.js + HITL Guardrail)*.
+1. **Sinkronisasi Parameter Sistem -> Dashboard Live (Pengaturan -> Dashboard & KPI):**
+   - Buka menu **Pengaturan** -> tab `Fasilitas & SLA`.
+   - Amati 15 parameter utama terminal (seperti `Kapasitas Yard`, `Target Truck TAT`, `Target Dwelling`, `Plug Reefer Aktif`, `Ambang Hotspot Reefer`, dll.).
+   - (Opsional Demo Live) Ubah salah satu nilai parameter (misal Target Truck TAT atau Target Dwelling), lalu klik `Simpan Parameter & Bahasa Sistem`.
+   - Buka menu **Dashboard & KPI**: pastikan nilai target pada kartu KPI, **TAT Truk nyata**, dan indikator peringatan langsung mengikuti perubahan dari **Pengaturan** (bukan angka statis).
+2. **Cek Kondisi Awal 200 Pre-Advice & Rel Kosong:**
+   - Buka menu **Pre-Advice & Booking** -> tab `1. Daftar Booking Pre-Advice (EDI)`.
+   - Dalam kondisi baseline reset (`seed_200_pregate`), sistem menyediakan **200 Pre-Advice** (`PG-001`..`PG-200`) siap dipindai untuk seluruh jenis proses (Impor/Ekspor Dry, KA `2518–2522`, LCL CFS, Reefer, DG, Empty Return, & Reposisi).
+   - Buka **Peta 3D (Live)** atau **Kereta & Manifest**: pastikan jalur rel `Track-01` & `Track-02` tampak **kosong** (belum ada kereta sebelum tombol kedatangan ditekan).
 
 ---
 
-## 3. Panduan Lengkap Simulasi Error, Anomali, Interlock & Cara Mengatasinya
+## TAHAP 1 — Buat Booking Pre-Advice Manual & Scan Kamera Gate-In (1x)
 
-Bagian ini menjawab pertanyaan penguji *"Bagaimana kalau terjadi error, pelanggaran dokumen, alat/listrik lupa dicabut, double scan, atau gangguan server?"*. Seluruh skenario di bawah **benar-benar dijalankan langsung di aplikasi** menggunakan aturan validasi MySQL yang aktif:
+### Langkah 1A — Buat Booking Baru (Atau Gunakan Pre-Advice PG-...)
+1. Masuk ke menu **Pre-Advice & Booking** -> panel `Registrasi Pre-Advice / Booking`.
+2. Isi form:
+   - `Alur Pergerakan` (wajib): pilih misal `3.1 Inbound Impor (Isi)` atau `3.2 Outbound Ekspor (Isi)`.
+   - `No. Kontainer` (wajib): masukkan nomor unik baru (misal `MAEU8812345`). Sistem otomatis menolak jika nomor kontainer sedang aktif di dalam terminal.
+   - `Plat Truk`: boleh diisi manual (misal `B 9481 UEK`) atau **dibiarkan kosong** (sistem otomatis menghasilkan pelat truk unik anti-tabrakan).
+   - `Shipping Line`, `No. BL atau Booking` (wajib), `Consignee / Shipper`, `Ukuran`, `Tipe Kargo`.
+3. Klik `Simpan + Jejak Audit`.
+4. Data langsung muncul di daftar Pre-Advice dengan kode tiket `PG-...`, status awal di **Milestone Truk** masuk **Tahap 1** (`1. Pre-Advice / Antre Gate`).
 
-### Skenario Error 1 — Truk Datang Bermasalah di Awal (e-DO Kadaluarsa, Salah Kontainer OCR, Overload VGM, Segel Putus, BC 2.3 Mismatch)
-* **Menu:** **`Pre-Advice & Booking`** *(bisa langsung dilihat juga di badge alert **`Dashboard & KPI`** -> **`Anomali Pre-Advice / DLQ`**)*
-* **Cara Memicu / Menunjukkan Error di Layar:**
-  1. Pada panel **`Antrean Pre-Advice & Anomali`**, ubah dropdown filter status dari `Di Luar & Hold Gate` menjadi **`Hanya Data Anomali (6 Kasus)`**.
-  2. Tunjukkan kepada penguji kondisi error nyata yang terdata (misal `DOC_DO_EXPIRED`, `CONTAINER_MISMATCH`, `VGM_OVERWEIGHT`, `SEAL_TAMPERED`, `OCR_CHECKDIGIT_ERROR`, `CUSTOMS_DOC_MISMATCH`).
-  3. *(Uji Blokir di Gerbang)* Ambil salah satu kode Pre-Gate bermasalah tersebut (misal `PG-002`) lalu coba pindai/kirim di **`Gate & EIR Digital` (`Kamera Barcode Gate-In`)** -> palang **otomatis menolak masuk** karena antrean berstatus `HOLD / ANOMALI`.
-* **Apa yang Terjadi:** Status baris terkunci **`HOLD GATE` / `Siap Uji Anomali`**, tombol **`Scan Gate-In ->`** disembunyikan sehingga sopir tidak bisa lolos masuk diam-diam.
-* **Cara Mengatasinya Step-by-Step:**
-  1. Klik tombol kuning **`SOP`** pada baris bermasalah di **`Pre-Advice & Booking`** -> panel merah **`INTERLOCK AKTIF — TERTAHAN`** muncul bersama rincian penyebab & dampaknya.
-  2. Pilih salah satu dari **2 Keputusan SOP Resmi**:
-     * **Opsi A — `Tolak & Putar Balik`:** Sistem menerbitkan slip Berita Acara Penolakan **`BA-TOLAK/CIDP/...`** dan mengunci armada (`Putar Balik / REJECTED`).
-     * **Opsi B — `Atasi Masalah Sesuai SOP`:** Setelah dokumen/segel/berat diperbaiki (perpanjang e-DO, amandemen kontainer, atau timbang ulang SOLAS VGM), sistem melepas hold (`SOP OK`) sehingga tombol **`Scan Gate-In ->`** aktif kembali.
+### Langkah 1B — Cetak Label QR Gate Pass & Scan Kamera Gate-In (1x)
+1. Buka menu **Gate & EIR Digital** (atau klik tombol `Gate-In (Masuk)` / `Tahap 2: Kamera Scan Gate ->`).
+2. Pada **Plaza Gate 10 Lajur** atau tabel antrean, klik `Label QR` untuk melihat/mencetak **Label QR Gate Pass** resmi (termasuk barcode tiket `PG-...` & nomor kontainer; berbeda dari Surat Jalan).
+3. Pada blok `Pemindai Kamera Barcode / QR Gate-In & Gate-Out`, pilih mode `Gate-In (Masuk)`:
+   - Gunakan tombol `Scan Masuk` (atau aktifkan `Nyalakan Kamera Gate` untuk pindai webcam/gambar, atau pilih tiket `PG-...`).
+   - Pastikan **berat timbangan VGM 80T** terbaca valid dan Gate-In berhasil.
+   - Biaya gerbang `[SRV-GATE-IN]` langsung tercatat lunas di **Billing & Tarif**, dan **Milestone Truk** maju ke **Tahap 2** (`2. Gate-In / Timbang VGM`).
+4. **Uji Anti-Duplikasi Gate-In (Opsional Demo Cepat):** Coba scan ulang tiket `PG-...` yang sama -> sistem menolak tegas dengan kode `409 ALREADY_SCANNED` agar satu tiket tidak bisa dipakai masuk dua kali.
 
----
-
-### Skenario Error 2 — Double Scan Barcode (`409 ALREADY_SCANNED`) & Barcode/Check-Digit Palsu
-* **Bagian A — Uji Double Scan Tiket di Gerbang (`Gate & EIR Digital`):**
-  * **Cara Simulasi Error:**
-    1. Lakukan **Scan Masuk (`Gate-In`)** yang sah untuk satu kode tiket `PG-...`.
-    2. Segera ulangi memindai / mengirim **kode tiket `PG-...` yang sama persis** pada mode **`Gate-In (Masuk)`**.
-  * **Apa yang Terjadi:** Pemindai menampilkan peringatan tolak **`409 ALREADY_SCANNED`** (*tiket sudah digunakan masuk & terkunci*); tidak terjadi *double gate-in* maupun penagihan `[SRV-GATE-IN]` ganda.
-  * **Cara Mengatasinya:** Sopir wajib menyelesaikan siklus hingga selesai lalu menggunakan **mode `Gate-Out (Keluar)`**, atau gunakan tiket/siklus baru dari **`Pre-Advice & Booking`** bila armada benar-benar melakukan kunjungan baru.
-
-* **Bagian B — Uji Barcode Cacat / Salah Check Digit / E-Seal Putus (`Scan QR / Box`):**
-  * **Cara Simulasi Error:**
-    1. Buka menu **`Scan QR / Box`**.
-    2. Pada **Galeri Kode Barcode & QR**, klik tab merah **`Anomali Pre-Advice DB`**.
-    3. Klik tombol **`Pindai & Uji`** pada kartu **`OCR ERROR`** *(digit ke-11 salah)*, **`SEAL PUTUS`** (`TAMPERED-BROKEN`), atau tiket bermasalah. *(Atau unggah gambar/pindai barcode yang tidak terdaftar via `Unggah Gambar / Dokumen`)*.
-  * **Apa yang Terjadi:** Inspector kanan menampilkan status **`FAILED / ANOMALI`** dengan pembuktian perhitungan matematis **ISO 6346 Modulo-11** / **GS1 SSCC Modulo-10**.
-  * **Cara Mengatasinya:** Jika kesalahannya hanya pada digit ke-11 OCR, klik tautan biru **`Koreksi ke ... ->`** pada kartu Inspector untuk memverifikasi kode ISO yang benar; jika masalahnya segel putus atau tanpa booking, arahkan petugas menyelesaikan **SOP** di **`Pre-Advice & Booking`**.
+> **Catatan Mode Manual Darurat:** Jika kamera/scanner tidak tersedia, buka panel terlipat `Tampilkan Mode Manual` -> isi form Gate-In manual -> klik `Simpan Manual Gate-In & Buka Palang ->`.
 
 ---
 
-### Skenario Error 3 — Truk Mencoba Gate-Out Sebelum Proses Selesai (`409 PROCESS_NOT_COMPLETED` & Dual-Clearance Lock)
-* **Menu:** **`Gate & EIR Digital`**
-* **Cara Simulasi Error:**
-  1. Setelah truk & kontainer **baru masuk Gate-In** (belum **`Lift-Off`** / belum **`Lift-On`**, atau masih ada kewajiban **`SPPB`**, **`D/O`**, **`Billing Belum Lunas`**, **`Rampa CFS`**, atau **`Reefer 380V`**):
-  2. Pindahkan pemindai kamera ke mode **`Gate-Out (Keluar)`**, masukkan kode tiket **`PG-...`** atau nomor kontainer yang belum selesai tersebut, lalu klik **`Scan Keluar`**. *(Atau pada tabel **Log Transaksi Gerbang Real-Time**, klik tombol kuning **`Lock`** pada baris armada yang belum cleared)*.
-* **Apa yang Terjadi:** Palang tetap terkunci! Sistem menolak dengan pesan **`409 PROCESS_NOT_COMPLETED`** atau popup **`Dual-Clearance Interlock Gate-Out`** yang menyebut persis dokumen/tahap apa yang masih kurang. *(Jika truk sudah sah Gate-Out lalu discan Out lagi, sistem juga menolak dengan **`409 ALREADY_GATED_OUT`**)*.
-* **Cara Mengatasinya:**
-  1. Ikuti checklist syarat yang disebut sistem: selesaikan **`Lift-Off`/`Lift-On`** di **`Alat & Work Order`** (atau **`Selesai Bongkar/Ambil`** di **`Gudang CFS`**), terbitkan **`SPPB` + `Rilis D/O`** di **`Bea Cukai & D/O`**, lunasi faktur di **`Billing & Tarif`**, dan **`Un-Plug` 380V** bila Reefer.
-  2. Ulangi scan pada mode **`Gate-Out (Keluar)`** -> status berhasil **`Gate-Out Rp 0`**.
+## TAHAP 2 — Penumpukan Yard, Work Order Alat Berat & Digital Twin 3D Real-Time
+
+1. Buka menu **Alat & Work Order** -> bagian `Work Order Alat Berat`.
+2. Opsional: klik `Auto-Assign Operator per Blok Yard` untuk menugaskan operator ke setiap blok secara seimbang.
+3. Pilih Work Order `Lift-Off` untuk kontainer yang baru masuk:
+   - Klik `Eksekusi WO` untuk memproses satu per satu, atau klik `Eksekusi Massal Work Order Lift-Off (Masuk Yard)` jika memproses beberapa kontainer sekaligus.
+   - Sistem menempatkan kontainer secara vertikal dari bawah ke atas (`Tier 1 -> Tier 4`) anti-bentrok dan anti-melayang.
+   - **Dampak Otomatis Setelah Lift-Off:**
+     - Truk pengantar kosong langsung diarahkan antre menuju Gate-Out (**Milestone Truk Tahap 4:** `4. Siap Scan Gate-Out`).
+     - Status kontainer berubah menjadi `in_yard` (atau diarahkan ke Rampa **CFS** `D1–D5` / plug **Reefer 380V** sesuai jenis kargonya).
+     - Animasi alat berat dan penumpukan box langsung tampil sinkron di **Peta 3D (Live)**.
+4. Buka menu **Yard Planning** untuk memverifikasi slot & melakukan relokasi jika dibutuhkan:
+   - Klik bay pada `Matriks Okupansi & Penampang Yard Real-Time` (mendukung `Pop-out Bay 2D`, `Export Excel`, dan `Cetak A4`).
+   - Klik `Shifting / Relokasi Slot` -> klik `Auto-Slot Optimal` (atau isi tujuan Blok–Bay–Row–Tier) -> klik `Tetapkan Slot & Kirim WO`.
+   - Untuk relokasi langsung oleh operator VMT tanpa pindah halaman, klik `Relokasi VMT` -> pilih slot tujuan -> klik `Eksekusi Relokasi`. (Aksi VMT ini otomatis memajukan status Milestone Truk bila terkait operasi truk).
 
 ---
 
-### Skenario Error 4 — Penahanan Bea Cukai Jalur Merah (`NHI P2`), Gantry X-Ray 6 MeV, & Buka E-Seal
-* **Menu:** **`Bea Cukai & D/O`** -> **`Alat & Work Order`**
-* **Cara Simulasi Error:**
-  1. Di **Bagian 1 (`Daftar Tunggal Dokumen & D/O`)**, pilih kontainer berstatus isi (*full*) lalu klik tombol merah **`NHI P2`**.
-  2. Pilih alasan penahanan (mis. *Selisih Berat VGM / Indikasi Barang Larangan Pembatasan*) -> klik **`Terbitkan NHI & WO Blok E`**.
-* **Apa yang Terjadi:** Kontainer otomatis masuk **Jalur Merah (Hold Pabean)**, status di **`Peta 3D (Live)`** & **`Dashboard & KPI`** (`Customs Hold`) langsung berubah merah, **`Gate-Out` & `Muat KA` terkunci**, dan muncul perintah pemindahan pemeriksaan ke **Blok E (Behandle)**.
-* **Cara Mengatasinya Step-by-Step:**
-  1. Jika di baris dokumen muncul **`WO Blok E ->`**, buka **`Alat & Work Order`** dan jalankan pemindahan ke Blok E (*Behandle*).
-  2. Kembali ke **`Bea Cukai & D/O`**, gulir ke **Bagian 2 (`Gantry X-Ray 6 MeV — HW #19`)**, pilih kontainer Jalur Merah tersebut -> klik **`Pindai X-Ray 6 MeV`** untuk merekam hasil radiografi ke database.
-  3. Di **4 Bay Pemeriksaan Behandle (`B1–B4`)** / baris dokumen, klik **`Input LHP ->`** dan simpan Laporan Hasil Pemeriksaan (*Sesuai / Bersih*) -> status berubah **`SPPB_CLEARED`** -> klik **`Rilis D/O`**.
-  4. Untuk kontainer dengan segel elektronik di **Bagian 3 (`Smart GPS E-Seal JT701`)**, klik **`Buka Kunci`** saat rilis resmi & **`Cetak BAP E-Seal (A4)`**.
+## TAHAP 3 — Modul Khusus: Reefer 380V (2 Tab), Gudang CFS LCL & Depo Empty
+
+Jalankan modul yang relevan dengan tipe kargo yang didemokan:
+
+### 3A. Pendingin (Reefer) — 2 Tab Bersih & Interlock K3 380V
+1. Buka menu **Pendingin (Reefer)** (kini terdiri dari **2 tab inti** tanpa panel duplikat):
+   - Tab `1. Monitoring End-to-End & Paralel Reefer`: pantau suhu supply/setpoint, kWh listrik, dan status alarm aktif.
+   - Tab `2. Peta 300 Soket (Real DB) & Grafik Suhu 24J`: lihat peta soket real DB dan tren suhu 24 jam.
+2. Untuk mencolokkan kontainer Reefer baru: klik `+ Plug-In Baru` -> pilih kontainer & soket -> klik `Konfirmasi Plug-In`. (Tindakan Plug-In ini tercatat di telemetry dan menyinkronkan alert suhu ke Dashboard hanya untuk unit aktif yang sedang tercolok).
+3. Untuk mengeluarkan kontainer Reefer (Wajib K3):
+   - Klik `Lepas Steker & Terbitkan Nota` (sistem memutus aliran listrik 380V, mencatat pemakaian kWh ke tagihan Billing, dan membuka kunci K3 `UNPLUG_REQUIRED`).
+   - Klik `Cetak Berita Acara Suhu (A4)` atau `Log HACCP` bila perlu bukti audit rantai dingin.
+
+### 3B. Gudang CFS (LCL) — 5 Pintu Rampa (D1–D5)
+1. Buka menu **Gudang CFS (LCL)**.
+2. Pada bagian `1. 5 Pintu Rampa Gudang LCL (D1 – D5)`, lihat truk/kontainer yang bersandar di rampa (atau aktifkan via `Auto HW-06`).
+3. Klik `+ Timbang Kargo (HW-21)` untuk menimbang partai barang LCL dan menerbitkan **label barcode** `SSCC-18` -> `Simpan & Terbitkan SSCC`.
+4. Pada `2. Muatan LCL Gudang`, klik `Ambil di Rampa ->` saat muatan siap diserahkan ke truk penjemput, lalu klik `Selesai -> Gate-Out` setelah selesai muat. Kotak bekas stripping otomatis tercatat dan diarahkan ke `Blok EMPTY`.
+
+### 3C. Depo Kontainer Kosong (Blok EMPTY) — Alur 1 Layar Sederhana
+1. Buka menu **Kontainer Kosong** -> terbagi menjadi **2 bagian inti**:
+   - `1. Stok Kontainer Kosong`: gunakan filter (`Semua`, `Siap Pakai`, `Dipesan`, `Cuci / Repair`, `Akan Datang`, `Sudah Keluar`). Box yang selesai dicuci/perbaikan dapat langsung ditandai `Siap Dipakai Ekspor`.
+   - `2. Pesanan & Pengeluaran Box Kosong`: pilih kebutuhan melalui tombol:
+     - `Pesanan Ekspor`: alokasi box kosong `Siap Pakai` berdasarkan urutan **FIFO** untuk booking shipper ekspor.
+     - `Pakai Ulang Langsung` (Street Turn): setujui kontainer impor yang baru dikosongkan agar langsung dipakai muat ekspor tanpa kembali menumpuk di depo.
+     - `Kirim / Minta Stok` (Reposisi): isi form `Kirim Order Stok` untuk mengirim atau menarik stok kontainer kosong antar-depo / pelabuhan.
 
 ---
 
-### Skenario Error 5 — Lupa Cabut Kabel Listrik `380V` Reefer Sebelum Lift-On (Interlock K3)
-* **Menu:** **`Alat & Work Order`** <-> **`Pendingin (Reefer)`**
-* **Cara Simulasi Error:**
-  1. Pilih kontainer **Reefer** yang baru masuk **`Blok REEFER`** (*pasca `Lift-Off RS-03`, otomatis colok `380V HW-23`*), lalu selesaikan SPPB, D/O, dan Billing Lunas hingga muncul Work Order **`Lift-On`** di **`Alat & Work Order`**.
-  2. Buka **`Alat & Work Order`** tab **`Muat Keluar (Lift-On)`** dan lihat tombol eksekusi pada kontainer Reefer tersebut.
-* **Apa yang Terjadi:** Tombol **`Lift-On`** otomatis **diblokir K3** dengan label **`Steker 380V Aktif`** agar kabel 380V tidak putus tertarik Reach Stacker! Tersedia tautan pintasan **`Reefer: Cabut Steker 380V ->`**.
-* **Cara Mengatasinya:** Klik tautan tersebut menuju **`Pendingin (Reefer)`** -> klik tombol merah **`Un-Plug` (`Lepas Steker 380V`)** pada kontainer terkait (tagihan kWh otomatis terkunci ke Billing) -> kembali ke **`Alat & Work Order`**, tombol **`Lift-On`** kini aktif siap dijalankan! *(Jika terdapat unit Reefer bersuhu **`ALARM`**, operator juga dapat menjalankan **`Cold Chain Rescue`** di **`AI Agent Otonom`**)*.
+## TAHAP 4 — Kereta Api Intermodal 2-Arah (Strict Event-Driven)
+
+1. Buka menu **Kereta & Manifest** (dan siapkan **Peta 3D (Live)** di tab/layar lain bila ingin memamerkan animasi 3D bersamaan):
+   - Amati kondisi awal: `Track-01` & `Track-02` dalam status **Rel Kosong** (`scheduled`), tidak ada lokomotif atau gerbong tampil di kanvas 3D.
+2. **Skenario Muat Ekspor ke Pelabuhan (Track-02):**
+   - Klik `Datangkan Kereta Kosong` -> konfirmasi -> rangkaian gerbong datar kosong (`16.8 m`) masuk melaju ke `Track-02` (timestamp tercatat tepat saat aksi dijalankan).
+   - Lihat Tabel `2A. Kontainer Siap Muat -> KA ...`: baris berprioritas tinggi (`in_yard`, moda `RAIL`, `NPE_ISSUED` / `SPPB_CLEARED`, tanpa hold) otomatis tercentang.
+   - Klik `Muat Otomatis Sesuai Kapasitas Gerbong` (atau pilih baris lalu klik `Muat Kontainer Tercentang`, atau `Muat Sekarang` per baris).
+   - Di **Peta 3D (Live)**, amati RTG/Alat blok asal memindahkan kontainer ke Truk Internal `CDP-TT-01` menuju sisi rel, lalu `RTG-01` menaikkan box ke gerbong `Track-02`.
+   - Setelah gerbong siap/penuh, klik `Berangkatkan Kereta` -> rangkaian kereta berjalan keluar di kanvas 3D lalu menghilang dari rel. Di bagian bawah `Manifest Kereta Berangkat & Konfirmasi Gate-In Pelabuhan`, dapat diklik `Konfirmasi Kedatangan Pelabuhan` bila kereta tiba di Tanjung Priok.
+3. **Skenario Bongkar Impor dari Pelabuhan (Track-01):**
+   - Klik `Datangkan Kereta Bawa Barang` -> kereta impor bersandar di `Track-01` membawa daftar kontainer lengkap beserta blok tujuan masing-masing (`rec_block`).
+   - Pada Tabel `2B. Muatan Kereta Datang -> Yard`, klik `Bongkar Semua Otomatis` (atau `Bongkar Sekarang` per kontainer).
+   - Di **Peta 3D (Live)**, `RTG-01` menurunkan box dari rel ke Truk Internal `CDP-TT-02`, yang langsung melaju ke blok tujuan (`Blok A` / `B` / `Reefer` / `DG` / `CFS`, tidak terpaku ke satu blok saja) untuk ditumpuk di slot kosong hasil `auto-slot`.
+   - Setelah semua terangkut, klik `Berangkatkan Kereta (Rel Kosong)` hingga rel kembali bersih.
 
 ---
 
-### Skenario Error 6 — Kontainer Rusak / Kotor di Depo Kosong & Hold Kargo di Gudang CFS (LCL)
-* **Depo Kosong (`Kontainer Kosong`):**
-  * **Kondisi Error/Hold:** Box bekas bongkaran atau return memiliki status **`Cuci / Perbaikan (MAINTENANCE / WASHING)`**. Sistem mencegah box tersebut tampil di daftar **`Siap Pakai (AVAILABLE)`** sehingga tidak bisa dialokasikan ke **Order Ekspor (FIFO)** atau **Street Turn** sebelum perbaikan selesai.
-  * **Cara Mengatasi:** Pada **Bagian 1 (`Box yang Perlu Cuci / Perbaikan`)**, klik **`Selesai -> Siap Pakai`** agar box bersih kembali ke stok edar `Blok EMPTY`.
-* **Gudang CFS (`Gudang CFS (LCL)`):**
-  * **Kondisi Error/Hold:** Truk LCL yang belum menyelesaikan proses di **`5 Pintu Rampa D1–D5`** tetap tertahan apabila mencoba **`Gate-Out`**.
-  * **Cara Mengatasi:** Klik **`Selesai Bongkar -> Gate-Out`** (otomatis memindahkan box bekas LCL ke **`Blok EMPTY`** dan kargo menjadi **`Siap Diambil`**) atau **`Selesai Ambil -> Gate-Out`** -> baru truk bisa keluar lewat **`Kamera Gate-Out` (`Rp 0`)**.
+## TAHAP 5 — Bea Cukai, Billing, FIFO Auto-Pickup, Milestone Truk & Strict Gate-Out
+
+### Langkah 5A — Penyelesaian Bea Cukai & Billing
+1. Buka menu **Bea Cukai & D/O**:
+   - Klik `Analisis Risiko Semua (CEISA)` untuk mengevaluasi jalur kontainer (`SPPB_CLEARED` untuk Jalur Hijau / `RED_LANE` untuk Jalur Merah).
+   - Jika ada box Jalur Merah / perlu pemeriksaan: klik `Pindai X-Ray 6 MeV` -> lanjutkan pemeriksaan fisik Behandle Blok E -> klik `Setujui LHP & Rilis SPPB`. Pastikan status **D/O Released** aktif.
+   - Pada bagian `3. Smart GPS E-Seal (JT701)` (segel elektronik pengawas koridor PLP Priok <-> CIDP):
+     - Sebelum `SPPB_CLEARED` terbit, tombol `Buka Segel` otomatis memblokir (`ESEAL_SPPB_REQUIRED`).
+     - Setelah SPPB terbit, klik `Buka Segel` -> status tersimpan permanen di DB menjadi `UNLOCKED` (lalu tombol berubah ke `Kunci GPS`), dan bisa dicetak bukti resminya lewat tombol `BAP` / `Cetak BAP E-Seal (A4)`.
+2. Buka menu **Billing & Tarif**:
+   - Pada tab `Daftar Faktur & Invoice`, temukan tagihan terkait (Handling/Storage/Reefer/CFS/Rail).
+   - Klik `Bayar Lunas` -> hold `BILLING_UNPAID` terbuka otomatis dan sinkron ke ledger `Integrasi Odoo ERP` (bisa dicoba `Test Koneksi Ulang (Live Ping)` dan `Cetak Dokumen Resmi (A4)`).
+
+### Langkah 5B — FIFO Auto-Pickup, Milestone Truk (5 Tahap) & Strict Gate-Out
+1. **Bukti Auto-Pickup FIFO:** Untuk kontainer Yard (`SPPB + D/O + Lunas`) atau box Empty yang paling lama menumpuk, sistem otomatis membuatkan jadwal truk penjemput (`PG-PU-...`). Cek melalui tombol `Lihat Daftar Pre-Gate & Pickup` di halaman **Milestone Truk**.
+2. **Alur Angkut & Keluar (Lift-On -> Milestone Truk -> Gate-Out):**
+   - Jika kontainer masih di Yard: buka **Alat & Work Order** -> eksekusi `Lift-On` (atau `Eksekusi Massal Lift-On ke Truk Penjemput`). (Untuk Reefer, pastikan steker sudah dilepas di modul Reefer lebih dulu).
+   - Buka menu **Milestone Truk**:
+     - Perhatikan badge dinamis di sidebar (`X Siap Out` / `X Aktif`).
+     - Amati filter 5 tahap (`1. Pre-Advice / Antre Gate` -> `2. Gate-In / Timbang VGM` -> `3. Yard / Alat / CFS` -> `4. Siap Scan Gate-Out` -> `5. Selesai Keluar`).
+     - Untuk truk di **Tahap 4**, tombol aksi otomatis menyesuaikan kondisi kekurangan/kesiapan:
+       - `Bayar Tagihan ->` jika masih ada invoice tertunda,
+       - `Setujui di Gate ->` jika lunas namun belum disetujui petugas Gate,
+       - `Scan Gate-Out ->` jika sudah disetujui dan siap melintasi palang keluar.
+     - Tersedia tombol `Cetak Surat Jalan Resmi (A4)`, `Cetak Label QR Gate Pass`, serta ekspor laporan `Excel` dan `PDF`.
+3. **Persetujuan Tanpa Reload & Eksekusi Gate-Out (Gate & EIR Digital):**
+   - Buka menu **Gate & EIR Digital** -> gunakan filter log aktivitas (`Perlu Setujui`, `Siap Rilis / Scan Out`, `Proses Yard (IN)`, `Tertahan Billing / Lock`, `Selesai Out`).
+   - Klik `Setujui Keluar` pada truk yang sudah lunas: layar tetap diam pada posisi scroll (**Zero-Reload**).
+   - Pilih mode `Gate-Out (Keluar)` / klik `Aktifkan Mode OUT`, lalu klik `Rilis Out` atau `Scan Out` (`Rp 0`).
+   - Buka **Peta 3D (Live)**: truk bergerak keluar melewati lajur Gate-Out `OUT-01..04` dan menghilang dengan rapi setelah melewati portal. Milestone Truk tercatat **Tahap 5** (`5. Selesai Keluar`).
 
 ---
 
-### Skenario Error 7 — Gangguan Jaringan H2H (`CEISA` / `Odoo` Down), Antrean Error (`DLQ`), & Input Manual Ber-Audit
-* **Menu:** **`Pre-Advice & Booking`** (`Tab 1 Mode Darurat`, `Tab 2 Proteksi Jaringan & Error (DLQ)`, `Tab 3 Koneksi Cloud Odoo`)
-* **Cara Menunjukkan Error & Solusi Darurat:**
-  1. **Saat CEISA / API Pelayaran Putus di Lapangan:** Klik panel terlipat **`Mode Darurat / Input Manual SPPB & D/O (Jejak Audit Wajib)`** di atas **`Pre-Advice & Booking`** -> pilih `SPPB_MANUAL` / `DO_MANUAL` / `NPE_MANUAL` -> isi nomor kontainer di Yard, nomor dokumen fisik resmi, nama petugas otorisasi, & alasan jejak audit -> klik **`Simpan + Jejak Audit`**. Kontainer langsung terproses tanpa menunggu API eksternal, tetapi seluruh perubahan tercatat di jejak audit permanen.
-  2. **Saat Terdapat Pesan Gagal / Karantina di DLQ (`Tab 2`):** Tunjukkan KPI merah **`4. Antrean Error (Karantina DLQ)`** atau banner **`Pusat Pengecualian Operasional`** di Dashboard -> buka **Tab 2 (`2. Proteksi Jaringan & Error (DLQ)`)** -> klik **`Coba Ulang`** / **`Coba Ulang Semua Gagal`** atau selesaikan melalui tombol **`SOP`** hingga karantina kembali bersih (`0 Error`).
-  3. **Saat Sinkronisasi Invoice Odoo Tertunda (`Tab 3`):** Buka **Tab 3 (`3. Koneksi Cloud Odoo & Token API`)** -> jalankan tombol **`Sinkronkan Semua Invoice`** / **`Coba Ulang Sync`** agar seluruh status faktur selaras 2 arah.
+## TAHAP 6 — Pelacakan Real-Time, Dashboard TOC & AI Agent
+
+1. **Lacak Kontainer:**
+   - Uji filter status real-time: `Semua`, `Di Yard`, `Transit Gate`, `Di Rel KA`, dan `Sudah Keluar`.
+   - Klik `Jejak` pada baris kontainer yang baru selesai diproses untuk memverifikasi audit trail lengkap beserta waktu WIB aktual di setiap tahap, lalu coba ekspor `Excel`.
+2. **Dashboard & KPI:**
+   - Buka `Pelacakan Konsinyasi Peti Kemas` (**TOC Locator**): ketik nomor kontainer **ATAU** kode Pre-Advice (`PG-...`) -> klik `Lacak` -> sistem menampilkan posisi real-time termasuk tahap `READY_OUT` sebelum Gate-Out.
+   - Amati pita `5 Alur Operasional` (`1 Gate-In Auto-Paid`, `2 Cek VGM 80T`, `3 Yard Blok A–E`, `4 Gudang LCL`, `5 Reefer 380V`, `6 Siding KA`) dan KPI `TAT Truk` & `Reefer` yang 100% sinkron dengan database live.
+3. **AI Agent Otonom:**
+   - Klik contoh pertanyaan cepat (seperti "Dwelling time berapa sekarang?" atau "Tampilkan grafik okupansi blok!") untuk mendemokan asisten berbasis MySQL.
 
 ---
 
-### Skenario Error 8 — Rem Pengaman Finansial AI Agent (`HITL_PENDING` untuk Transaksi `>= Rp 5 Jt`)
-* **Menu:** **`AI Agent Otonom`**
-* **Cara Simulasi Guardrail AI:**
-  1. Pastikan kebijakan Guardrail di pojok kanan header chat disetel ke **`Seimbang (Auto + HITL)`** *(atau **`Strict HITL`**)*.
-  2. Ketik perintah bernilai tinggi pada kotak prompt chat, misalnya:  
-     `Terbitkan tagihan penalti koreksi penanganan kontainer MSKU9182374 senilai Rp 6.500.000`
-* **Apa yang Terjadi:** AI **menahan eksekusi database secara otomatis** dan memunculkan kartu persetujuan manusia berstatus **`HITL_PENDING`**, sekaligus menyalakan badge **`HITL`** pada menu Sidebar dan **`Tata Kelola AI Agent -> Antrean HITL`**.
-* **Cara Mengatasinya:** Supervisor mengklik **`Setujui`** *(menjalankan mutasi resmi + audit log)* atau **`Tolak`** *(membatalkan perintah aman tanpa mengubah data Billing)*.
+## TAHAP 7 — Skenario Uji Simulasi Error, Keamanan API, BCP & Penanganan SOP
+
+Tahap ini **wajib ditunjukkan** saat penguji bertanya: *"Bagaimana jika terjadi error data, tagihan belum dibayar, jaringan terputus, atau serangan API?"*
+
+### Skenario 7A — Uji 6 Anomali Dokumen/Fisik & SOP Penyelesaian (Pre-Advice & Booking Tab 2)
+1. Buka **Pre-Advice & Booking** -> tab `2. Proteksi Jaringan & Error (DLQ)` -> panel `Uji Simulasi Error, Keamanan & Gangguan Jaringan`.
+2. Pilih jenis anomali pada dropdown (`simAnomalyTypeSelect`), lalu klik `Picu Simulasi Anomali & Lihat SOP`:
+   - `DOC_DO_EXPIRED`: e-DO pelayaran sudah kedaluwarsa saat Gate-In.
+   - `VGM_OVERWEIGHT`: berat timbangan jembatan 80T melebihi batas legal (`> 38.000 kg` / over capacity).
+   - `SEAL_TAMPERED`: segel pelayaran / Smart E-Seal `JT701` terdeteksi putus/rusak.
+   - `CUSTOMS_DOC_MISMATCH`: dokumen BC 2.3 tidak cocok dengan manifest/CEISA.
+   - `OCR_CHECKDIGIT_ERROR`: kode digit cek ISO 6346 container salah baca / tidak valid.
+   - `GATE_OUT_INTERLOCK_BLOCK`: truk memaksa Gate-Out saat tagihan belum lunas atau SPPB belum rilis.
+3. Sistem memunculkan banner alert merah (juga sinkron di **Peta 3D (Live)**) dan memasukkan event ke **Antrean Error (DLQ)**. Tunjukkan dua opsi aksi resmi kepada penguji:
+   - Klik `Tolak & Putar Balik (Cetak Berita Acara Penolakan)` -> sistem menolak kendaraan & membuka **Berita Acara Penolakan** (`Turn-Back Slip A4`, tombol `Cetak Slip BA (A4)`).
+   - ATAU klik `Atasi Masalah Sesuai SOP & Lanjutkan Operasi` -> masalah diselesaikan dengan catatan audit dan alur operasional dapat berlanjut.
+
+### Skenario 7B — Uji Gangguan Jaringan (BCP RPO=0) & Serangan Keamanan API
+Masih di **Tab 2** (`Proteksi Jaringan & Error (DLQ)`):
+1. **Simulasi Jaringan Putus & Pemulihan Tanpa Hilang Data (RPO=0):**
+   - Klik `Server Offline` -> badge berubah menjadi `BCP EDGE BUFFER` dan muncul **Banner Merah Global** di atas semua halaman -> coba jalankan transaksi (misal simpan booking atau `Bayar Lunas` di Billing) -> muncul toast peringatan kuning dan event disimpan aman sebagai `BUFFERED` (bukan hilang/error fatal).
+   - Klik `Simulasi Lag` untuk mengetes latensi nyata **1.500 ms** (muncul Banner Kuning Global), lalu pulihkan lewat `Pulihkan Normal Online` pada banner atau klik `Normal Online` dan `Pulihkan Koneksi & Replay Buffer (RPO=0)` -> seluruh paket buffer otomatis terproses FIFO (`RPO = 0`) dan banner global hilang.
+2. **Uji Pertahanan Keamanan & Rate Limiting API (6 Tombol Uji Langsung — Terisolasi Sandbox `SIMU990...`):**
+   - `Truk Ilegal (DLQ)`: mencoba masuk dengan plat fiktif `B 0000 XXX` -> ditolak HTTP `422` & dikarantina di DLQ.
+   - `Tamper HMAC (401)`: memodifikasi payload berat timbangan pada aset sandbox -> ditolak HTTP `401`.
+   - `Scope Salah (403)`: token gate mengakses event finansial pada aset sandbox -> ditolak HTTP `403`.
+   - `Surge 12 Req`: menembak 12 request serentak -> 6 diproses & 6 ditahan Buffer (`RS-01`/`RS-02` tetap kembali `idle`).
+   - `Timeout 504 CEISA`: simulasi timeout 3.000 ms pada aset sandbox -> masuk antrean DLQ tanpa mengunci kontainer `in_yard` live.
+   - `Paket Ganda`: simulasi duplikat idempotency pada aset sandbox (`processed_events`) -> tidak menduplikasi transaksi.
+   - *(Setelah pengujian, tutup baris uji di tabel DLQ lewat `SOP Atasi` / `Tolak & BA` atau `Pulihkan Koneksi & Replay Buffer (RPO=0)`)*.
+
+### Skenario 7C — Uji Deteksi Anomali Scanner & Interlock Gate-Out
+1. **Uji Kamera/Scanner Anomali (Scan QR / Box):**
+   - Buka `Galeri Barcode & QR (Live DB)` -> klik filter `Anomali Pre-Advice DB`.
+   - Klik `Uji Deteksi Gagal ->` pada item anomali -> sistem menampilkan alasan error pada Inspector Hasil Pemindaian beserta tombol koreksi `Koreksi ke ... ->` dan opsi cetak label ulang `Cetak Label QR`.
+2. **Uji Interlock Gate-Out Terkunci:**
+   - **Tagihan Belum Lunas:** Coba `Scan Out` / `Trigger Pencocokan & Buka Palang Gate-Out` saat invoice masih `PENDING` -> diblokir `BILLING_UNPAID` (`402/409`).
+   - **Belum Disetujui Petugas Gate:** Setelah invoice lunas, coba `Scan Out` sebelum mengeklik `Setujui Keluar` -> sistem menahan truk sampai approval gate diberikan.
+   - **Reefer Masih Tercolok 380V (UNPLUG_REQUIRED):** Coba eksekusi `Lift-On` di **Alat & Work Order** untuk kontainer Reefer yang masih `PLUGGED_IN` -> ditolak otomatis sampai petugas mengeklik `Lepas Steker & Terbitkan Nota` di menu **Pendingin (Reefer)**.
+3. **Uji Keamanan Form Manual & Hak Akses RBAC:**
+   - Buka **Mode Manual Gate** -> masukkan nomor kontainer fiktif yang tidak ada di DB -> ditolak bersih tanpa merusak data.
+   - Pada pojok kanan atas profil user (`Mode Simulasi Hak Akses`), ganti peran menjadi `Supir Armada` atau `Klien Shipper`, lalu coba aksi sensitif admin -> aksi API ditolak oleh RBAC (`cidp_enforce_api_capability`). (Kembalikan ke `Lead System Architect` setelah pengujian).
 
 ---
 
-### Skenario 9 — Pemantauan Semua Error dari 1 Tempat (`Pusat Pengecualian Operasional`)
-Jika dosen bertanya: *"Bagaimana kepala operasi memantau semua error di atas tanpa harus membuka satu per satu dari 16 menu?"*
-* Buka **`Dashboard & KPI`** (atau **`Peta 3D (Live)`**) -> arahkan ke banner **`Operasi berjalan — perlu perhatian`** (**`Pusat Pengecualian Operasional`**) di bagian paling atas halaman. Semua kategori masalah aktif (`Anomali Pre-Advice / DLQ`, `Invoice Belum Lunas`, `Customs Hold / Jalur Merah`, `Alarm Reefer`, `Truk Antre di Gate`) berkumpul dengan tombol pintasan 1-klik langsung menuju halaman penyelesaiannya.
+## Ringkasan Pengecekan Cepat (QA Presentation Cheat Sheet)
 
----
-
-## 4. Tabel Ringkas Cepat (Cheat Sheet Tanya-Jawab Saat Demo)
-
-| Masalah yang Ditanyakan Penguji | Buka Menu Ini | Cara Tunjukkan / Simulasikan | Cara Menyelesaikan |
-| :--- | :--- | :--- | :--- |
-| **Dokumen B/L / VGM / Segel bermasalah sebelum masuk?** | `Pre-Advice & Booking` | Filter `Hanya Data Anomali (6 Kasus)` -> coba scan di Gate ditolak | Klik `SOP` -> `Tolak & Putar Balik (BA-TOLAK)` atau `Atasi Masalah Sesuai SOP` |
-| **Tiket Gate Pass discan 2x oleh sopir nakal?** | `Gate & EIR Digital` | Pindai tiket `PG-...` valid -> pindai ulang kode sama di mode Gate-In | Sistem tolak `409 ALREADY_SCANNED`; gunakan tiket baru atau mode `Gate-Out` |
-| **Truk memaksa keluar sebelum bayar / SPPB / Lift-On?** | `Gate & EIR Digital` | Scan kontainer belum selesai di mode `Gate-Out` / klik ikon `Lock` | Sistem tolak `409 PROCESS_NOT_COMPLETED` & rinci syarat kurang |
-| **Nomor kontainer palsu / salah check-digit ISO 6346?** | `Scan QR / Box` | Tab `Anomali Pre-Advice DB` -> klik kartu `OCR ERROR` / `SEAL PUTUS` | Sistem tampil `FAILED`; klik `Koreksi ke ... ->` (ISO) atau proses SOP |
-| **Kontainer dicurigai Bea Cukai (Jalur Merah)?** | `Bea Cukai & D/O` | Klik `NHI P2` -> box merah ke Blok E & muncul di Peta 3D | `WO Blok E` -> `X-Ray 6 MeV` -> `Input LHP` -> `SPPB` & `Rilis D/O` |
-| **Crane mengangkat Reefer saat kabel 380V masih nyolok?** | `Alat & Work Order` | Buka tab `Lift-On` pada kontainer Reefer aktif -> terkunci `Steker 380V Aktif` | Klik pintasan `Pendingin (Reefer)` -> klik `Un-Plug` -> lanjut `Lift-On` |
-| **Server CEISA/Odoo mati saat truk sudah bawa SPPB fisik?** | `Pre-Advice & Booking` | Buka `Mode Darurat / Input Manual` atau `Tab 2 DLQ` | Input SPPB/D/O + Petugas + Alasan Audit -> saat pulih klik `Coba Ulang Semua Gagal` |
-| **AI menyarankan atau menagih biaya > Rp 5 Juta?** | `AI Agent Otonom` | Kirim prompt tagihan `Rp 6.500.000` pada mode `Seimbang (Auto + HITL)` | Tertahan `HITL_PENDING`; supervisor klik `Setujui` atau `Tolak` |
+| Yang Ingin Dibuktikan ke Penguji | Menu / Tombol Kunci yang Diklik | Hasil Bukti Nyata di Sistem |
+|---|---|---|
+| **Parameter terminal dinamis** | **Pengaturan** Tab `Fasilitas & SLA` -> ubah angka -> `Simpan Parameter & Bahasa Sistem` -> cek **Dashboard & KPI** | Target & badge peringatan Dashboard ikut berubah seketika |
+| **Tiket masuk aman anti-ganda** | **Gate & EIR Digital** -> `Label QR` -> `Scan Masuk` 2x tiket sama | Scan 1 masuk + tagihan gate lunas; Scan 2 ditolak `409 ALREADY_SCANNED` |
+| **Stacking 3D/2D & VMT sinkron** | **Alat & Work Order** -> `Eksekusi Massal Work Order Lift-Off` / **Yard Planning** -> `Relokasi VMT` | Kontainer tersusun rapi dari `Tier 1`, truk pengantar bebas ke Gate-Out, 3D ikut bergerak |
+| **KA 2-Arah 100% Event-Driven** | **Kereta & Manifest** -> `Datangkan Kereta Kosong` / `Datangkan Kereta Bawa Barang` -> `Muat Otomatis...` / `Bongkar Semua...` -> `Berangkatkan Kereta` | Rel & 3D kosong sebelum aksi; gerakan `RTG-01` & `CDP-TT-01` / `02` berjalan ke blok masing-masing; kereta menghilang saat berangkat |
+| **Penjemputan otomatis FIFO** | Kontainer Impor lunas/SPPB & Empty Siap Pakai -> cek **Milestone Truk** -> `Lihat Daftar Pre-Gate & Pickup` | Order jemput `PG-PU-...` otomatis tercipta untuk kontainer terlama (FIFO) |
+| **Pengeluaran truk tertib & tanpa reload** | **Billing** `Bayar Lunas` -> **Gate** filter `Perlu Setujui` -> `Setujui Keluar` -> `Scan Out` | Tanpa page reload; palang Gate-Out 3D terbuka; Milestone menjadi `5. Selesai Keluar` |
+| **Perlindungan error, offline & API** | **Pre-Advice & Booking** Tab 2 DLQ -> pilih anomali / `Server Offline` / `Tamper HMAC (401)` / `Paket Ganda` | Terblokir/terbuffer aman + bisa diselesaikan via SOP atau `Pulihkan Koneksi & Replay Buffer (RPO=0)` |

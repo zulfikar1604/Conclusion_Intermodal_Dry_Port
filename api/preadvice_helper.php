@@ -243,11 +243,31 @@ function ensure_integration_schema(PDO $pdo, bool $force = false): void {
         socket_id VARCHAR(20) NULL,
         set_temp_c DECIMAL(5,1) NULL,
         supply_temp_c DECIMAL(5,1) NULL,
+        return_temp_c DECIMAL(5,1) NULL,
+        humidity_pct DECIMAL(5,1) NULL,
         power_kw DECIMAL(6,2) NULL,
-        status ENUM('NORMAL','ALARM') NOT NULL DEFAULT 'NORMAL',
+        kwh_consumed DECIMAL(8,2) NULL,
+        status ENUM('NORMAL','ALARM','UNPLUGGED','PLUGGED','PENDING_PLUG') NOT NULL DEFAULT 'NORMAL',
         created_at DATETIME DEFAULT CURRENT_TIMESTAMP,
         KEY idx_cn (container_number)
     ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4");
+
+    try {
+        $rfStatCol = $pdo->query("SHOW COLUMNS FROM reefer_telemetry LIKE 'status'")->fetch(PDO::FETCH_ASSOC);
+        if ($rfStatCol && strpos((string)($rfStatCol['Type'] ?? ''), "'UNPLUGGED'") === false) {
+            $pdo->exec("ALTER TABLE reefer_telemetry MODIFY status ENUM('NORMAL','ALARM','UNPLUGGED','PLUGGED','PENDING_PLUG') NOT NULL DEFAULT 'NORMAL'");
+        }
+        $pdo->exec("UPDATE reefer_telemetry SET status = 'UNPLUGGED' WHERE status = ''");
+        foreach ([
+            'return_temp_c' => 'DECIMAL(5,1) NULL DEFAULT NULL',
+            'humidity_pct'  => 'DECIMAL(5,1) NULL DEFAULT NULL',
+            'kwh_consumed'  => 'DECIMAL(8,2) NULL DEFAULT NULL',
+        ] as $rfColNm => $rfColDef) {
+            if (!$pdo->query("SHOW COLUMNS FROM reefer_telemetry LIKE '{$rfColNm}'")->fetch()) {
+                $pdo->exec("ALTER TABLE reefer_telemetry ADD COLUMN `{$rfColNm}` {$rfColDef}");
+            }
+        }
+    } catch (Throwable $e) {}
 
     $pdo->exec("CREATE TABLE IF NOT EXISTS system_thresholds (
         setting_key VARCHAR(60) PRIMARY KEY,
@@ -385,9 +405,10 @@ function ensure_integration_schema(PDO $pdo, bool $force = false): void {
         } catch (Exception $e) {}
     }
 
-    // Normalisasi SSoT: kontainer OUTSIDE berstatus kosong dipastikan 'expected', koordinat & armada 15 unit MHE tersinkron ke MySQL
+    // Normalisasi SSoT: kontainer OUTSIDE berstatus kosong dipastikan 'expected' & status equipment kosong ('active' terpotong ENUM) -> 'idle'
     try {
         $pdo->exec("UPDATE containers SET status = 'expected' WHERE (status = '' OR status IS NULL) AND UPPER(COALESCE(block,'')) = 'OUTSIDE'");
+        $pdo->exec("UPDATE equipment SET status = 'idle' WHERE status = '' OR status IS NULL");
 
         // Hidrasi idempoten 6 skenario anomali nyata pada antrean preadvice hanya bila mode baseline bersih / reset 200 tidak aktif
         $isCleanBaseline = false;
@@ -777,6 +798,188 @@ function cidp_set_bcp_state(bool $active, string $reason = ''): array {
     return cidp_get_bcp_state();
 }
 
+if (!function_exists('cidp_get_network_sim_mode')) {
+    function cidp_get_network_sim_mode(PDO $pdo): string {
+        try {
+            $nm = $pdo->query("SELECT setting_value FROM system_thresholds WHERE setting_key = 'network_sim_mode'")->fetchColumn();
+            if (in_array($nm, ['ONLINE', 'SERVER_LAG', 'SERVER_OFFLINE'], true)) {
+                return (string)$nm;
+            }
+        } catch (Throwable $e) {}
+        return 'ONLINE';
+    }
+}
+
+if (!function_exists('cidp_replay_dlq_buffered_row')) {
+    /**
+     * Memutar ulang (replay) 1 baris integration_dlq berstatus BUFFERED ke handler aslinya
+     * (Odoo ERP sync, dryport_action REST Gateway, atau ingest_event Telemetry/IoT).
+     */
+    function cidp_replay_dlq_buffered_row(PDO $pdo, array $br): array {
+        require_once __DIR__ . '/oauth_helper.php';
+        require_once __DIR__ . '/odoo_sync_helper.php';
+
+        $dlqId  = (int)($br['id'] ?? 0);
+        $orig   = @json_decode((string)($br['payload_json'] ?? ''), true);
+        if (!is_array($orig)) $orig = [];
+        $evType = strtoupper(trim((string)($br['event_type'] ?: ($orig['event_type'] ?? 'EQUIPMENT_MOVE'))));
+        $evId   = (string)($br['event_id'] ?? ('RPL-' . $dlqId . '-' . date('His')));
+
+        // 1. Sinkronisasi Faktur Odoo ERP
+        if ($evType === 'ODOO_INVOICE_SYNC') {
+            $invNo = (string)($orig['invoice_number'] ?? '');
+            if ($invNo === '' && preg_match('/ODOO-SYNC-(.+)$/', $evId, $mInv)) {
+                $invNo = $mInv[1];
+            }
+            $pushRes = $invNo !== '' ? cidp_odoo_push_invoice($pdo, $invNo) : ['ok' => false, 'error' => 'Nomor invoice tidak ditemukan pada payload.'];
+            if (!empty($pushRes['ok'])) {
+                $note = "Berhasil dikirim ulang ke Odoo ({$pushRes['odoo_move_name']}).";
+                $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_ODOO_SYNCED', resolution_notes = ?, resolved_at = NOW() WHERE id = ?")
+                    ->execute([$note, $dlqId]);
+                cidp_record_event($pdo, 'ODOO_RETRY_SUCCESS', (string)($br['container_number'] ?: '-'), [
+                    'actor_role' => 'Tim Integrasi / ERP',
+                    'notes' => "Retry sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']}).",
+                ]);
+                return ['ok' => true, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RESOLVED', 'message' => "Sinkronisasi faktur {$invNo} ke Odoo berhasil ({$pushRes['odoo_move_name']})!"];
+            }
+            $err = (string)($pushRes['error'] ?? 'Gagal push ke Odoo');
+            $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1, reason = ? WHERE id = ?")->execute([$err, $dlqId]);
+            return ['ok' => false, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RETRY_FAILED', 'error' => $err];
+        }
+
+        // 2. Aksi API Gateway dryport_action.php yang tertampung saat SERVER_OFFLINE
+        $dryportActions = ['CREATE_BOOKING_OR_PREADVICE', 'UPDATE_CUSTOMS_CLEARANCE', 'RELEASE_DELIVERY_ORDER', 'PAY_INVOICE_SMART'];
+        $rawAct = strtolower(trim((string)($orig['action'] ?? '')));
+        if (in_array($evType, $dryportActions, true) || ($rawAct !== '' && ($br['source_device'] ?? '') === 'API-GATEWAY-BCP')) {
+            $replayIn = $orig;
+            $replayIn['action']     = $rawAct !== '' ? $rawAct : strtolower($evType);
+            $replayIn['bcp_replay'] = true;
+
+            $prevPost = $_POST;
+            $_POST = $replayIn;
+            $GLOBALS['__cidp_dryport_replay_input'] = $replayIn;
+            ob_start();
+            try {
+                include __DIR__ . '/dryport_action.php';
+            } finally {
+                $rawOut = ob_get_clean();
+                $_POST = $prevPost;
+                unset($GLOBALS['__cidp_dryport_replay_input']);
+                if (function_exists('http_response_code')) @http_response_code(200);
+            }
+            $res = @json_decode((string)$rawOut, true);
+            if (!empty($res['success'])) {
+                $note = trim((string)($res['message'] ?? "Aksi {$replayIn['action']} berhasil diputar ulang pasca-offline."));
+                $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = ?, resolved_at = NOW() WHERE id = ?")
+                    ->execute([mb_substr($note, 0, 240), $dlqId]);
+                return ['ok' => true, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RESOLVED', 'message' => $note];
+            }
+            $err = (string)($res['message'] ?? ($res['error'] ?? 'Gagal replay aksi API Gateway'));
+            $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1, reason = ? WHERE id = ?")
+                ->execute([mb_substr($err, 0, 250), $dlqId]);
+            return ['ok' => false, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RETRY_FAILED', 'error' => $err];
+        }
+
+        // 3. Event IoT / Telemetry -> ingest_event.php (signed OAuth2 + HMAC envelope)
+        $evPayload = $orig['payload'] ?? $orig;
+        if (!is_array($evPayload)) $evPayload = [];
+        if ($evType === 'EDI_COPARN_BURST' || $evType === '') {
+            $evType = 'EQUIPMENT_MOVE';
+        }
+        if ($evType === 'EQUIPMENT_MOVE' && empty($evPayload['equipment_id'])) {
+            $evPayload = [
+                'equipment_id' => 'RS-01',
+                'gps_x'        => 260,
+                'gps_y'        => 175,
+                'fuel_percent' => 84,
+                'status'       => 'operating',
+            ];
+        }
+        $env = oauth_build_signed_envelope($evType, $evPayload);
+        $prevPost = $_POST;
+        $_POST = [
+            'event_id'         => $evId,
+            'source_device'    => $br['source_device'] ?: 'EDGE-BCP-REPLAY',
+            'event_type'       => $evType,
+            'bearer_token'     => $env['bearer_token'],
+            'signature_hmac'   => $env['signature_hmac'],
+            'enforce_security' => true,
+            'bcp_replay'       => true,
+            'payload'          => $evPayload,
+        ];
+        ob_start();
+        try {
+            include __DIR__ . '/ingest_event.php';
+        } finally {
+            $rawOut = ob_get_clean();
+            $_POST = $prevPost;
+            if (function_exists('http_response_code')) @http_response_code(200);
+        }
+        $res = @json_decode((string)$rawOut, true);
+        if (!empty($res['success'])) {
+            $note = "Event buffer #{$dlqId} ({$evType}) diputar ulang dan diproses sukses.";
+            $pdo->prepare("UPDATE integration_dlq SET status = 'RESOLVED', retry_count = retry_count + 1, resolution_action = 'RETRY_BUFFER_REPLAYED', resolution_notes = ?, resolved_at = NOW() WHERE id = ?")
+                ->execute([$note, $dlqId]);
+            return ['ok' => true, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RESOLVED', 'message' => $note];
+        }
+        $err = (string)($res['error'] ?? ($res['message'] ?? 'Unknown replay error'));
+        $pdo->prepare("UPDATE integration_dlq SET retry_count = retry_count + 1 WHERE id = ?")->execute([$dlqId]);
+        return ['ok' => false, 'dlq_id' => $dlqId, 'event_id' => $evId, 'event_type' => $evType, 'status' => 'RETRY_FAILED', 'error' => $err];
+    }
+}
+
+if (!function_exists('cidp_flush_bcp_buffer_all')) {
+    /**
+     * Memulihkan koneksi ke ONLINE + PRIMARY_ONLINE dan memutar ulang seluruh antrean BUFFERED.
+     */
+    function cidp_flush_bcp_buffer_all(PDO $pdo, string $actorRole = 'BCP Recovery Engine'): array {
+        $t0 = microtime(true);
+        try {
+            $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value, description) VALUES ('network_sim_mode', 'ONLINE', 'Mode simulasi latensi & gangguan server API') ON DUPLICATE KEY UPDATE setting_value = 'ONLINE'")
+                ->execute();
+        } catch (Throwable $e) {}
+        cidp_set_bcp_state(false, 'Primary pulih & antrean Edge Buffer disinkronkan ulang (Zero Data Loss).');
+
+        $bufRows = $pdo->query("SELECT * FROM integration_dlq WHERE status = 'BUFFERED' ORDER BY id ASC LIMIT 50")->fetchAll(PDO::FETCH_ASSOC);
+        $resolved = 0; $failed = 0; $details = [];
+        foreach ($bufRows as $br) {
+            $rp = cidp_replay_dlq_buffered_row($pdo, $br);
+            if (!empty($rp['ok'])) {
+                $resolved++;
+            } else {
+                $failed++;
+            }
+            $details[] = $rp;
+        }
+        $elapsedMs = round((microtime(true) - $t0) * 1000, 1);
+        // Pastikan alat yang hanya menerima telemetri move (tanpa kontainer) kembali standby
+        try {
+            $pdo->exec("UPDATE equipment SET status = 'idle' WHERE status = 'operating' AND (current_container IS NULL OR current_container = '')");
+        } catch (Throwable $e) {}
+        if ($resolved > 0 || !empty($bufRows)) {
+            cidp_record_event($pdo, 'BCP_BUFFER_FLUSH', '-', [
+                'actor_role' => $actorRole,
+                'notes' => "Flush Edge Buffer selesai: {$resolved} transaksi dipulihkan penuh (gagal: {$failed}, RPO=0) dalam {$elapsedMs} ms.",
+            ]);
+        }
+        cidp_invalidate_live_twin_cache();
+        return [
+            'success'     => ($failed === 0),
+            'replayed'    => count($bufRows),
+            'resolved'    => $resolved,
+            'failed'      => $failed,
+            'elapsed_ms'  => $elapsedMs,
+            'rpo_seconds' => 0,
+            'net_sim_mode'=> 'ONLINE',
+            'bcp'         => cidp_get_bcp_state($pdo),
+            'details'     => $details,
+            'message'     => count($bufRows) > 0
+                ? "{$resolved} dari " . count($bufRows) . " event di Edge Store-and-Forward Buffer dipulihkan (RPO = 0 dalam {$elapsedMs} ms)" . ($failed > 0 ? ", {$failed} masih butuh pengecekan." : '.')
+                : 'Koneksi Primary Online & antrean Edge Buffer sudah bersih (0 event tertunda).'
+        ];
+    }
+}
+
 function cidp_check_rate_limit(string $client_key, int $max_per_window = 20, int $window_sec = 5, bool $bypass = false): array {
     if ($bypass) {
         return ['allowed' => true, 'count' => 0, 'limit' => $max_per_window, 'window_sec' => $window_sec, 'bypassed' => true];
@@ -1016,11 +1219,27 @@ function cidp_get_thresholds(PDO $pdo): array {
         'rail_expected_axles'    => 126,
         'ats_switch_max_sec'     => 10.0,
         'vgm_zero_offset_kg'     => 0.0,
+        'total_area_ha'          => 35.0,
+        'yard_capacity_teus'     => 12500,
+        'reefer_plugs_total'     => 300,
+        'cfs_area_m2'            => 4000,
+        'empty_capacity_teus'    => 2500,
+        'annual_target_teus'     => 250000,
+        'target_truck_tat_min'   => 25,
+        'terminal_name'          => 'Conclusion Intermodal Dry Port (CIDP)',
+        'operator_company'       => 'PT Multi Terminal Indonesia (MTI) / Pelindo Group',
+        'terminal_corridor'      => 'Cikarang Logistik Koridor Timur Jakarta (Jababeka / EJIP / MM2100)',
+        'rail_length_label'      => '2 x 450',
+        'gate_lanes_label'       => '6 In / 4 Out',
     ];
     try {
         $rows = $pdo->query("SELECT setting_key, setting_value FROM system_thresholds")->fetchAll(PDO::FETCH_KEY_PAIR);
         foreach ($defaults as $k => $v) {
-            if (isset($rows[$k]) && is_numeric($rows[$k])) {
+            if (!isset($rows[$k])) continue;
+            if (is_string($v)) {
+                $valStr = trim((string)$rows[$k]);
+                if ($valStr !== '') $defaults[$k] = $valStr;
+            } elseif (is_numeric($rows[$k])) {
                 $defaults[$k] = is_int($v) ? (int)$rows[$k] : (float)$rows[$k];
             }
         }
@@ -1034,7 +1253,7 @@ function cidp_save_thresholds(PDO $pdo, array $updates): array {
     $stmt = $pdo->prepare("INSERT INTO system_thresholds (setting_key, setting_value) VALUES (?, ?) ON DUPLICATE KEY UPDATE setting_value = VALUES(setting_value), updated_at = NOW()");
     foreach ($updates as $k => $v) {
         if ($v === null || $v === '') continue;
-        $stmt->execute([(string)$k, (string)$v]);
+        $stmt->execute([mb_substr((string)$k, 0, 60), mb_substr((string)$v, 0, 158)]);
     }
     return cidp_get_thresholds($pdo);
 }
@@ -1223,8 +1442,8 @@ function cidp_build_decision_report(PDO $pdo): array {
     $decisions = [];
 
     try {
-        // 1. Reefer ALARM keputusan darurat suhu/ATS
-        $rfAlms = $pdo->query("SELECT container_number, socket_id, set_temp_c, supply_temp_c FROM reefer_telemetry WHERE status = 'ALARM' ORDER BY id DESC LIMIT 3")->fetchAll(PDO::FETCH_ASSOC);
+        // 1. Reefer ALARM keputusan darurat suhu/ATS (hanya status terbaru yang masih aktif tercolok)
+        $rfAlms = cidp_get_latest_active_reefer_alerts($pdo, 3);
         if (!empty($rfAlms)) {
             $first = $rfAlms[0];
             $decisions[] = [
@@ -1817,7 +2036,7 @@ function cidp_cfs_complete_job_unified(PDO $pdo, int $jobId = 0, ?string $dockRa
         $extraDesc .= " Kargo LCL resmi diambil (Outbound) & truk pengambil siap Trigger Gate-Out.";
     }
 
-    $pdo->prepare("UPDATE equipment SET status = 'active', current_container = NULL, last_block = 'CFS', last_updated = NOW() WHERE equipment_id = ?")
+    $pdo->prepare("UPDATE equipment SET status = 'idle', current_container = NULL, last_block = 'CFS', last_updated = NOW() WHERE equipment_id = ?")
         ->execute([$cfsEqId]);
     $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, to_block, operator_name, notes, created_at)
         VALUES ('CFS_JOB_DONE', ?, ?, ?, ?, ?, NOW())")
@@ -1840,6 +2059,282 @@ function cidp_cfs_complete_job_unified(PDO $pdo, int $jobId = 0, ?string $dockRa
 }
 
 // =============================================================================
+// MILESTONE TRUK TERPADU: CLAIM GATE-IN, TRANSISI YARD -> GATE-OUT, & DETEKSI
+// =============================================================================
+
+/**
+ * Klaim baris trucks berstatus 'scheduled'/'queuing' (atau truk aktif di terminal)
+ * saat Gate-In tanpa menimpa riwayat 'gate_out' dan tanpa meninggalkan baris hantu 'scheduled'.
+ */
+function cidp_claim_or_upsert_gate_in_truck(PDO $pdo, array $opts): int {
+    $plate   = strtoupper(trim((string)($opts['license_plate'] ?? '')));
+    $cn      = strtoupper(trim((string)($opts['container_number'] ?? '')));
+    $jobType = (($opts['job_type'] ?? 'drop_off') === 'pick_up') ? 'pick_up' : 'drop_off';
+    $mission = trim((string)($opts['mission_type'] ?? ($jobType === 'pick_up' ? 'pick_import' : 'drop_import')));
+    $blk     = strtoupper(trim((string)($opts['target_block'] ?? 'A'))) ?: 'A';
+    $lane    = strtoupper(trim((string)($opts['gate_lane'] ?? 'IN-01'))) ?: 'IN-01';
+    $dest    = trim((string)($opts['destination'] ?? ("Menuju Blok {$blk}")));
+    $status  = trim((string)($opts['status'] ?? 'in_yard')) ?: 'in_yard';
+    $drvIn   = trim((string)($opts['driver_name'] ?? ''));
+    $cmpIn   = trim((string)($opts['company'] ?? ''));
+    $tare    = max(0.0, (float)($opts['weight_tare'] ?? 12000));
+    $gross   = max(0.0, (float)($opts['weight_gross'] ?? $tare));
+    $overMeta = !empty($opts['overwrite_meta']);
+
+    if ($plate === '') {
+        return 0;
+    }
+
+    $stPend = $pdo->prepare("SELECT * FROM trucks
+        WHERE status IN ('scheduled', 'queuing')
+          AND (UPPER(license_plate) = ? OR (? <> '' AND UPPER(container_number) = ?))
+        ORDER BY (UPPER(license_plate) = ?) DESC, id DESC
+        LIMIT 1");
+    $stPend->execute([$plate, $cn, $cn, $plate]);
+    $ex = $stPend->fetch(PDO::FETCH_ASSOC) ?: null;
+
+    if (!$ex) {
+        $stAct = $pdo->prepare("SELECT * FROM trucks WHERE status <> 'gate_out' AND UPPER(license_plate) = ? ORDER BY id DESC LIMIT 1");
+        $stAct->execute([$plate]);
+        $ex = $stAct->fetch(PDO::FETCH_ASSOC) ?: null;
+    }
+
+    if ($ex) {
+        $useDrv = ($overMeta && $drvIn !== '') ? $drvIn : (trim((string)($ex['driver_name'] ?? '')) ?: ($drvIn ?: 'Pengemudi Terdaftar'));
+        $useCmp = ($overMeta && $cmpIn !== '') ? $cmpIn : (trim((string)($ex['company'] ?? '')) ?: ($cmpIn ?: 'Ekspedisi Mitra'));
+        $useCn  = $cn !== '' ? $cn : ($ex['container_number'] ?: null);
+        $pdo->prepare("UPDATE trucks
+            SET license_plate = ?, driver_name = ?, company = ?, status = ?, job_type = ?, mission_type = ?,
+                gate_lane = ?, gate_in_time = NOW(), gate_out_time = NULL, gate_out_lane = NULL,
+                gate_out_approved = 0, gate_out_approved_by = NULL, gate_out_approved_at = NULL,
+                container_number = ?, target_block = ?, destination = ?, weight_gross = ?, weight_tare = ?
+            WHERE id = ?")
+            ->execute([$plate, $useDrv, $useCmp, $status, $jobType, $mission, $lane, $useCn, $blk, $dest, $gross, $tare, (int)$ex['id']]);
+        $trkId = (int)$ex['id'];
+    } else {
+        $useDrv = $drvIn !== '' ? $drvIn : 'Pengemudi Terdaftar';
+        $useCmp = $cmpIn !== '' ? $cmpIn : 'Ekspedisi Mitra';
+        $pdo->prepare("INSERT INTO trucks
+            (license_plate, driver_name, company, job_type, mission_type, container_number, target_block, destination, weight_gross, weight_tare, gate_lane, status, gate_in_time, gate_out_approved, gate_out_approved_by, gate_out_approved_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, NOW(), 0, NULL, NULL)")
+            ->execute([$plate, $useDrv, $useCmp, $jobType, $mission, $cn !== '' ? $cn : null, $blk, $dest, $gross, $tare, $lane, $status]);
+        $trkId = (int)$pdo->lastInsertId();
+    }
+
+    // Bersihkan duplikat antrean 'scheduled'/'queuing' untuk kontainer yang sama jika plat sempat diubah operator saat Gate-In.
+    if ($trkId > 0 && $cn !== '') {
+        try {
+            $pdo->prepare("DELETE FROM trucks WHERE status IN ('scheduled', 'queuing') AND id <> ? AND UPPER(container_number) = ?")
+                ->execute([$trkId, $cn]);
+        } catch (Throwable $e) {}
+    }
+    return $trkId;
+}
+
+/**
+ * Majukan milestone truk dari Yard/Alat (Tahap 3) ke Siap Scan Gate-Out (Tahap 4 / status 'at_gate')
+ * secara seragam setelah Lift-Off, Lift-On, VMT dispatch, maupun Reefer Plug-In selesai.
+ */
+function cidp_advance_truck_after_yard_op(PDO $pdo, string $ctr, string $mode = 'drop_off', array $opts = []): void {
+    $cn = strtoupper(trim($ctr));
+    if ($cn === '') {
+        return;
+    }
+    $outLane = strtoupper(trim((string)($opts['gate_out_lane'] ?? '')));
+    if ($mode === 'pick_up') {
+        $boxWt = isset($opts['box_weight_kg']) ? (float)$opts['box_weight_kg'] : 0.0;
+        if ($boxWt <= 0) {
+            $stW = $pdo->prepare("SELECT gross_weight_kg FROM containers WHERE UPPER(container_number) = ? LIMIT 1");
+            $stW->execute([$cn]);
+            $boxWt = (float)($stW->fetchColumn() ?: 22000.0);
+        }
+        $dest = trim((string)($opts['destination'] ?? "Menunggu Trigger Gate-Out (Bawa Kontainer {$cn})"));
+        $sql = $outLane !== ''
+            ? "UPDATE trucks SET status = 'at_gate', gate_out_lane = COALESCE(NULLIF(gate_out_lane,''), ?), weight_gross = COALESCE(NULLIF(weight_tare,0), 12000) + ?, destination = ? WHERE UPPER(container_number) = ? AND job_type = 'pick_up' AND status <> 'gate_out'"
+            : "UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 12000) + ?, destination = ? WHERE UPPER(container_number) = ? AND job_type = 'pick_up' AND status <> 'gate_out'";
+        $params = $outLane !== '' ? [$outLane, $boxWt, $dest, $cn] : [$boxWt, $dest, $cn];
+        $pdo->prepare($sql)->execute($params);
+        return;
+    }
+
+    $dest = trim((string)($opts['destination'] ?? "Menunggu Trigger Gate-Out (Selesai Antar {$cn})"));
+    $sql = $outLane !== ''
+        ? "UPDATE trucks SET status = 'at_gate', gate_out_lane = COALESCE(NULLIF(gate_out_lane,''), ?), weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE UPPER(container_number) = ? AND COALESCE(job_type, 'drop_off') = 'drop_off' AND status <> 'gate_out'"
+        : "UPDATE trucks SET status = 'at_gate', weight_gross = COALESCE(NULLIF(weight_tare,0), 12000), destination = ?, container_number = NULL WHERE UPPER(container_number) = ? AND COALESCE(job_type, 'drop_off') = 'drop_off' AND status <> 'gate_out'";
+    $params = $outLane !== '' ? [$outLane, $dest, $cn] : [$dest, $cn];
+    $pdo->prepare($sql)->execute($params);
+}
+
+/**
+ * Ambil nomor kontainer referensi truk termasuk saat Drop-Off sudah kosong (container_number = NULL).
+ */
+function cidp_extract_truck_ref_container(array $truckRow, ?array $pgRow = null): string {
+    $cn = strtoupper(trim((string)($truckRow['container_number'] ?? '')));
+    if ($cn !== '' && $cn !== '-' && $cn !== 'CHASSIS SIAP MUAT') {
+        return $cn;
+    }
+    if ($pgRow && !empty($pgRow['container_number'])) {
+        $pgCn = strtoupper(trim((string)$pgRow['container_number']));
+        if ($pgCn !== '') {
+            return $pgCn;
+        }
+    }
+    $dest = strtoupper((string)($truckRow['destination'] ?? ''));
+    if (preg_match('/\b([A-Z]{4}\d{7})\b/', $dest, $m)) {
+        return $m[1];
+    }
+    return '';
+}
+
+/**
+ * Query kanonik daftar truk berstatus 'at_gate' yang benar-benar siap di Gate-Out (Tahap 4/5):
+ * mencakup Drop-Off chassis kosong, LCL Pickup selesai rampa CFS, dan Pick-Up selesai Lift-On.
+ */
+function cidp_fetch_ready_gate_out_trucks(PDO $pdo, int $limit = 200): array {
+    $lim = max(1, min(500, $limit));
+    $sql = "SELECT t.*
+        FROM trucks t
+        WHERE t.status = 'at_gate'
+          AND (
+            (COALESCE(t.job_type, 'drop_off') = 'drop_off'
+             AND (t.container_number IS NULL OR t.container_number = '')
+             AND NOT EXISTS (
+                 SELECT 1 FROM work_orders w
+                 WHERE w.wo_type = 'UNLOAD_TRUCK_TO_YARD'
+                   AND w.status IN ('QUEUED', 'IN_PROGRESS')
+                   AND w.notes LIKE CONCAT('%', t.license_plate, '%')
+             )
+             AND NOT EXISTS (
+                 SELECT 1 FROM cfs_jobs cj
+                 WHERE cj.status IN ('IN_PROGRESS', 'PENDING')
+                   AND cj.tally_notes LIKE CONCAT('%', t.license_plate, '%')
+             ))
+            OR
+            (t.mission_type = 'lcl_pickup'
+             AND t.target_block = 'CFS'
+             AND NOT EXISTS (
+                 SELECT 1 FROM cfs_jobs cj
+                 WHERE cj.status IN ('IN_PROGRESS', 'PENDING')
+                   AND cj.tally_notes LIKE CONCAT('%', t.license_plate, '%')
+             ))
+            OR
+            (t.job_type = 'pick_up'
+             AND COALESCE(t.mission_type, '') <> 'lcl_pickup'
+             AND t.container_number IS NOT NULL AND t.container_number <> ''
+             AND (
+                 EXISTS (SELECT 1 FROM work_orders w WHERE UPPER(w.container_number) = UPPER(t.container_number) AND w.wo_type = 'LOAD_YARD_TO_TRUCK' AND w.status = 'COMPLETED')
+                 OR EXISTS (SELECT 1 FROM yard_events y WHERE UPPER(y.container_number) = UPPER(t.container_number) AND y.event_type IN ('LIFT_ON_OUTBOUND', 'PICKING_OUTBOUND'))
+             ))
+          )
+        ORDER BY t.id DESC
+        LIMIT {$lim}";
+    return $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+}
+
+/**
+ * Ambil alert alarm Reefer aktif terbaru per kontainer (mengecualikan yang sudah UNPLUGGED/gate_out).
+ */
+function cidp_get_latest_active_reefer_alerts(PDO $pdo, int $limit = 12): array {
+    $lim = max(1, min(200, $limit));
+    try {
+        $sql = "SELECT rt.id, rt.container_number, rt.socket_id, rt.supply_temp_c, rt.set_temp_c, rt.status, rt.created_at
+            FROM reefer_telemetry rt
+            INNER JOIN (
+                SELECT container_number, MAX(id) AS mid
+                FROM reefer_telemetry
+                GROUP BY container_number
+            ) m ON rt.id = m.mid
+            LEFT JOIN containers c ON UPPER(c.container_number) = UPPER(rt.container_number)
+            WHERE UPPER(COALESCE(rt.status, '')) NOT IN ('', 'UNPLUGGED', 'PENDING_PLUG')
+              AND (c.id IS NULL OR LOWER(COALESCE(c.status, '')) NOT IN ('gate_out', 'departed', 'expected'))
+              AND (UPPER(COALESCE(rt.status, '')) = 'ALARM' OR rt.supply_temp_c > -15)
+            ORDER BY (UPPER(COALESCE(rt.status, '')) = 'ALARM') DESC, rt.id DESC
+            LIMIT {$lim}";
+        return $pdo->query($sql)->fetchAll(PDO::FETCH_ASSOC);
+    } catch (Throwable $e) {
+        return [];
+    }
+}
+
+/**
+ * Hitung rata-rata suhu suplai Reefer dari telemetri terbaru unit yang sedang aktif tercolok 380V.
+ */
+function cidp_get_active_reefer_avg_temp(PDO $pdo): ?float {
+    try {
+        $val = $pdo->query("SELECT AVG(rt.supply_temp_c)
+            FROM reefer_telemetry rt
+            INNER JOIN (SELECT container_number, MAX(id) AS mid FROM reefer_telemetry GROUP BY container_number) m ON rt.id = m.mid
+            LEFT JOIN containers c ON UPPER(c.container_number) = UPPER(rt.container_number)
+            WHERE UPPER(COALESCE(rt.status, '')) NOT IN ('', 'UNPLUGGED', 'PENDING_PLUG')
+              AND (c.id IS NULL OR LOWER(COALESCE(c.status, '')) NOT IN ('gate_out', 'departed', 'expected'))")->fetchColumn();
+        if ($val !== false && $val !== null) {
+            return round((float)$val, 1);
+        }
+    } catch (Throwable $e) {}
+    return null;
+}
+
+/**
+ * Hitung Turnaround Time (TAT) truk eksternal riil dalam menit dari tabel trucks.
+ */
+function cidp_compute_live_truck_tat(PDO $pdo, float $fallback = 0.0): float {
+    try {
+        $done = $pdo->query("SELECT AVG(GREATEST(1, TIMESTAMPDIFF(MINUTE, gate_in_time, gate_out_time)))
+            FROM trucks
+            WHERE gate_in_time IS NOT NULL AND gate_out_time IS NOT NULL
+              AND TIMESTAMPDIFF(MINUTE, gate_in_time, gate_out_time) BETWEEN 0 AND 1440")->fetchColumn();
+        if ($done !== false && $done !== null && (float)$done > 0) {
+            return round((float)$done, 1);
+        }
+        $run = $pdo->query("SELECT AVG(GREATEST(1, TIMESTAMPDIFF(MINUTE, gate_in_time, NOW())))
+            FROM trucks
+            WHERE gate_in_time IS NOT NULL
+              AND status IN ('in_yard','loading','at_gate','queuing')
+              AND TIMESTAMPDIFF(MINUTE, gate_in_time, NOW()) BETWEEN 0 AND 1440")->fetchColumn();
+        if ($run !== false && $run !== null && (float)$run > 0) {
+            return round((float)$run, 1);
+        }
+    } catch (Throwable $e) {}
+    return $fallback;
+}
+
+/**
+ * Ringkasan Alur 5-Tahap & Mitigasi Live untuk Beranda dan endpoint telemetry polling.
+ */
+function cidp_compute_flow_summary(?PDO $pdo = null): array {
+    $out = [
+        'preadvice_total' => 0,
+        'dlq_issue'       => 0,
+        'gate_queue'      => 0,
+        'gate_anom'       => 0,
+        'storage_total'   => 0,
+        'reefer_alert'    => 0,
+        'customs_hold'    => 0,
+        'billing_unpaid'  => 0,
+        'gate_out_done'   => 0,
+        'ready_out_count' => 0,
+    ];
+    if (!$pdo instanceof PDO) {
+        return $out;
+    }
+    try {
+        $yardCnt = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'in_yard'")->fetchColumn();
+        $palCnt  = (int)$pdo->query("SELECT COUNT(*) FROM cfs_pallets WHERE status != 'DISPATCHED'")->fetchColumn();
+        $out['preadvice_total'] = (int)$pdo->query("SELECT COUNT(*) FROM preadvice")->fetchColumn();
+        $out['dlq_issue']       = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
+        $out['gate_queue']      = (int)$pdo->query("SELECT COUNT(*) FROM trucks WHERE status IN ('queuing','at_gate')")->fetchColumn();
+        $out['gate_anom']       = (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status = 'HOLD_ANOMALY' OR (anomaly_code IS NOT NULL AND anomaly_code <> '' AND status = 'SCHEDULED' AND COALESCE(resolution_status,'') NOT IN ('OVERRIDDEN_APPROVED','REJECTED'))")->fetchColumn();
+        $out['storage_total']   = $yardCnt + $palCnt;
+        $out['reefer_alert']    = count(cidp_get_latest_active_reefer_alerts($pdo, 100));
+        $out['customs_hold']    = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit','on_rail') AND customs_status <> 'SPPB_CLEARED'")->fetchColumn();
+        $out['billing_unpaid']  = (int)$pdo->query("SELECT COUNT(*) FROM billing_invoices WHERE payment_status <> 'PAID'")->fetchColumn();
+        $out['gate_out_done']   = (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status = 'gate_out'")->fetchColumn();
+        $out['ready_out_count'] = count(cidp_fetch_ready_gate_out_trucks($pdo, 200));
+    } catch (Throwable $e) {}
+    return $out;
+}
+
+// =============================================================================
 // OTOMASI STEKER REEFER 380V (HW-23 LORAWAN SMART PLUG) - END TO END & PARALEL
 // =============================================================================
 function cidp_reefer_find_free_socket(PDO $pdo, ?string $preferredSocket = null): string {
@@ -1849,7 +2344,7 @@ function cidp_reefer_find_free_socket(PDO $pdo, ?string $preferredSocket = null)
             FROM reefer_telemetry rt
             INNER JOIN (SELECT container_number, MAX(id) AS mid FROM reefer_telemetry GROUP BY container_number) l
                 ON l.mid = rt.id
-            WHERE UPPER(rt.status) <> 'UNPLUGGED'")->fetchAll(PDO::FETCH_ASSOC);
+            WHERE UPPER(COALESCE(rt.status, '')) NOT IN ('', 'UNPLUGGED', 'PENDING_PLUG')")->fetchAll(PDO::FETCH_ASSOC);
         foreach ($rows as $r) {
             $sk = strtoupper(trim((string)($r['socket_id'] ?? '')));
             if ($sk !== '') $occupied[$sk] = true;
@@ -1884,7 +2379,7 @@ function cidp_reefer_auto_plugin(PDO $pdo, string $ctrNo, array $opts = []): arr
         $stCur = $pdo->prepare("SELECT socket_id, set_temp_c, supply_temp_c, status FROM reefer_telemetry WHERE container_number = ? ORDER BY id DESC LIMIT 1");
         $stCur->execute([$cn]);
         $last = $stCur->fetch(PDO::FETCH_ASSOC);
-        if ($last && strtoupper((string)$last['status']) !== 'UNPLUGGED') {
+        if ($last && !in_array(strtoupper((string)$last['status']), ['', 'UNPLUGGED', 'PENDING_PLUG'], true)) {
             return [
                 'ok'           => true,
                 'already'      => true,
@@ -1899,10 +2394,12 @@ function cidp_reefer_auto_plugin(PDO $pdo, string $ctrNo, array $opts = []): arr
     $socketId = cidp_reefer_find_free_socket($pdo, $opts['socket_id'] ?? null);
     $setTemp  = isset($opts['setpoint_temp']) ? (float)$opts['setpoint_temp'] : -18.0;
     $supTemp  = isset($opts['supply_temp_c']) ? (float)$opts['supply_temp_c'] : round($setTemp - 0.2, 1);
+    $retTemp  = isset($opts['return_temp_c']) ? (float)$opts['return_temp_c'] : round($supTemp + 0.8, 1);
+    $humPct   = isset($opts['humidity_pct']) ? (float)$opts['humidity_pct'] : 88.0;
 
-    $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, power_kw, status, created_at)
-        VALUES (?, ?, ?, ?, 6.10, 'NORMAL', NOW())")
-        ->execute([$cn, $socketId, $setTemp, $supTemp]);
+    $pdo->prepare("INSERT INTO reefer_telemetry (container_number, socket_id, set_temp_c, supply_temp_c, return_temp_c, humidity_pct, power_kw, kwh_consumed, status, created_at)
+        VALUES (?, ?, ?, ?, ?, ?, 6.10, 0.00, 'NORMAL', NOW())")
+        ->execute([$cn, $socketId, $setTemp, $supTemp, $retTemp, $humPct]);
 
     $invPlug = function_exists('accrue_billing')
         ? accrue_billing($pdo, $cn, "Reefer Plug-In & Monitoring ({$socketId})", 'reefer_power_amount', 350000)
@@ -1933,7 +2430,15 @@ if (!function_exists('cidp_build_integration_bundle')) {
         $dlqNorm = strtoupper(trim($dlqFilter));
 
         if ($stNorm === 'ALL' || $stNorm === '') {
-            $paRows = $pdo->query("SELECT * FROM preadvice ORDER BY (status='HOLD_ANOMALY') DESC, (anomaly_code IS NOT NULL AND anomaly_code <> '' AND resolution_status='NONE') DESC, (status='SCHEDULED') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            $paRows = $pdo->query("SELECT * FROM preadvice ORDER BY (status='HOLD_ANOMALY') DESC, (anomaly_code IS NOT NULL AND anomaly_code <> '' AND resolution_status='NONE') DESC, (job_type='pick_up' AND status='SCHEDULED') DESC, (status='SCHEDULED') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        } elseif ($stNorm === 'PICKUP_FIFO') {
+            $paRows = $pdo->query("SELECT * FROM preadvice WHERE job_type = 'pick_up' AND COALESCE(cargo_type, '') <> 'lcl' AND status IN ('SCHEDULED','ARRIVED') ORDER BY (status='SCHEDULED') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        } elseif ($stNorm === 'REEFER') {
+            $paRows = $pdo->query("SELECT * FROM preadvice WHERE LOWER(COALESCE(cargo_type, '')) = 'reefer' ORDER BY (job_type='pick_up' AND status='SCHEDULED') DESC, (status='SCHEDULED') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        } elseif ($stNorm === 'ANOMALY') {
+            $paRows = $pdo->query("SELECT * FROM preadvice WHERE anomaly_code IS NOT NULL AND anomaly_code <> '' ORDER BY (status='HOLD_ANOMALY') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
+        } elseif ($stNorm === 'SCHEDULED') {
+            $paRows = $pdo->query("SELECT * FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY') ORDER BY (status='HOLD_ANOMALY') DESC, (job_type='pick_up') DESC, id ASC")->fetchAll(PDO::FETCH_ASSOC);
         } else {
             $stPa = $pdo->prepare("SELECT * FROM preadvice WHERE status = ? ORDER BY id ASC");
             $stPa->execute([$stNorm]);
@@ -1990,22 +2495,26 @@ if (!function_exists('cidp_build_integration_bundle')) {
         unset($dr);
 
         $bcpState   = cidp_get_bcp_state($pdo);
+        $netMode    = function_exists('cidp_get_network_sim_mode') ? cidp_get_network_sim_mode($pdo) : 'ONLINE';
         $dlqOpenCnt = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status='QUARANTINED'")->fetchColumn();
         return [
             'success' => true,
             'stats' => [
-                'outside_scheduled'  => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='SCHEDULED'")->fetchColumn(),
+                'outside_scheduled'  => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status IN ('SCHEDULED','HOLD_ANOMALY')")->fetchColumn(),
                 'arrived'            => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE status='ARRIVED'")->fetchColumn(),
                 'containers_in_yard' => (int)$pdo->query("SELECT COUNT(*) FROM containers WHERE status='in_yard'")->fetchColumn(),
+                'pickup_fifo_count'  => (int)$pdo->query("SELECT COUNT(*) FROM preadvice WHERE job_type='pick_up' AND COALESCE(cargo_type,'') <> 'lcl' AND status='SCHEDULED' AND COALESCE(gate_scan_locked,0) = 0")->fetchColumn(),
                 'events_logged'      => (int)$pdo->query("SELECT COUNT(*) FROM yard_events")->fetchColumn(),
                 'dlq_open'           => $dlqOpenCnt,
                 'dlq_buffered'       => (int)($bcpState['buffered_count'] ?? 0),
+                'net_sim_mode'       => $netMode,
                 'bcp'                => $bcpState
             ],
             'preadvice'    => $paRows,
             'dlq'          => $dlqRows,
             'dlq_open'     => $dlqOpenCnt,
             'dlq_buffered' => (int)($bcpState['buffered_count'] ?? 0),
+            'net_sim_mode' => $netMode,
             'bcp'          => $bcpState,
         ];
     }

@@ -49,6 +49,9 @@
     .btn,
     .cfs-tab-btn,
     .tab-btn,
+    .cidp-menu,
+    .animate-ping,
+    #loginWelcomeToast,
     input,
     select,
     .screen-action-bar,
@@ -59,6 +62,16 @@
     .fixed.inset-0.bg-slate-950\/70,
     .custom-scrollbar::-webkit-scrollbar {
         display: none !important;
+    }
+
+    /* Tampilkan Kop Surat Khusus Cetak Saat Browser Ctrl+P */
+    #cidpPrintGlobalLetterhead {
+        display: block !important;
+        margin-bottom: 12px !important;
+    }
+    .cdp-batik-canvas {
+        background-image: none !important;
+        background-color: #ffffff !important;
     }
 
     /* 5. Isolasi Wadah Dokumen Aktif (Jika Dicetak dari Modal Langsung) */

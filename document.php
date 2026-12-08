@@ -49,8 +49,8 @@ $default_back_map = [
 $back_page = $from_page ?: ($default_back_map[$type] ?? 'beranda');
 $back_href = 'dashboard.php?page=' . rawurlencode($back_page);
 
-// Format tanggal & nomor dokumen default
-$doc_date = get_localized_date($current_lang ?? 'id');
+// Format tanggal & nomor dokumen resmi berbahasa Indonesia
+$doc_date = get_localized_date('id');
 $doc_time = date('H:i:s') . ' WIB';
 
 // =============================================================================
@@ -201,8 +201,29 @@ if ($type === 'invoice') {
         } catch (Exception $e) {}
     }
 
-    $c_num = $truk['container_number'] ?? 'MAEU9185181';
     $t_plate = $truk['license_plate'] ?? ($plate ?: 'B 2918 CKR');
+    $c_num   = trim((string)($truk['container_number'] ?? ''));
+    if ($c_num === '' && !empty($_GET['container'])) {
+        $c_num = strtoupper(trim((string)$_GET['container']));
+    }
+    if ($c_num === '' && !empty($truk['destination']) && preg_match('/\b([A-Z]{4}\d{7})\b/i', (string)$truk['destination'], $mDestCn)) {
+        $c_num = strtoupper($mDestCn[1]);
+    }
+    if ($c_num === '' && isset($pdo) && $t_plate !== '') {
+        try {
+            $stCnPa = $pdo->prepare("SELECT container_number FROM preadvice WHERE UPPER(truck_plate) = ? AND container_number <> '' ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, id DESC LIMIT 1");
+            $stCnPa->execute([strtoupper($t_plate)]);
+            $c_num = strtoupper(trim((string)($stCnPa->fetchColumn() ?: '')));
+            if ($c_num === '') {
+                $stCnEir = $pdo->prepare("SELECT container_number FROM gate_eir WHERE UPPER(truck_plate) = ? AND container_number NOT IN ('', '-', 'CHASSIS-KOSONG', 'CHASSIS KOSONG') ORDER BY id DESC LIMIT 1");
+                $stCnEir->execute([strtoupper($t_plate)]);
+                $c_num = strtoupper(trim((string)($stCnEir->fetchColumn() ?: '')));
+            }
+        } catch (Exception $e) {}
+    }
+    if ($c_num === '') {
+        $c_num = 'MAEU9185181';
+    }
     $current_selector_val = $t_plate;
     $driver = !empty($truk['driver_name']) ? $truk['driver_name'] : 'Zulfikar Jafarudin Fatah';
     $gross = (float)($truk['weight_gross'] ?? 0);
@@ -233,9 +254,19 @@ if ($type === 'invoice') {
     $pg_row = null;
     if (isset($pdo)) {
         try {
-            $stPg = $pdo->prepare("SELECT pre_gate_code, cycle_no, gate_scan_locked FROM preadvice WHERE (? <> '' AND container_number = ?) OR (? <> '' AND truck_plate = ?) ORDER BY cycle_no DESC, id DESC LIMIT 1");
-            $stPg->execute([$c_num, $c_num, $t_plate, $t_plate]);
-            $pg_row = $stPg->fetch(PDO::FETCH_ASSOC) ?: null;
+            $tPltUpper = strtoupper($t_plate);
+            $cNumUpper = strtoupper($c_num);
+            $isActTrkDoc = isset($truk['status']) && in_array($truk['status'], ['at_gate', 'in_yard', 'loading', 'queuing'], true);
+            if ($tPltUpper !== '') {
+                $stPgP = $pdo->prepare("SELECT pre_gate_code, cycle_no, gate_scan_locked FROM preadvice WHERE UPPER(truck_plate) = ? ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, (status = 'ARRIVED') DESC, cycle_no DESC, id DESC LIMIT 1");
+                $stPgP->execute([$tPltUpper]);
+                $pg_row = $stPgP->fetch(PDO::FETCH_ASSOC) ?: null;
+            }
+            if (!$pg_row && $cNumUpper !== '') {
+                $stPg = $pdo->prepare("SELECT pre_gate_code, cycle_no, gate_scan_locked, status, gate_out_completed_at FROM preadvice WHERE UPPER(container_number) = ? " . ($isActTrkDoc ? "AND status = 'ARRIVED' AND gate_out_completed_at IS NULL " : '') . "ORDER BY (status = 'ARRIVED' AND gate_out_completed_at IS NULL) DESC, cycle_no DESC, id DESC LIMIT 1");
+                $stPg->execute([$cNumUpper]);
+                $pg_row = $stPg->fetch(PDO::FETCH_ASSOC) ?: null;
+            }
         } catch (Exception $e) {}
     }
 
@@ -514,7 +545,10 @@ if ($type === 'invoice') {
         ? $ctr_db['cargo_type']
         : ($ctr_db['size_type'] ?? 'Frozen Cold Chain Cargo') . ' (' . $set_temp . ' HACCP Grade)';
     $hrs = 24 + ($r_hash % 48);
-    $kwh = number_format($hrs * 3.9, 1);
+    $kwhVal = (isset($rf_db['kwh_consumed']) && (float)$rf_db['kwh_consumed'] > 0)
+        ? (float)$rf_db['kwh_consumed']
+        : round($hrs * 3.9, 1);
+    $kwh = number_format($kwhVal, 1);
 
     $doc_data = [
         'title' => 'REEFER COLD CHAIN HACCP INTEGRITY CERTIFICATE',
@@ -620,7 +654,7 @@ if ($type === 'invoice') {
                 $ctr_db = $pdo->query("SELECT * FROM containers WHERE load_status = 'FULL' ORDER BY id DESC LIMIT 1")->fetch(PDO::FETCH_ASSOC);
             }
             $c_num = $ctr_db['container_number'] ?? ($c_num ?: 'MSKU7829104');
-            $sE = $pdo->prepare("SELECT * FROM yard_events WHERE container_number = ? AND event_type IN ('ESEAL_TAMPER_ALARM','ESEAL_OK') ORDER BY id DESC LIMIT 1");
+            $sE = $pdo->prepare("SELECT * FROM yard_events WHERE container_number = ? AND event_type IN ('ESEAL_TAMPER_ALARM','ESEAL_OK','ESEAL_UNLOCKED','ESEAL_LOCKED') ORDER BY id DESC LIMIT 1");
             $sE->execute([$c_num]);
             $ev_db = $sE->fetch(PDO::FETCH_ASSOC);
         } catch (Exception $e) {}
@@ -628,17 +662,20 @@ if ($type === 'invoice') {
     $c_num = $c_num ?: 'MSKU7829104';
     $current_selector_val = $c_num;
     $sealRaw = (string)($ctr_db['seal_number'] ?? 'JT701-ID-8821');
-    $isBreach = ($ev_db && $ev_db['event_type'] === 'ESEAL_TAMPER_ALARM') || stripos($sealRaw, 'TAMPER') !== false;
+    $cleanSealDisp = preg_replace('/^(TAMPER|UNLOCKED)-/i', '', $sealRaw) ?: 'JT701-ID-8821';
+    $isBreach = stripos($sealRaw, 'TAMPER') === 0 || ($ev_db && $ev_db['event_type'] === 'ESEAL_TAMPER_ALARM' && stripos($sealRaw, 'TAMPER') !== false);
+    $isUnlockedSeal = !$isBreach && stripos($sealRaw, 'UNLOCKED') === 0;
     $doc_data = [
         'title'            => 'BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701)',
         'doc_no'           => 'BAP-ESEAL/' . date('Ymd') . '/' . substr(preg_replace('/[^A-Z0-9]/', '', $c_num), -4),
         'container_number' => $c_num,
-        'seal_id'          => $sealRaw ?: 'JT701-ID-8821',
+        'seal_id'          => $cleanSealDisp,
         'owner_company'    => $ctr_db['owner_company'] ?? 'Mitra Importir CIDP',
         'is_breach'        => $isBreach,
-        'wire_status'      => $isBreach ? 'BROKEN_TAMPERED' : 'INTACT',
+        'is_unlocked'      => $isUnlockedSeal,
+        'wire_status'      => $isBreach ? 'BROKEN_TAMPERED' : ($isUnlockedSeal ? 'UNLOCKED (SPPB SAH)' : 'LOCKED_GPS (INTACT)'),
         'geofence_label'   => $isBreach ? 'DEVIATION / DI LUAR KORIDOR GEOFENCE' : 'CIDP GEOFENCE AMAN (TERVERIFIKASI)',
-        'notes'            => $ev_db['notes'] ?? ($isBreach ? 'Alarm tamper kawat terputus memicu kunci Jalur Merah CEISA.' : 'Telemetri Jointech JT701 normal tanpa pelanggaran.'),
+        'notes'            => $ev_db['notes'] ?? ($isBreach ? 'Alarm tamper kawat terputus memicu kunci Jalur Merah CEISA.' : ($isUnlockedSeal ? 'Segel elektronik telah dibuka secara sah di dalam Geofence CIDP pasca terbit SPPB.' : 'Telemetri Jointech JT701 aktif mengunci kontainer tanpa pelanggaran.')),
         'timestamp'        => !empty($ev_db['created_at']) ? date('d M Y H:i:s', strtotime((string)$ev_db['created_at'])) . ' WIB' : ($doc_date . ' • ' . $doc_time),
     ];
 }
@@ -781,8 +818,10 @@ function terbilangRupiah($n) {
         }
 
         @media print {
-            body {
+            html, body {
                 background: #ffffff !important;
+                height: auto !important;
+                min-height: auto !important;
             }
             .no-print {
                 display: none !important;
@@ -790,6 +829,9 @@ function terbilangRupiah($n) {
             .paper-sheet {
                 width: 100% !important;
                 max-width: none !important;
+                min-height: auto !important;
+                height: auto !important;
+                overflow: visible !important;
                 margin: 0 !important;
                 padding: 0 !important;
                 box-shadow: none !important;
@@ -812,9 +854,9 @@ function terbilangRupiah($n) {
                         <span>Kembali</span>
                     </a>
                     <span class="text-slate-300">|</span>
-                    <div class="flex items-center gap-1.5 text-xs">
-                        <span class="font-extrabold text-orange-600 uppercase tracking-wide">Dokumen Resmi A4:</span>
-                        <span class="text-slate-700 font-bold truncate max-w-[260px]"><?= htmlspecialchars($doc_data['title']) ?></span>
+                    <div class="flex items-center gap-1.5 text-xs min-w-0">
+                        <span class="font-extrabold text-orange-600 uppercase tracking-wide whitespace-nowrap">Dokumen Resmi A4:</span>
+                        <span class="text-slate-700 font-bold truncate max-w-[440px]"><?= htmlspecialchars($doc_data['title']) ?></span>
                     </div>
                 </div>
 
@@ -916,12 +958,18 @@ function terbilangRupiah($n) {
             <!-- LABEL QR GATE PASS & BARCODE CODE128 (FORMAT THERMAL / STIKER)  -->
             <!-- =============================================================== -->
             <div style="max-width:440px; margin:16px auto; border:2px solid #0f172a; border-radius:12px; padding:16px 18px; background:#ffffff;">
-                <div class="flex items-center justify-between border-b-2 border-slate-900 pb-2 mb-2.5">
-                    <div>
-                        <div class="text-xs font-black text-slate-900 tracking-wide">CIDP 35 HA &bull; AUTOMATED GATE PASS</div>
-                        <div class="text-[9.5px] font-bold text-slate-500">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                <div class="flex items-center justify-between gap-2 border-b-2 border-slate-900 pb-2 mb-2.5">
+                    <div class="flex items-center gap-2">
+                        <img src="assets/img/logo.png" alt="CIDP" style="width:28px; height:28px;" class="object-contain flex-shrink-0">
+                        <div>
+                            <div class="flex items-center gap-1.5">
+                                <span class="text-xs font-black text-slate-900 tracking-wide">CIDP 35 HA &bull; GATE PASS</span>
+                                <img src="assets/img/Logo_Baru_Pelindo_(2021).png" alt="Pelindo" style="height:12px; width:auto;" class="object-contain">
+                            </div>
+                            <div class="text-[9px] font-bold text-slate-600">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                        </div>
                     </div>
-                    <span class="px-2 py-0.5 rounded bg-[#004b87] text-white text-[9.5px] font-mono font-black"><?= htmlspecialchars($doc_data['gate_lane']) ?></span>
+                    <span class="px-2 py-0.5 rounded bg-[#004b87] text-white text-[9.5px] font-mono font-black flex-shrink-0"><?= htmlspecialchars($doc_data['gate_lane']) ?></span>
                 </div>
 
                 <div class="text-center p-2 rounded-lg bg-slate-50 border border-slate-300 mb-3">
@@ -969,23 +1017,18 @@ function terbilangRupiah($n) {
             <!-- KOP SURAT RESMI PABEAN: KEMENTERIAN KEUANGAN RI - DJBC         -->
             <!-- =============================================================== -->
             <div class="pb-2">
-                <div class="flex items-center gap-3">
-                    <!-- Logo Lambang Kemenkeu / DJBC SVG -->
-                    <div class="w-16 h-16 flex-shrink-0 flex items-center justify-center">
-                        <svg viewBox="0 0 100 100" width="60" height="60">
-                            <circle cx="50" cy="50" r="46" fill="#002f5e" />
-                            <circle cx="50" cy="50" r="41" fill="#ffffff" stroke="#c29b38" stroke-width="2" />
-                            <path d="M 50 16 L 54 28 L 66 28 L 56 36 L 60 48 L 50 40 L 40 48 L 44 36 L 34 28 L 46 28 Z" fill="#c29b38" />
-                            <path d="M 28 52 C 28 72, 72 72, 72 52 Z" fill="#002f5e" />
-                            <text x="50" y="65" font-size="8" font-weight="900" fill="#ffffff" text-anchor="middle">BEA CUKAI</text>
-                            <text x="50" y="80" font-size="5" font-weight="800" fill="#002f5e" text-anchor="middle">REPUBLIK INDONESIA</text>
-                        </svg>
-                    </div>
-                    <div class="flex-1 text-center pr-12">
+                <div class="flex items-center justify-between gap-3">
+                    <!-- Logo Resmi Kementerian Keuangan RI & DJBC Bea Cukai -->
+                    <img src="assets/img/Bea%20cukai.png" alt="Kementerian Keuangan &amp; Bea Cukai" style="height:54px; width:auto;" class="object-contain flex-shrink-0">
+                    <div class="flex-1 text-center">
                         <h2 class="text-xs font-bold uppercase tracking-wider text-slate-800 m-0">KEMENTERIAN KEUANGAN REPUBLIK INDONESIA</h2>
                         <h1 class="text-sm font-black uppercase tracking-wide text-slate-900 m-0">DIREKTORAT JENDERAL BEA DAN CUKAI</h1>
                         <h3 class="text-xs font-extrabold uppercase text-slate-800 m-0"><?= htmlspecialchars($doc_data['customs_office']) ?></h3>
                         <p class="text-[9.5px] text-slate-600 m-0 mt-0.5">Kawasan Pabean Terpadu, Jl. Dry Port Raya Kav. 1, Cikarang, Jawa Barat &bull; Telp: (021) 8983-0000</p>
+                    </div>
+                    <div class="w-12 flex flex-col items-center flex-shrink-0">
+                        <img src="assets/img/logo.png" alt="CIDP" style="width:36px; height:36px;" class="object-contain">
+                        <span class="text-[7px] font-black text-slate-600 uppercase mt-0.5">KPPBC-CIDP</span>
                     </div>
                 </div>
                 <div class="kop-customs-separator"></div>
@@ -1050,7 +1093,7 @@ function terbilangRupiah($n) {
             <!-- Tanda Tangan & Stempel Resmi DJBC -->
             <div class="pt-2 flex items-end justify-between">
                 <div class="flex items-center gap-2">
-                    <div class="w-16 h-16 border border-slate-400 p-1 bg-white flex items-center justify-center">
+                    <div id="docRealQrBox" class="w-16 h-16 border border-slate-500 p-1 bg-white flex items-center justify-center flex-shrink-0 overflow-hidden">
                         <i class="fa-solid fa-qrcode text-4xl text-slate-800"></i>
                     </div>
                     <div class="text-[8.5px] text-slate-500 leading-snug">
@@ -1087,12 +1130,25 @@ function terbilangRupiah($n) {
             <!-- KOP SURAT RESMI PERUSAHAAN (PT MTI / CONCLUSION INTERMODAL)     -->
             <!-- =============================================================== -->
             <div class="pb-2">
+                <div class="flex items-center justify-between gap-3 border-b border-slate-200 pb-1.5 mb-2">
+                    <div class="flex items-center gap-2">
+                        <span class="text-[7.5px] font-extrabold uppercase tracking-wider text-slate-600">Operator Pelabuhan:</span>
+                        <img src="assets/img/Logo_Baru_Pelindo_(2021).png" alt="Pelindo" style="height:16px; width:auto;" class="object-contain">
+                        <span class="h-3 w-px bg-slate-300"></span>
+                        <img src="assets/img/PT-Pelindo-Terminal-Petikemas.png" alt="Pelindo Terminal Petikemas" style="height:16px; width:auto;" class="object-contain">
+                    </div>
+                    <?php if ($type === 'eseal_bap'): ?>
+                    <div class="flex items-center gap-2">
+                        <span class="text-[7.5px] font-extrabold uppercase tracking-wider text-slate-600">Pengawasan PLP:</span>
+                        <img src="assets/img/Bea%20cukai.png" alt="Kemenkeu Bea Cukai" style="height:24px; width:auto;" class="object-contain">
+                    </div>
+                    <?php else: ?>
+                    <div class="text-[7.5px] font-bold uppercase tracking-wider text-slate-500">Kawasan Pabean Terpadu &bull; KMK-412/KM.4/2026</div>
+                    <?php endif; ?>
+                </div>
                 <div class="flex items-start justify-between gap-3">
                     <div class="flex items-center gap-3">
-                        <!-- Logo Vektor Modern CIDP -->
-                        <div class="w-14 h-14 rounded-xl bg-gradient-to-br from-[#002f5e] via-[#0170b9] to-blue-700 text-white flex items-center justify-center font-black text-2xl shadow-sm border border-blue-900 flex-shrink-0">
-                            C
-                        </div>
+                        <img src="assets/img/logo.png" alt="Logo CIDP" style="width:52px; height:52px;" class="object-contain flex-shrink-0">
                         <div>
                             <h1 class="text-sm font-black uppercase tracking-tight text-slate-900 m-0">PT MULTI TERMINAL INDONESIA (PELINDO LOGISTICS)</h1>
                             <div class="text-xs font-black text-orange-600 tracking-wide uppercase m-0">CONCLUSION INTERMODAL DRY PORT (CIDP 35 HA)</div>
@@ -1386,10 +1442,10 @@ function terbilangRupiah($n) {
                 <!-- =========================================================== -->
                 <!-- ISI BERITA ACARA PENGAWASAN SMART GPS E-SEAL (JT701)        -->
                 <!-- =========================================================== -->
-                <?php $esBreach = !empty($doc_data['is_breach']); ?>
-                <div class="p-3 rounded border mb-3 <?= $esBreach ? 'bg-rose-50 border-rose-300 text-rose-950' : 'bg-emerald-50 border-emerald-300 text-emerald-950' ?>">
-                    <div class="text-[9px] font-black uppercase tracking-wider <?= $esBreach ? 'text-rose-700' : 'text-emerald-700' ?>">Status Pengawasan PLP Koridor (PER-09/BC/2020)</div>
-                    <div class="text-xs font-black mt-0.5"><?= $esBreach ? 'ALARM TAMPER AKTIF — KAWAT TERPUTUS / DEVIASI GEOFENCE' : 'KAWAT SEGEL UTUH (INTACT) &amp; KORIDOR GEOFENCE AMAN' ?></div>
+                <?php $esBreach = !empty($doc_data['is_breach']); $esUnlockDoc = !empty($doc_data['is_unlocked']); ?>
+                <div class="p-3 rounded border mb-3 <?= $esBreach ? 'bg-rose-50 border-rose-300 text-rose-950' : ($esUnlockDoc ? 'bg-emerald-50 border-emerald-300 text-emerald-950' : 'bg-sky-50 border-sky-300 text-slate-950') ?>">
+                    <div class="text-[9px] font-black uppercase tracking-wider <?= $esBreach ? 'text-rose-700' : ($esUnlockDoc ? 'text-emerald-700' : 'text-[#0170b9]') ?>">Status Pengawasan PLP Koridor (PER-09/BC/2020)</div>
+                    <div class="text-xs font-black mt-0.5"><?= $esBreach ? 'ALARM TAMPER AKTIF — KAWAT TERPUTUS / DEVIASI GEOFENCE' : ($esUnlockDoc ? 'SEGEL E-SEAL DIBUKA SAH DI GEOFENCE CIDP (SPPB VERIFIED)' : 'KAWAT SEGEL UTUH (LOCKED GPS) &amp; KORIDOR GEOFENCE AMAN') ?></div>
                 </div>
 
                 <table class="formal-table mb-3">

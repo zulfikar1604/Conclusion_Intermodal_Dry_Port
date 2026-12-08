@@ -263,16 +263,59 @@ const CIDPPrint = {
     },
 
     /**
-     * Generator QR Code Verifikasi Keabsahan Digital Dokumen (SVG Vector)
+     * Resolve relative asset URL so srcdoc iframes / Blob print windows load logos cleanly
+     */
+    _assetUrl: function(relPath) {
+        try {
+            return new URL(String(relPath || ''), window.location.href).href;
+        } catch (_) {
+            return String(relPath || '');
+        }
+    },
+
+    /**
+     * Build a real scannable QR <img> via qrcode.min.js when loaded
+     */
+    _renderRealQrDataImg: function(payload, sizePx) {
+        const sz = sizePx || 60;
+        if (typeof window.QRCode !== 'function') return '';
+        const tmpWrap = document.createElement('div');
+        tmpWrap.style.cssText = 'position:fixed;left:-9999px;top:-9999px;visibility:hidden;';
+        document.body.appendChild(tmpWrap);
+        try {
+            new window.QRCode(tmpWrap, {
+                text: String(payload || 'CIDP-VERIFIED'),
+                width: sz,
+                height: sz,
+                colorDark: '#002f5e',
+                colorLight: '#ffffff',
+                correctLevel: window.QRCode.CorrectLevel ? window.QRCode.CorrectLevel.M : 0
+            });
+            const cvs = tmpWrap.querySelector('canvas');
+            const img = tmpWrap.querySelector('img');
+            if (cvs && typeof cvs.toDataURL === 'function') {
+                return `<img src="${cvs.toDataURL('image/png')}" alt="QR ${this.esc(payload)}" style="width:${sz}px; height:${sz}px; display:block;" />`;
+            }
+            if (img && img.src) {
+                return `<img src="${img.src}" alt="QR ${this.esc(payload)}" style="width:${sz}px; height:${sz}px; display:block;" />`;
+            }
+        } catch (_) {}
+        finally {
+            tmpWrap.remove();
+        }
+        return '';
+    },
+
+    /**
+     * Generator QR Code Verifikasi Keabsahan Digital Dokumen (Real QR + SVG Fallback)
      */
     generateQrSvg: function(refNumber, labelText) {
         const ref = refNumber || 'DOC-VERIFIED';
         const lbl = labelText || 'Pindai untuk Verifikasi Sistem CIDP';
-        return `
-        <div style="display:flex; align-items:center; gap:10px; font-family:'Segoe UI', Arial, sans-serif;">
-            <div style="width:68px; height:68px; background:#fff; border:1px solid #002f5e; padding:4px; border-radius:6px; display:flex; align-items:center; justify-content:center; box-shadow:0 1px 3px rgba(0,0,0,0.08);">
+        const realImg = this._renderRealQrDataImg('CIDP|' + ref, 60);
+        const qrVisual = realImg || `
                 <svg viewBox="0 0 45 45" width="60" height="60" fill="#002f5e">
-                    <!-- Standard QR Code Vector Representation -->
+                    <!-- Fallback QR Code Vector Representation -->
                     <rect x="0" y="0" width="13" height="13" fill="#002f5e" />
                     <rect x="2" y="2" width="9" height="9" fill="#fff" />
                     <rect x="4" y="4" width="5" height="5" fill="#002f5e" />
@@ -310,7 +353,11 @@ const CIDPPrint = {
                     <rect x="26" y="36" width="3" height="3" />
                     <rect x="34" y="34" width="3" height="3" />
                     <rect x="38" y="38" width="3" height="3" />
-                </svg>
+                </svg>`;
+        return `
+        <div style="display:flex; align-items:center; gap:10px; font-family:'Segoe UI', Arial, sans-serif;">
+            <div style="width:68px; height:68px; background:#fff; border:1px solid #002f5e; padding:4px; border-radius:6px; display:flex; align-items:center; justify-content:center; box-shadow:0 1px 3px rgba(0,0,0,0.08);">
+                ${qrVisual}
             </div>
             <div style="font-size:10px; line-height:1.35; color:#475569;">
                 <div style="font-weight:bold; color:#002f5e; font-size:10.5px;">KEABSAHAN DIGITAL TERVERIFIKASI</div>
@@ -322,21 +369,39 @@ const CIDPPrint = {
     },
 
     /**
-     * Generator Kop Surat Resmi Perusahaan (Letterhead)
+     * Generator Kop Surat Resmi Perusahaan (Multi-Logo CIDP, Pelindo & Bea Cukai)
      */
     renderLetterhead: function(docTitle, docNumber, docDate, categoryBadge) {
         const badge = categoryBadge || 'DOKUMEN OPERASIONAL RESMI';
+        const cidpLogo = this._assetUrl('assets/img/logo.png');
+        const pelindoLogo = this._assetUrl('assets/img/Logo_Baru_Pelindo_(2021).png');
+        const tpkLogo = this._assetUrl('assets/img/PT-Pelindo-Terminal-Petikemas.png');
+        const beaCukaiLogo = this._assetUrl('assets/img/Bea%20cukai.png');
+        const isCustomsDoc = /BEA\s*CUKAI|PABEAN|SPPB|E-?SEAL|PLP|CEISA/i.test(String(badge) + ' ' + String(docTitle));
+
         return `
-        <div class="official-letterhead" style="border-bottom: 2.5px solid #002f5e; padding-bottom: 12px; margin-bottom: 18px; font-family:'Segoe UI', Roboto, Arial, sans-serif;">
+        <div class="official-letterhead" style="border-bottom: 2.5px solid #002f5e; padding-bottom: 10px; margin-bottom: 16px; font-family:'Segoe UI', Roboto, Arial, sans-serif;">
+            <!-- Partner & Regulatory Co-Brand Strip -->
+            <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:1px solid #e2e8f0; padding-bottom:6px; margin-bottom:8px;">
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <span style="font-size:7.5px; font-weight:800; color:#64748b; text-transform:uppercase; letter-spacing:0.4px;">Operator Terminal:</span>
+                    <img src="${pelindoLogo}" alt="Pelindo" style="height:15px; width:auto; object-fit:contain;" />
+                    <span style="display:inline-block; width:1px; height:12px; background:#cbd5e1;"></span>
+                    <img src="${tpkLogo}" alt="Pelindo Terminal Petikemas" style="height:15px; width:auto; object-fit:contain;" />
+                </div>
+                <div style="display:flex; align-items:center; gap:6px;">
+                    <span style="font-size:7.5px; font-weight:800; color:#64748b; text-transform:uppercase; letter-spacing:0.4px;">${isCustomsDoc ? 'Otoritas Kepabeanan & PLP:' : 'Kawasan Pabean Terpadu:'}</span>
+                    <img src="${beaCukaiLogo}" alt="Kemenkeu Bea Cukai" style="height:${isCustomsDoc ? 24 : 20}px; width:auto; object-fit:contain;" />
+                </div>
+            </div>
+
             <div style="display:flex; justify-content:space-between; align-items:flex-start; gap:20px;">
                 <!-- Identitas Perusahaan -->
                 <div style="flex:1; min-width:0;">
                     <div style="display:flex; align-items:center; gap:12px; margin-bottom:6px;">
-                        <div style="width:48px; min-width:48px; height:48px; flex-shrink:0; border-radius:10px; background:linear-gradient(135deg, #002f5e, #0170b9); color:#fff; display:flex; align-items:center; justify-content:center; font-weight:900; font-size:22px; letter-spacing:1px; box-shadow:0 3px 8px rgba(0,47,94,0.25);">
-                            C
-                        </div>
+                        <img src="${cidpLogo}" alt="Logo CIDP" style="width:50px; height:50px; object-fit:contain; flex-shrink:0;" />
                         <div style="min-width:0;">
-                            <h1 style="margin:0; font-size:17px; font-weight:900; color:#002f5e; letter-spacing:-0.2px; text-transform:uppercase; line-height:1.15;">
+                            <h1 style="margin:0; font-size:16.5px; font-weight:900; color:#002f5e; letter-spacing:-0.2px; text-transform:uppercase; line-height:1.15;">
                                 ${this.company.name}
                             </h1>
                             <div style="font-size:10px; font-weight:700; color:#0170b9; letter-spacing:0.4px; margin-top:2px;">
@@ -368,7 +433,7 @@ const CIDPPrint = {
                 </div>
             </div>
             <!-- Garis Ganda Pembatas Kop Surat -->
-            <div style="height:1px; background:#0170b9; margin-top:10px;"></div>
+            <div style="height:1px; background:#ea580c; margin-top:10px;"></div>
         </div>`;
     },
 
@@ -1133,7 +1198,7 @@ const CIDPPrint = {
             </div>
         </div>`;
 
-        this.openPrintWindow(title, content);
+        this.openPrintWindow(title, content, metaInfo);
     },
 
     /**
@@ -1348,10 +1413,16 @@ const CIDPPrint = {
         <div style="max-width:148mm; margin:0 auto; padding:10px; font-family:'Plus Jakarta Sans', Arial, sans-serif;">
             <div style="border:3px solid #000; border-radius:12px; padding:16px; background:#fff;">
                 <!-- Header Label -->
-                <div style="display:flex; justify-content:space-between; align-items:flex-start; border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:10px;">
-                    <div>
-                        <div style="font-size:16px; font-weight:900; letter-spacing:-0.2px;">CONCLUSION INTERMODAL DRY PORT</div>
-                        <div style="font-size:10px; font-weight:700; color:#334155; text-transform:uppercase;">CFS WAREHOUSE &bull; GS1 STANDARD LOGISTIC PALLET LABEL</div>
+                <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #000; padding-bottom:10px; margin-bottom:10px;">
+                    <div style="display:flex; align-items:center; gap:10px;">
+                        <img src="${this._assetUrl('assets/img/logo.png')}" alt="CIDP" style="width:36px; height:36px; object-fit:contain;" />
+                        <div>
+                            <div style="font-size:15px; font-weight:900; letter-spacing:-0.2px;">CONCLUSION INTERMODAL DRY PORT</div>
+                            <div style="display:flex; align-items:center; gap:6px; margin-top:2px;">
+                                <span style="font-size:9.5px; font-weight:700; color:#334155; text-transform:uppercase;">CFS WAREHOUSE &bull; GS1 PALLET LABEL</span>
+                                <img src="${this._assetUrl('assets/img/Logo_Baru_Pelindo_(2021).png')}" alt="Pelindo" style="height:11px; width:auto; object-fit:contain;" />
+                            </div>
+                        </div>
                     </div>
                     <div style="text-align:right;">
                         <span style="display:inline-block; border:1.5px solid #000; padding:2px 8px; font-size:11px; font-weight:900; border-radius:4px;">
@@ -1877,9 +1948,15 @@ const CIDPPrint = {
         const content = `
         <div style="max-width:440px; margin:12px auto; border:2px solid #0f172a; border-radius:12px; padding:16px 18px; background:#ffffff; box-shadow:0 4px 14px rgba(15,23,42,0.08);">
             <div style="display:flex; justify-content:space-between; align-items:center; border-bottom:2px solid #0f172a; padding-bottom:8px; margin-bottom:10px;">
-                <div>
-                    <div style="font-size:11px; font-weight:900; color:#0f172a; letter-spacing:0.6px;">CIDP 35 HA &bull; AUTOMATED GATE PASS</div>
-                    <div style="font-size:9px; color:#475569; font-weight:700;">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                <div style="display:flex; align-items:center; gap:8px;">
+                    <img src="${this._assetUrl('assets/img/logo.png')}" alt="CIDP" style="width:28px; height:28px; object-fit:contain;" />
+                    <div>
+                        <div style="display:flex; align-items:center; gap:6px;">
+                            <span style="font-size:11px; font-weight:900; color:#0f172a; letter-spacing:0.5px;">CIDP 35 HA &bull; GATE PASS</span>
+                            <img src="${this._assetUrl('assets/img/Logo_Baru_Pelindo_(2021).png')}" alt="Pelindo" style="height:11px; width:auto; object-fit:contain;" />
+                        </div>
+                        <div style="font-size:8.5px; color:#475569; font-weight:700;">PT Multi Terminal Indonesia (Pelindo Logistics)</div>
+                    </div>
                 </div>
                 <span style="padding:3px 8px; border-radius:6px; background:${accentHex}; color:#ffffff; font-size:9px; font-weight:900; letter-spacing:0.4px;">${this.esc(laneTxt)}</span>
             </div>

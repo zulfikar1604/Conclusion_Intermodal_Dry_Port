@@ -53,20 +53,27 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['rail_actio
         }
     } elseif ($r_act === 'manual_unload_wagon' && $ctr_num !== '') {
         try {
-            $openD = yard_find_open_slot($pdo, 'D');
-            $dBay  = (int)$openD['bay'];
-            $dRow  = (int)$openD['row'];
-            $dTier = (int)$openD['tier'];
-            $ruleD = cidp_resolve_block_operator($pdo, 'D');
+            $stCUnl = $pdo->prepare("SELECT * FROM containers WHERE container_number = ? LIMIT 1");
+            $stCUnl->execute([$ctr_num]);
+            $cRowUnl = $stCUnl->fetch(PDO::FETCH_ASSOC) ?: ['container_number' => $ctr_num];
+            $claimedUnl = [];
+            $openSlot = cidp_resolve_rail_inbound_target($pdo, $cRowUnl, $claimedUnl);
+            $tgtBlk   = (string)($openSlot['block'] ?? 'D');
+            $dBay     = (int)($openSlot['bay_num'] ?? 1);
+            $dRow     = (int)($openSlot['row_num'] ?? 1);
+            $dTier    = (int)($openSlot['tier_num'] ?? 1);
+            $ruleY    = cidp_resolve_block_operator($pdo, $tgtBlk);
             $railRule = cidp_resolve_block_operator($pdo, 'RAIL');
-            $dGpsX = round(490.0 + (($dBay - 1) % 3 - 1) * 51.18, 1);
+            $rBlkMap  = ['A' => [270.0, 250.0], 'B' => [490.0, 250.0], 'C' => [270.0, 470.0], 'D' => [490.0, 470.0], 'E' => [770.0, 470.0], 'DG' => [770.0, 470.0], 'REEFER' => [770.0, 250.0], 'EMPTY' => [1005.0, 250.0]];
+            $rBc      = $rBlkMap[$tgtBlk] ?? [490.0, 470.0];
+            $dGpsX    = round($rBc[0] + (($dBay - 1) % 3 - 1) * 51.18, 1);
 
-            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = 'D', bay = ?, `row` = ?, tier = ? WHERE container_number = ?")
-                ->execute([$openD['bay'], $openD['row'], $openD['tier'], $ctr_num]);
-            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, to_block = 'D', to_bay = ?, to_row = ?, to_tier = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'UNLOAD_RAIL_TO_YARD' AND status <> 'COMPLETED'")
-                ->execute([$ruleD['equipment_id'], $ruleD['operator_name'], $dBay, $dRow, $dTier, $ctr_num]);
-            $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = 'D', gps_x = ?, gps_y = 470.0, last_updated = NOW() WHERE equipment_id = ?")
-                ->execute([$ruleD['operator_name'], $dGpsX, $ruleD['equipment_id']]);
+            $pdo->prepare("UPDATE containers SET status = 'in_yard', block = ?, bay = ?, `row` = ?, tier = ?, lifecycle_state = 'STACKED_IN_YARD', gate_in_time = COALESCE(gate_in_time, NOW()) WHERE container_number = ?")
+                ->execute([$tgtBlk, $openSlot['bay'], $openSlot['row'], $openSlot['tier'], $ctr_num]);
+            $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', equipment_id = ?, operator_name = ?, to_block = ?, to_bay = ?, to_row = ?, to_tier = ?, completed_at = NOW() WHERE container_number = ? AND wo_type = 'UNLOAD_RAIL_TO_YARD' AND status <> 'COMPLETED'")
+                ->execute([$ruleY['equipment_id'], $ruleY['operator_name'], $tgtBlk, $dBay, $dRow, $dTier, $ctr_num]);
+            $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = ?, gps_x = ?, gps_y = ?, last_updated = NOW() WHERE equipment_id = ?")
+                ->execute([$ruleY['operator_name'], $tgtBlk, $dGpsX, $rBc[1], $ruleY['equipment_id']]);
             $pdo->prepare("UPDATE equipment SET status = 'operating', operator_name = ?, last_block = 'RAIL', gps_x = 600.0, gps_y = 615.0, last_updated = NOW() WHERE equipment_id = 'RTG-01'")
                 ->execute([$railRule['operator_name']]);
 
@@ -86,10 +93,31 @@ if (($_SERVER['REQUEST_METHOD'] ?? 'GET') === 'POST' && isset($_POST['rail_actio
                 'column'       => 'lolo_amount',
                 'amount'       => 375000.0,
             ]);
-            $pdo->prepare("INSERT INTO yard_events (event_type, equipment_id, container_number, from_block, to_block, to_bay, to_row, to_tier, operator_name, billable_amount, notes, created_at) VALUES ('RAIL_UNLOADING', ?, ?, 'RAIL', 'D', ?, ?, ?, ?, 375000, ?, NOW())")
-                ->execute([$ruleD['equipment_id'], $ctr_num, $openD['bay'], $openD['row'], $openD['tier'], $ruleD['operator_name'], "Bongkar kontainer $ctr_num dari gerbong $train_c ke Buffer Yard D-{$openD['bay']}-{$openD['row']}-{$openD['tier']} (RTG-01 -> CDP-TT-02 -> {$ruleD['equipment_id']}) • Faktur $invUnload."]);
+            cidp_record_event($pdo, 'RAIL_UNLOADING', $ctr_num, [
+                'equipment_id'    => $ruleY['equipment_id'],
+                'from_block'      => 'RAIL',
+                'to_block'        => $tgtBlk,
+                'operator_name'   => $ruleY['operator_name'],
+                'actor_role'      => 'Operator Siding KA',
+                'billable_amount' => 375000.0,
+                'notes'           => "Bongkar kontainer $ctr_num dari gerbong $train_c ke {$openSlot['code']} (RTG-01 -> CDP-TT-02 -> {$ruleY['equipment_id']}) • Faktur $invUnload.",
+                'meta'            => [
+                    'mode'       => 'UNLOAD',
+                    'train_code' => $train_c,
+                    'wagon_code' => (string)($cRowUnl['bay'] ?? 'G01'),
+                    'wagon_idx'  => max(0, (int)preg_replace('/\D/', '', (string)($cRowUnl['bay'] ?? '1')) - 1),
+                    'to_block'   => $tgtBlk,
+                    'to_bay'     => $dBay,
+                    'to_row'     => $dRow,
+                    'to_tier'    => $dTier,
+                    'to_code'    => $openSlot['code'],
+                    'dest_eq'    => $ruleY['equipment_id'],
+                    'rail_eq'    => $railRule['equipment_id'],
+                    'truck_id'   => 'CDP-TT-02',
+                ],
+            ]);
             cidp_invalidate_live_twin_cache();
-            $rail_alert = ['type' => 'success', 'title' => "Bongkar Gerbong ke Buffer Yard Blok D Berhasil", 'msg' => "Kontainer <strong>$ctr_num</strong> diturunkan dari <strong>$train_c</strong> ke slot <strong>D-{$openD['bay']}-{$openD['row']}-{$openD['tier']}</strong> oleh <strong>{$ruleD['equipment_id']} ({$ruleD['operator_name']})</strong>. Faktur <strong>$invUnload</strong> otomatis terbit."];
+            $rail_alert = ['type' => 'success', 'title' => "Bongkar Gerbong ke Blok {$tgtBlk} Berhasil", 'msg' => "Kontainer <strong>$ctr_num</strong> diturunkan dari <strong>$train_c</strong> ke slot <strong>{$openSlot['human_label']}</strong> oleh <strong>{$ruleY['equipment_id']} ({$ruleY['operator_name']})</strong>. Faktur <strong>$invUnload</strong> otomatis terbit."];
         } catch (Exception $e) {
             $rail_alert = ['type' => 'error', 'title' => 'Gagal Bongkar Gerbong KA', 'msg' => $e->getMessage()];
         }
@@ -123,7 +151,7 @@ foreach ($trains_list as $tRow) {
     }
 }
 
-// Pilih rangkaian Inbound paling aktif di Track-01 (prioritas: arrived/unloading ber-muatan -> arrived/unloading -> baru arrived_time -> default pertama)
+// Pilih rangkaian Inbound aktif di Track-01 HANYA jika status arrived/unloading (strict event-driven: standby Track-01 = KOSONG)
 $train_inbound = null;
 foreach ($inbound_schedules as $candIn) {
     $stL = strtolower((string)($candIn['status'] ?? 'scheduled'));
@@ -133,11 +161,12 @@ foreach ($inbound_schedules as $candIn) {
         }
     }
 }
+$inOnTrack = ($train_inbound !== null);
 if (!$train_inbound && !empty($inbound_schedules)) {
     $train_inbound = $inbound_schedules[0];
 }
 
-// Pilih rangkaian Outbound paling aktif di Track-02 (prioritas: loading dengan arrival_kind=EMPTY/loaded -> loading -> recently departed -> default pertama)
+// Pilih rangkaian Outbound aktif di Track-02 HANYA jika status loading/arrived (strict event-driven: standby Track-02 = KOSONG)
 $train_outbound = null;
 foreach ($outbound_schedules as $candOut) {
     $stL = strtolower((string)($candOut['status'] ?? 'scheduled'));
@@ -147,14 +176,7 @@ foreach ($outbound_schedules as $candOut) {
         }
     }
 }
-if (!$train_outbound) {
-    foreach ($outbound_schedules as $candOut) {
-        if (strtolower((string)($candOut['status'] ?? '')) === 'departed') {
-            $train_outbound = $candOut;
-            break;
-        }
-    }
-}
+$outOnTrack = ($train_outbound !== null);
 if (!$train_outbound && !empty($outbound_schedules)) {
     $train_outbound = $outbound_schedules[0];
 }
@@ -163,48 +185,48 @@ if (!$train_inbound) {
     $train_inbound = [
         'train_code' => 'KA 2518', 'origin' => 'Stasiun Pasoso (Tg. Priok)', 'destination' => 'CIDP Hub (Track-01)',
         'direction' => 'INBOUND', 'total_wagons' => 8, 'loaded_wagons' => 0, 'status' => 'scheduled',
-        'locomotive_no' => 'CC 206 13 42', 'sched_time' => '08:15 - 10:05 WIB', 'arrival_kind' => 'NONE',
+        'locomotive_no' => 'CC 206 13 42', 'sched_time' => null, 'arrival_time' => null, 'departure_time' => null, 'arrival_kind' => 'NONE',
     ];
 }
 if (!$train_outbound) {
     $train_outbound = [
         'train_code' => 'KA 2519', 'origin' => 'CIDP Hub (Track-02)', 'destination' => 'Stasiun Pasoso (Tg. Priok)',
         'direction' => 'OUTBOUND', 'total_wagons' => 8, 'loaded_wagons' => 0, 'status' => 'scheduled',
-        'locomotive_no' => 'CC 206 13 55', 'sched_time' => '13:30 - 15:20 WIB', 'arrival_kind' => 'NONE',
+        'locomotive_no' => 'CC 206 13 55', 'sched_time' => null, 'arrival_time' => null, 'departure_time' => null, 'arrival_kind' => 'NONE',
     ];
 }
 
-// Perhitungan Agregat 2-Arah Siding
-$inCapWagons = max(4, (int)($train_inbound['total_wagons'] ?? 8));
-$outCapWagons = max(4, (int)($train_outbound['total_wagons'] ?? 8));
+// Perhitungan Agregat 2-Arah Siding (Hanya rangkaian yang sedang terparkir di Track-01/Track-02)
+$inCapWagons  = $inOnTrack ? max(4, (int)($train_inbound['total_wagons'] ?? 8)) : 0;
+$outCapWagons = $outOnTrack ? max(4, (int)($train_outbound['total_wagons'] ?? 8)) : 0;
+$inSchedCapWagons  = max(4, (int)($train_inbound['total_wagons'] ?? 8));
+$outSchedCapWagons = max(4, (int)($train_outbound['total_wagons'] ?? 8));
 $total_active_wagons = $inCapWagons + $outCapWagons;
 $total_active_teu_cap = $total_active_wagons * 2;
-$train_inbound_loaded_w = (int)($train_inbound['loaded_wagons'] ?? 0);
-$train_outbound_loaded_w = (int)($train_outbound['loaded_wagons'] ?? 0);
+$train_inbound_loaded_w  = $inOnTrack ? (int)($train_inbound['loaded_wagons'] ?? 0) : 0;
+$train_outbound_loaded_w = $outOnTrack ? (int)($train_outbound['loaded_wagons'] ?? 0) : 0;
 $train_inbound_teu = $train_inbound_loaded_w * 2;
 $train_outbound_teu = $train_outbound_loaded_w * 2;
 $total_loaded_wagons = $train_inbound_loaded_w + $train_outbound_loaded_w;
 $total_loaded_teu = $total_loaded_wagons * 2;
 $combined_load_factor = $total_active_teu_cap > 0 ? round(($total_loaded_teu / $total_active_teu_cap) * 100, 1) : 0.0;
-$train_in_short = trim(preg_replace('/\s*\(.*\)$/', '', (string)($train_inbound['train_code'] ?? 'KA 2518')));
+$train_in_short  = trim(preg_replace('/\s*\(.*\)$/', '', (string)($train_inbound['train_code'] ?? 'KA 2518')));
 $train_out_short = trim(preg_replace('/\s*\(.*\)$/', '', (string)($train_outbound['train_code'] ?? 'KA 2519')));
 
 $inStatRaw  = strtolower((string)($train_inbound['status'] ?? 'scheduled'));
 $outStatRaw = strtolower((string)($train_outbound['status'] ?? 'scheduled'));
-$inOccLabel = ($train_inbound_loaded_w > 0)
-    ? ("BAWA BARANG {$train_inbound_loaded_w} BOX (" . $train_in_short . ')')
-    : (($inStatRaw === 'departed')
-        ? ('KELUAR KOSONG (' . $train_in_short . ')')
-        : (($inStatRaw === 'unloading') ? ('SELESAI BONGKAR (' . $train_in_short . ')') : ('TERJADWAL BELUM TIBA (' . $train_in_short . ')')));
-$outOccLabel = ($outStatRaw === 'departed')
-    ? ('BERANGKAT KE PRIOK (' . $train_out_short . ')')
-    : (($outStatRaw === 'loading')
-        ? (($train_outbound_loaded_w >= $outCapWagons)
-            ? ("FULL {$train_outbound_loaded_w}/{$outCapWagons} — SIAP BERANGKAT (" . $train_out_short . ')')
-            : ($train_outbound_loaded_w > 0
-                ? ("MENGISI {$train_outbound_loaded_w}/{$outCapWagons} GD (" . $train_out_short . ')')
-                : ("KOSONG SIAP MUAT 0/{$outCapWagons} (" . $train_out_short . ')')))
-        : ('TERJADWAL BELUM TIBA (' . $train_out_short . ')'));
+$inOccLabel = !$inOnTrack
+    ? 'KOSONG (Standby — Belum Ada Kereta)'
+    : ($train_inbound_loaded_w > 0
+        ? ("BAWA BARANG {$train_inbound_loaded_w} BOX (" . $train_in_short . ')')
+        : ('SELESAI BONGKAR — SIAP BERANGKAT (' . $train_in_short . ')'));
+$outOccLabel = !$outOnTrack
+    ? 'KOSONG (Standby — Belum Ada Kereta)'
+    : (($train_outbound_loaded_w >= $outCapWagons)
+        ? ("FULL {$train_outbound_loaded_w}/{$outCapWagons} — SIAP BERANGKAT (" . $train_out_short . ')')
+        : ($train_outbound_loaded_w > 0
+            ? ("MENGISI {$train_outbound_loaded_w}/{$outCapWagons} GD (" . $train_out_short . ')')
+            : ("KERETA KOSONG 0/{$outCapWagons} GD SIAP MUAT (" . $train_out_short . ')')));
 
 $siding_tracks = [
     [
@@ -212,14 +234,14 @@ $siding_tracks = [
         'track_code'  => 'TRK-01',
         'length'      => '450 Meter',
         'rail_type'   => 'UIC 54 (Bantalan Beton R.54)',
-        'train_code'  => $train_inbound['train_code'],
+        'train_code'  => $inOnTrack ? $train_inbound['train_code'] : 'TIDAK ADA KERETA',
         'direction'   => 'INBOUND (Priok &rarr; CIDP)',
         'occupancy'   => $inOccLabel,
-        'status_color'=> $train_inbound_teu > 0 ? 'bg-emerald-100 text-emerald-800 border-emerald-300' : 'bg-slate-100 text-slate-700 border-slate-300',
-        'dot_color'   => $train_inbound_teu > 0 ? 'bg-emerald-500 animate-pulse' : 'bg-slate-400',
-        'axles_count' => 126,
-        'loaded_teu'  => $train_inbound_teu . ' / ' . ((int)$train_inbound['total_wagons'] * 2) . ' TEU',
-        'cargo_type'  => 'Laden Impor & Relokasi Pabean PLP ex-Vessel',
+        'status_color'=> $inOnTrack ? ($train_inbound_teu > 0 ? 'bg-amber-100 text-amber-900 border-amber-300' : 'bg-emerald-100 text-emerald-800 border-emerald-300') : 'bg-slate-100 text-slate-600 border-slate-300',
+        'dot_color'   => $inOnTrack ? 'bg-amber-500 animate-pulse' : 'bg-slate-300',
+        'axles_count' => $inOnTrack ? ($inCapWagons * 4 + 6) : 0,
+        'loaded_teu'  => $inOnTrack ? ($train_inbound_teu . ' / ' . ($inCapWagons * 2) . ' TEU') : '0 / 0 TEU (Rel Kosong)',
+        'cargo_type'  => $inOnTrack ? 'Laden Impor & Relokasi Pabean PLP ex-Vessel' : 'Rel Kosong — Menunggu Kedatangan Kereta Bawa Barang',
         'equip'       => 'Reach Stacker RS-05 & RMGC Rail Crane 01'
     ],
     [
@@ -227,14 +249,14 @@ $siding_tracks = [
         'track_code'  => 'TRK-02',
         'length'      => '450 Meter',
         'rail_type'   => 'UIC 54 (Bantalan Beton R.54)',
-        'train_code'  => $train_outbound['train_code'],
+        'train_code'  => $outOnTrack ? $train_outbound['train_code'] : 'TIDAK ADA KERETA',
         'direction'   => 'OUTBOUND (CIDP &rarr; Priok)',
         'occupancy'   => $outOccLabel,
-        'status_color'=> $outStatRaw === 'departed' ? 'bg-indigo-100 text-indigo-800 border-indigo-300' : 'bg-blue-100 text-blue-800 border-blue-300',
-        'dot_color'   => $outStatRaw === 'departed' ? 'bg-indigo-500 animate-pulse' : ($train_outbound_teu > 0 ? 'bg-blue-500 animate-pulse' : 'bg-slate-400'),
-        'axles_count' => 126,
-        'loaded_teu'  => $train_outbound_teu . ' / ' . ((int)$train_outbound['total_wagons'] * 2) . ' TEU',
-        'cargo_type'  => 'Laden Ekspor (VGM SOLAS + NPE) Siap Muat Kapal',
+        'status_color'=> $outOnTrack ? 'bg-blue-100 text-blue-800 border-blue-300' : 'bg-slate-100 text-slate-600 border-slate-300',
+        'dot_color'   => $outOnTrack ? 'bg-blue-500 animate-pulse' : 'bg-slate-300',
+        'axles_count' => $outOnTrack ? ($outCapWagons * 4 + 6) : 0,
+        'loaded_teu'  => $outOnTrack ? ($train_outbound_teu . ' / ' . ($outCapWagons * 2) . ' TEU') : '0 / 0 TEU (Rel Kosong)',
+        'cargo_type'  => $outOnTrack ? 'Laden Ekspor (VGM SOLAS + NPE) Siap Muat Kapal' : 'Rel Kosong — Menunggu Kedatangan Kereta Kosong',
         'equip'       => 'Reach Stacker RS-02 & RMGC Rail Crane 02'
     ]
 ];
@@ -251,9 +273,19 @@ foreach ($trains_list as $tIdxS => $tSched) {
     $tStS   = strtolower((string)($tSched['status'] ?? 'scheduled'));
     $tLoadW = (int)($tSched['loaded_wagons'] ?? 0);
     $tCapW  = max(1, (int)($tSched['total_wagons'] ?? 8));
-    $partsT = array_map('trim', explode('-', (string)($tSched['sched_time'] ?? '08:00 - 10:00 WIB')));
-    $depT   = $partsT[0] ?? '-';
-    $arrT   = $partsT[1] ?? '-';
+    $arrTs  = !empty($tSched['arrival_time']) ? strtotime((string)$tSched['arrival_time']) : false;
+    $depTs  = !empty($tSched['departure_time']) ? strtotime((string)$tSched['departure_time']) : false;
+    $depT   = $arrTs ? date('H:i:s', $arrTs) : '-';
+    $arrT   = $depTs ? date('H:i:s', $depTs) : '-';
+    if ($arrTs && $depTs) {
+        $actionTimeLbl = 'Tiba ' . date('H:i:s', $arrTs) . ' → Brgkt ' . date('H:i:s', $depTs) . ' WIB';
+    } elseif ($arrTs) {
+        $actionTimeLbl = 'Tiba ' . date('H:i:s', $arrTs) . ' WIB';
+    } elseif ($depTs) {
+        $actionTimeLbl = 'Brgkt ' . date('H:i:s', $depTs) . ' WIB';
+    } else {
+        $actionTimeLbl = '- (Menunggu Aksi)';
+    }
 
     if ($tStS === 'departed') {
         $stLabelS = ($tDirS === 'OUTBOUND') ? 'BERANGKAT KE PRIOK' : 'KELUAR KOSONG';
@@ -285,6 +317,8 @@ foreach ($trains_list as $tIdxS => $tSched) {
         'dest'        => $tSched['destination'] ?: ($tDirS === 'INBOUND' ? 'CIDP Hub (Track-01)' : 'Stasiun Pasoso (Priok)'),
         'dep'         => $depT,
         'arr'         => $arrT,
+        'action_time' => $actionTimeLbl,
+        'has_time'    => ($arrTs !== false || $depTs !== false),
         'teu'         => "{$tLoadW}/{$tCapW} GD (" . ($tLoadW * 2) . ' TEU)',
         'loco'        => $tSched['locomotive_no'] ?: 'CC 206 13 42',
         'cargo'       => $tSched['cargo_notes'] ?: ($tDirS === 'INBOUND' ? 'Muatan Impor PLP ex-Priok' : 'Muatan Ekspor & Reposisi CIDP'),
@@ -315,13 +349,8 @@ $makeBlankWagons = static function (string $prefix, string $dir, int $cap, strin
     return $out;
 };
 
-$inWagonEmptyLbl  = ($inStatRaw === 'scheduled') ? 'BELUM TIBA' : (($inStatRaw === 'departed') ? 'KA KELUAR' : 'KOSONG');
-$inWagonEmptyCls  = ($inStatRaw === 'scheduled') ? 'bg-slate-600 text-slate-200' : 'bg-slate-700 text-slate-300';
-$outWagonEmptyLbl = ($outStatRaw === 'scheduled') ? 'BELUM TIBA' : (($outStatRaw === 'departed') ? 'KA BERANGKAT' : 'SIAP MUAT');
-$outWagonEmptyCls = ($outStatRaw === 'departed') ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-700 text-slate-300';
-
-$wagons_inbound  = $makeBlankWagons('GD 42 12', 'INBOUND',  $inCapWagons,  $inWagonEmptyLbl,  $inWagonEmptyCls);
-$wagons_outbound = $makeBlankWagons('GD 42 14', 'OUTBOUND', $outCapWagons, $outWagonEmptyLbl, $outWagonEmptyCls);
+$wagons_inbound  = $inOnTrack  ? $makeBlankWagons('GD 42 12', 'INBOUND',  $inCapWagons,  'KOSONG',    'bg-slate-700 text-slate-300') : [];
+$wagons_outbound = $outOnTrack ? $makeBlankWagons('GD 42 14', 'OUTBOUND', $outCapWagons, 'SIAP MUAT', 'bg-slate-700 text-slate-300') : [];
 
 $db_rail_containers = [];
 $rail_load_notes = [];
@@ -345,38 +374,53 @@ if (isset($pdo)) {
             $kEr = strtoupper(trim((string)$er['trc']));
             $rail_in_expected_by_train[$kEr] = ($rail_in_expected_by_train[$kEr] ?? 0) + (int)$er['cnt'];
         }
-        $rail_in_onboard_rows = $pdo->query("SELECT c.*,
-            (SELECT w.wo_number FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'UNLOAD_RAIL_TO_YARD' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_no,
-            (SELECT w.to_block FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'UNLOAD_RAIL_TO_YARD' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS wo_block
-            FROM containers c
-            WHERE c.status = 'on_rail'
-              AND (COALESCE(c.assigned_train_code,'') IN ('KA 2518','KA 2520') OR (COALESCE(c.assigned_train_code,'') = '' AND (c.arrival_mode = 'RAIL' OR c.flow_direction = 'IMPORT_FULL')))
-            ORDER BY COALESCE(c.assigned_train_code,'KA 2518') ASC, COALESCE(NULLIF(c.bay,''),'G99') ASC, c.id ASC")->fetchAll(PDO::FETCH_ASSOC);
-        foreach ($rail_in_onboard_rows as &$obRow) {
-            $recObs = cidp_recommend_yard_slot($pdo, $obRow, 'D');
-            $obRow['rec_block'] = $recObs['block'] ?? 'D';
-            $obRow['rec_code']  = $recObs['code'] ?? 'Blok D';
+        if ($inOnTrack) {
+            $rail_in_onboard_rows = $pdo->query("SELECT c.*,
+                (SELECT w.wo_number FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'UNLOAD_RAIL_TO_YARD' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_no,
+                (SELECT w.to_block FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'UNLOAD_RAIL_TO_YARD' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS wo_block
+                FROM containers c
+                WHERE c.status = 'on_rail'
+                  AND UPPER(COALESCE(c.assigned_train_code,'')) = " . $pdo->quote(strtoupper($train_in_short)) . "
+                ORDER BY COALESCE(NULLIF(c.bay,''),'G99') ASC, c.id ASC")->fetchAll(PDO::FETCH_ASSOC);
+            $claimedInTargets = [];
+            foreach ($rail_in_onboard_rows as &$obRow) {
+                $recObs = cidp_resolve_rail_inbound_target($pdo, $obRow, $claimedInTargets);
+                $obRow['rec_block'] = $recObs['block'] ?? 'D';
+                $obRow['rec_code']  = $recObs['code'] ?? 'Blok D';
+                $obRow['rec_human'] = $recObs['human_label'] ?? ('Blok ' . ($obRow['rec_block']));
+                $obRow['rec_eq']    = $recObs['equipment_id'] ?? 'RTG-03';
+            }
+            unset($obRow);
         }
-        unset($obRow);
 
         $rail_yard_out_rows = $pdo->query("SELECT c.*,
-            (SELECT w.wo_number FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_RAIL' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_no,
-            (SELECT w.train_code FROM work_orders w WHERE w.container_number = c.container_number AND w.wo_type = 'LOAD_YARD_TO_RAIL' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_train,
-            (SELECT rt.status FROM reefer_telemetry rt WHERE rt.container_number = c.container_number ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status
+            (SELECT w.wo_number FROM work_orders w WHERE UPPER(w.container_number) = UPPER(c.container_number) AND w.wo_type = 'LOAD_YARD_TO_RAIL' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_no,
+            (SELECT w.train_code FROM work_orders w WHERE UPPER(w.container_number) = UPPER(c.container_number) AND w.wo_type = 'LOAD_YARD_TO_RAIL' AND w.status IN ('QUEUED','IN_PROGRESS') ORDER BY w.id DESC LIMIT 1) AS open_wo_train,
+            (SELECT rt.status FROM reefer_telemetry rt WHERE UPPER(rt.container_number) = UPPER(c.container_number) ORDER BY rt.id DESC LIMIT 1) AS reefer_plug_status,
+            (SELECT COUNT(*) FROM billing_invoices b WHERE UPPER(b.container_number) = UPPER(c.container_number) AND UPPER(COALESCE(b.payment_status,'PENDING')) <> 'PAID') AS unpaid_cnt
             FROM containers c
             WHERE c.status IN ('in_yard','in_transit','on_rail')
+              AND UPPER(COALESCE(c.block,'')) <> 'CFS'
               AND (
-                  COALESCE(c.departure_mode,'') = 'RAIL'
-                  OR COALESCE(c.assigned_train_code,'') IN ('KA 2519','KA 2521','KA 2522')
-                  OR (c.flow_direction = 'EXPORT_FULL' AND COALESCE(c.departure_mode,'RAIL') = 'RAIL')
+                  UPPER(COALESCE(c.block,'')) = 'D'
+                  OR UPPER(COALESCE(c.departure_mode,'')) = 'RAIL'
+                  OR UPPER(COALESCE(c.assigned_train_code,'')) IN ('KA 2519','KA 2521','KA 2522')
+                  OR UPPER(COALESCE(c.flow_direction,'')) IN ('EXPORT_FULL','REPOSITION','EMPTY_RETURN')
+                  OR UPPER(COALESCE(c.load_status,'')) = 'EMPTY'
               )
-              AND NOT (c.status = 'on_rail' AND COALESCE(c.assigned_train_code,'') IN ('KA 2518','KA 2520'))
-            ORDER BY (COALESCE(c.assigned_train_code,'') = " . $pdo->quote($train_out_short) . ") DESC,
-                     FIELD(c.status, 'in_yard', 'on_rail', 'in_transit'),
-                     (c.customs_status IN ('SPPB_CLEARED','NPE_ISSUED')) DESC,
-                     COALESCE(c.vessel_closing_time, '2099-12-31') ASC,
+              AND NOT (c.status = 'on_rail' AND UPPER(COALESCE(c.assigned_train_code,'')) IN ('KA 2518','KA 2520'))
+            ORDER BY FIELD(c.status, 'in_yard', 'on_rail', 'in_transit'),
+                     (UPPER(COALESCE(c.block,'')) = 'D') DESC,
+                     (UPPER(COALESCE(c.departure_mode,'')) = 'RAIL') DESC,
+                     (UPPER(COALESCE(c.assigned_train_code,'')) = " . $pdo->quote(strtoupper($train_out_short)) . ") DESC,
+                     ((c.load_status = 'EMPTY' OR UPPER(COALESCE(c.customs_status,'')) IN ('SPPB_CLEARED','NPE_ISSUED')) AND UPPER(COALESCE(c.customs_status,'')) NOT IN ('RED_LANE_CHECK','INSPECTION','RED_LINE','DOC_HOLD','VGM_HOLD')) DESC,
+                     (LOWER(COALESCE(c.cargo_type,'')) = 'reefer') DESC,
+                     COALESCE(c.vessel_closing_time, '2099-12-31 23:59:59') ASC,
+                     COALESCE(c.gate_in_time, '2099-12-31 23:59:59') ASC,
                      c.id ASC
-            LIMIT 80")->fetchAll(PDO::FETCH_ASSOC);
+            LIMIT 300")->fetchAll(PDO::FETCH_ASSOC);
+        $outRemainingCap = $outOnTrack ? max(0, $outCapWagons - $train_outbound_loaded_w) : $outSchedCapWagons;
+        $autoChkQuota = $outRemainingCap;
         foreach ($rail_yard_out_rows as &$ryRow) {
             $atc = strtoupper(trim((string)($ryRow['assigned_train_code'] ?? '')));
             if ($atc === '') $atc = $train_out_short;
@@ -384,11 +428,21 @@ if (isset($pdo)) {
             if (!isset($rail_out_counts_by_train[$atc])) {
                 $rail_out_counts_by_train[$atc] = ['total' => 0, 'yard_ready' => 0, 'yard_wait' => 0, 'wo_sent' => 0, 'on_rail' => 0];
             }
-            $isReefPlug = (strtolower((string)$ryRow['cargo_type']) === 'reefer' && in_array(strtoupper((string)($ryRow['reefer_plug_status'] ?? '')), ['NORMAL','ALARM','PLUGGED'], true));
-            $npeOk = (($ryRow['load_status'] ?? 'FULL') === 'EMPTY') || in_array(strtoupper((string)($ryRow['customs_status'] ?? '')), ['SPPB_CLEARED','NPE_ISSUED'], true);
-            $ryRow['npe_ok'] = $npeOk;
+            $isReefCtr  = (strtolower((string)($ryRow['cargo_type'] ?? '')) === 'reefer' || strtoupper((string)($ryRow['block'] ?? '')) === 'REEFER');
+            $isReefPlug = ($isReefCtr && in_array(strtoupper((string)($ryRow['reefer_plug_status'] ?? '')), ['NORMAL','ALARM','PLUGGED'], true));
+            $cStatUp    = strtoupper((string)($ryRow['customs_status'] ?? ''));
+            $isHoldCust = in_array($cStatUp, ['RED_LANE_CHECK','INSPECTION','RED_LINE','DOC_HOLD','VGM_HOLD'], true);
+            $npeOk      = (($ryRow['load_status'] ?? 'FULL') === 'EMPTY') || in_array($cStatUp, ['SPPB_CLEARED','NPE_ISSUED'], true);
+            $ryRow['is_reefer']      = $isReefCtr;
+            $ryRow['npe_ok']         = $npeOk;
+            $ryRow['hold_cust']      = $isHoldCust;
             $ryRow['reefer_plugged'] = $isReefPlug;
-            $ryRow['rail_ready'] = ($ryRow['status'] === 'in_yard' && $npeOk && !$isReefPlug);
+            $ryRow['rail_ready']     = ($ryRow['status'] === 'in_yard' && $npeOk && !$isReefPlug && !$isHoldCust);
+            $ryRow['auto_checked']   = false;
+            if ($ryRow['rail_ready'] && $autoChkQuota > 0 && ($atc === strtoupper($train_out_short) || strtoupper((string)($ryRow['departure_mode'] ?? '')) === 'RAIL' || ($ryRow['flow_direction'] ?? '') === 'EXPORT_FULL')) {
+                $ryRow['auto_checked'] = true;
+                $autoChkQuota--;
+            }
             $rail_out_counts_by_train[$atc]['total']++;
             if ($ryRow['status'] === 'on_rail') {
                 $rail_out_counts_by_train[$atc]['on_rail']++;
@@ -498,7 +552,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
 }
 </style>
 
-<div class="space-y-3">
+<div id="intermodalPageRoot" class="space-y-3">
     <!-- ======================================================================= -->
     <!-- LANGKAH 1 & 2: KOMANDO KEDATANGAN KERETA, PERINTAH OPERATOR, & KEBERANGKATAN -->
     <!-- ======================================================================= -->
@@ -532,7 +586,6 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                         <i class="fa-solid fa-train text-[#0170b9]"></i>
                         <span>Kereta Datang Kosong &amp; Berangkatkan</span>
                     </h2>
-                    <p class="text-[11px] text-slate-500">Datangkan rangkaian kosong sesuai jadwal, muat kontainer lapangan yang sudah diatur, lalu berangkatkan saat penuh.</p>
                 </div>
                 <a href="dashboard.php?page=twin&amp;view=rail" class="px-2.5 py-1 rounded-lg bg-[#0170b9] hover:bg-[#004b87] text-white text-[10.5px] font-bold shrink-0">
                     <i class="fa-solid fa-cube mr-1 text-amber-300"></i>Lihat 3D Rel
@@ -547,9 +600,12 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                             $osCode = strtoupper($os['train_code']);
                             $osCnts = $rail_out_counts_by_train[$osCode] ?? ['total' => 0, 'yard_ready' => 0];
                             $selMe = ($osCode === strtoupper($train_out_short)) ? 'selected' : '';
+                            $osTNote = !empty($os['departure_time'])
+                                ? (' • Brgkt ' . date('H:i:s', strtotime((string)$os['departure_time'])) . ' WIB')
+                                : (!empty($os['arrival_time']) ? (' • Tiba ' . date('H:i:s', strtotime((string)$os['arrival_time'])) . ' WIB') : '');
                         ?>
                         <option value="<?= htmlspecialchars($osCode) ?>" <?= $selMe ?>>
-                            <?= htmlspecialchars($osCode . ' (' . ($os['sched_time'] ?: '-') . ') • ' . $osCnts['total'] . ' box dialokasikan') ?>
+                            <?= htmlspecialchars($osCode . $osTNote . ' • ' . $osCnts['total'] . ' box dialokasikan') ?>
                         </option>
                         <?php endforeach; ?>
                     </select>
@@ -557,54 +613,58 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                 <div class="sm:col-span-3">
                     <label class="block text-[10px] font-bold uppercase text-slate-500 mb-1">Jumlah Gerbong</label>
                     <select id="railEmptyWagonsSelect" class="w-full px-2.5 py-1.5 rounded-lg border border-slate-300 bg-slate-50 font-mono font-bold text-slate-800">
-                        <option value="4" <?= $outCapWagons === 4 ? 'selected' : '' ?>>4 GD (8 TEU)</option>
-                        <option value="6" <?= $outCapWagons === 6 ? 'selected' : '' ?>>6 GD (12 TEU)</option>
-                        <option value="8" <?= ($outCapWagons === 8 || !in_array($outCapWagons, [4,6,12,30], true)) ? 'selected' : '' ?>>8 GD (16 TEU)</option>
-                        <option value="12" <?= $outCapWagons === 12 ? 'selected' : '' ?>>12 GD (24 TEU)</option>
-                        <option value="30" <?= $outCapWagons === 30 ? 'selected' : '' ?>>30 GD (60 TEU)</option>
+                        <option value="4" <?= $outSchedCapWagons === 4 ? 'selected' : '' ?>>4 GD (8 TEU)</option>
+                        <option value="6" <?= $outSchedCapWagons === 6 ? 'selected' : '' ?>>6 GD (12 TEU)</option>
+                        <option value="8" <?= ($outSchedCapWagons === 8 || !in_array($outSchedCapWagons, [4,6,12,30], true)) ? 'selected' : '' ?>>8 GD (16 TEU)</option>
+                        <option value="12" <?= $outSchedCapWagons === 12 ? 'selected' : '' ?>>12 GD (24 TEU)</option>
+                        <option value="30" <?= $outSchedCapWagons === 30 ? 'selected' : '' ?>>30 GD (60 TEU)</option>
                     </select>
                 </div>
                 <div class="sm:col-span-4">
                     <button type="button" id="btnRailArriveEmpty" onclick="railArriveEmpty(this)" class="w-full px-3 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-2xs">
                         <i class="fa-solid fa-trailer"></i>
-                        <span>Kereta Datang Kosong</span>
+                        <span>Datangkan Kereta Kosong</span>
                     </button>
                 </div>
             </div>
 
             <!-- Live Status Rangkaian Track-02 + Berangkatkan Kereta -->
-            <div class="p-3 rounded-xl border <?= $outIsFull ? 'bg-emerald-50 border-emerald-300' : 'bg-slate-50 border-slate-200' ?> space-y-2 text-xs">
+            <div class="p-3 rounded-xl border <?= $outOnTrack ? ($outIsFull ? 'bg-emerald-50 border-emerald-300' : 'bg-blue-50/50 border-blue-200') : 'bg-slate-50 border-slate-200' ?> space-y-2 text-xs">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="font-mono font-extrabold text-slate-900">
-                        <span>Rangkaian Aktif Track-02: <?= htmlspecialchars($train_out_short) ?></span>
-                        <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold <?= $outIsFull ? 'bg-emerald-600 text-white' : ($outArrivedAtTrack ? 'bg-blue-100 text-blue-800' : ($outStatRaw === 'departed' ? 'bg-indigo-100 text-indigo-800' : 'bg-slate-200 text-slate-700')) ?>">
+                        <span>Track-02 Outbound: <?= $outOnTrack ? htmlspecialchars($train_out_short) : 'REL KOSONG' ?></span>
+                        <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold <?= !$outOnTrack ? 'bg-slate-200 text-slate-700' : ($outIsFull ? 'bg-emerald-600 text-white' : 'bg-blue-100 text-blue-800') ?>">
                             <?= htmlspecialchars($outOccLabel) ?>
                         </span>
+                        <?php if ($outOnTrack && !empty($train_outbound['arrival_time'])): ?>
+                        <span class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-sky-100 text-sky-900 border border-sky-200">
+                            <i class="fa-regular fa-clock mr-0.5"></i>Tiba <?= date('H:i:s', strtotime((string)$train_outbound['arrival_time'])) ?> WIB
+                        </span>
+                        <?php endif; ?>
                     </div>
-                    <span class="font-mono font-black <?= $outIsFull ? 'text-emerald-700' : 'text-[#004b87]' ?>">
-                        <?= $train_outbound_loaded_w ?> / <?= $outCapWagons ?> Gerbong (<?= $outPct ?>%)
+                    <span class="font-mono font-black <?= $outOnTrack ? ($outIsFull ? 'text-emerald-700' : 'text-[#004b87]') : 'text-slate-400' ?>">
+                        <?= $outOnTrack ? "{$train_outbound_loaded_w} / {$outCapWagons} Gerbong ({$outPct}%)" : '0 / 0 Gerbong (Kosong)' ?>
                     </span>
                 </div>
                 <div class="w-full h-2.5 rounded-full bg-slate-200 overflow-hidden">
-                    <div class="h-full transition-all duration-300 <?= $outIsFull ? 'bg-emerald-600' : 'bg-[#0170b9]' ?>" style="width: <?= $outPct ?>%"></div>
+                    <div class="h-full transition-all duration-300 <?= $outIsFull ? 'bg-emerald-600' : 'bg-[#0170b9]' ?>" style="width: <?= $outOnTrack ? $outPct : 0 ?>%"></div>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
                     <span class="text-[11px] text-slate-600">
-                        <?php if (!$outArrivedAtTrack && $outStatRaw !== 'departed'): ?>
-                            Klik <strong>Kereta Datang Kosong</strong> agar rangkaian masuk ke rel Track-02.
-                        <?php elseif ($outStatRaw === 'departed'): ?>
-                            <?= htmlspecialchars($train_out_short) ?> sudah berangkat ke Priok. Pilih jadwal lain / klik <strong>Kereta Datang Kosong</strong> untuk siklus baru.
+                        <?php if (!$outOnTrack): ?>
+                            Rel Track-02 Standby (Kosong)
                         <?php elseif ($outIsFull): ?>
-                            <strong class="text-emerald-800">Rangkaian FULL (<?= $train_outbound_loaded_w ?>/<?= $outCapWagons ?>)!</strong> Siap diberangkatkan ke Pelabuhan Tanjung Priok.
+                            <strong class="text-emerald-800">Penuh (<?= $train_outbound_loaded_w ?>/<?= $outCapWagons ?> Gerbong)</strong>
                         <?php else: ?>
-                            Perintahkan operator memuat kontainer Yard di panel <strong>2A</strong> di bawah lalu berangkatkan saat penuh.
+                            <?= htmlspecialchars($train_out_short) ?> &bull; Sisa <strong><?= $outRemainingCap ?></strong> gerbong kosong
                         <?php endif; ?>
                     </span>
                     <button type="button" id="btnRailDepartTrain"
+                        <?= !$outOnTrack ? 'disabled' : '' ?>
                         onclick="railDepartTrain('<?= htmlspecialchars($train_out_short, ENT_QUOTES) ?>', <?= (int)$train_outbound_loaded_w ?>, <?= (int)$outCapWagons ?>, false, this)"
-                        class="px-3.5 py-1.5 rounded-lg font-extrabold text-xs cursor-pointer inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs <?= $outIsFull ? 'bg-emerald-600 hover:bg-emerald-700 text-white animate-pulse' : ($train_outbound_loaded_w > 0 ? 'bg-amber-600 hover:bg-amber-700 text-white' : 'bg-slate-200 hover:bg-slate-300 text-slate-600') ?>">
+                        class="px-3.5 py-1.5 rounded-lg font-extrabold text-xs inline-flex items-center gap-1.5 whitespace-nowrap shadow-2xs <?= !$outOnTrack ? 'bg-slate-200 text-slate-400 cursor-not-allowed opacity-70' : ($outIsFull ? 'bg-emerald-600 hover:bg-emerald-700 text-white animate-pulse cursor-pointer' : ($train_outbound_loaded_w > 0 ? 'bg-amber-600 hover:bg-amber-700 text-white cursor-pointer' : 'bg-slate-700 hover:bg-slate-800 text-white cursor-pointer')) ?>">
                         <i class="fa-solid fa-paper-plane"></i>
-                        <span><?= $outIsFull ? "KERETA FULL — BERANGKATKAN {$train_out_short}!" : "Berangkatkan {$train_out_short} ({$train_outbound_loaded_w}/{$outCapWagons})" ?></span>
+                        <span><?= !$outOnTrack ? 'Berangkatkan Kereta (Rel Kosong)' : ($outIsFull ? "Berangkatkan Kereta ({$train_out_short} FULL!)" : "Berangkatkan Kereta ({$train_outbound_loaded_w}/{$outCapWagons})") ?></span>
                     </button>
                 </div>
             </div>
@@ -617,9 +677,8 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                     <span class="px-2 py-0.5 rounded bg-amber-50 text-amber-900 border border-amber-200 text-[9.5px] font-black uppercase">1B &bull; Track-01 Inbound (Priok &rarr; CIDP)</span>
                     <h2 class="text-sm font-extrabold text-slate-900 mt-1 flex items-center gap-1.5">
                         <i class="fa-solid fa-boxes-stacked text-amber-600"></i>
-                        <span>Kereta Datang Bawa Barang</span>
+                        <span>Datangkan Kereta Bawa Barang</span>
                     </h2>
-                    <p class="text-[11px] text-slate-500">Datangkan kereta impor dari Tanjung Priok ke Track-01, lalu perintahkan operator membongkarnya ke Yard (Blok A/B/D/Reefer).</p>
                 </div>
                 <span class="px-2 py-0.5 rounded-full bg-amber-100 text-amber-900 border border-amber-300 text-[10px] font-extrabold shrink-0">
                     <?= $expected_rail_total ?> Box Siap Tiba Rel
@@ -634,9 +693,12 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                             $isCode = strtoupper($is['train_code']);
                             $expCntI = $rail_in_expected_by_train[$isCode] ?? 0;
                             $selMeI = ($isCode === strtoupper($train_in_short)) ? 'selected' : '';
+                            $isTNote = !empty($is['departure_time'])
+                                ? (' • Brgkt ' . date('H:i:s', strtotime((string)$is['departure_time'])) . ' WIB')
+                                : (!empty($is['arrival_time']) ? (' • Tiba ' . date('H:i:s', strtotime((string)$is['arrival_time'])) . ' WIB') : '');
                         ?>
                         <option value="<?= htmlspecialchars($isCode) ?>" <?= $selMeI ?>>
-                            <?= htmlspecialchars($isCode . ' (' . ($is['sched_time'] ?: '-') . ') • ' . $expCntI . ' siap tiba') ?>
+                            <?= htmlspecialchars($isCode . $isTNote . ' • ' . $expCntI . ' siap tiba') ?>
                         </option>
                         <?php endforeach; ?>
                     </select>
@@ -652,163 +714,230 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                 <div class="sm:col-span-4">
                     <button type="button" id="btnRailArriveLoaded" onclick="railArriveLoaded(this)" class="w-full px-3 py-1.5 rounded-lg bg-amber-600 hover:bg-amber-700 text-white font-extrabold cursor-pointer inline-flex items-center justify-center gap-1.5 shadow-2xs">
                         <i class="fa-solid fa-train-subway"></i>
-                        <span>Kereta Datang Bawa Barang</span>
+                        <span>Datangkan Kereta Bawa Barang</span>
                     </button>
                 </div>
             </div>
 
-            <!-- Live Status Rangkaian Track-01 + Aksi Cepat Bongkar / Keluarkan -->
-            <div class="p-3 rounded-xl border <?= $train_inbound_loaded_w > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-slate-50 border-slate-200' ?> space-y-2 text-xs">
+            <!-- Live Status Rangkaian Track-01 + Aksi Cepat Bongkar / Berangkatkan -->
+            <div class="p-3 rounded-xl border <?= $inOnTrack ? ($train_inbound_loaded_w > 0 ? 'bg-amber-50/70 border-amber-300' : 'bg-emerald-50 border-emerald-200') : 'bg-slate-50 border-slate-200' ?> space-y-2 text-xs">
                 <div class="flex flex-wrap items-center justify-between gap-2">
                     <div class="font-mono font-extrabold text-slate-900">
-                        <span>Rangkaian Aktif Track-01: <?= htmlspecialchars($train_in_short) ?></span>
-                        <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold <?= $train_inbound_loaded_w > 0 ? 'bg-amber-600 text-white' : ($inArrivedAtTrack ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-200 text-slate-700') ?>">
+                        <span>Track-01 Inbound: <?= $inOnTrack ? htmlspecialchars($train_in_short) : 'REL KOSONG' ?></span>
+                        <span class="ml-1.5 px-2 py-0.5 rounded-full text-[10px] font-bold <?= !$inOnTrack ? 'bg-slate-200 text-slate-700' : ($train_inbound_loaded_w > 0 ? 'bg-amber-600 text-white' : 'bg-emerald-600 text-white') ?>">
                             <?= htmlspecialchars($inOccLabel) ?>
                         </span>
+                        <?php if ($inOnTrack && !empty($train_inbound['arrival_time'])): ?>
+                        <span class="ml-1 px-2 py-0.5 rounded-full text-[10px] font-bold bg-amber-100 text-amber-900 border border-amber-200">
+                            <i class="fa-regular fa-clock mr-0.5"></i>Tiba <?= date('H:i:s', strtotime((string)$train_inbound['arrival_time'])) ?> WIB
+                        </span>
+                        <?php endif; ?>
                     </div>
-                    <span class="font-mono font-black text-amber-800"><?= $train_inbound_loaded_w ?> Box Di Atas Gerbong</span>
+                    <span class="font-mono font-black <?= $inOnTrack ? 'text-amber-800' : 'text-slate-400' ?>">
+                        <?= $inOnTrack ? "{$train_inbound_loaded_w} Box Di Atas Gerbong" : '0 Box (Rel Kosong)' ?>
+                    </span>
                 </div>
                 <div class="flex flex-wrap items-center justify-between gap-2 pt-1">
-                    <?php if (count($rail_in_onboard_rows) > 0): ?>
+                    <?php if ($inOnTrack && count($rail_in_onboard_rows) > 0): ?>
                         <span class="text-[11px] text-amber-950 font-semibold">
-                            Perintahkan operator di panel <strong>2B</strong> untuk membongkar ke Yard!
+                            <?= count($rail_in_onboard_rows) ?> kontainer siap bongkar
                         </span>
                         <div class="flex flex-wrap items-center gap-1.5">
-                            <button type="button" onclick="railOrderOperator('UNLOAD', '<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', [], false, this)" class="px-2.5 py-1.5 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[11px] cursor-pointer">
-                                <i class="fa-solid fa-clipboard-list mr-1"></i>Perintahkan Bongkar Semua
+                            <button type="button" onclick="railUnloadAllAuto('<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', this)" class="px-3 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] cursor-pointer">
+                                <i class="fa-solid fa-bolt mr-1"></i>Bongkar Semua Otomatis
                             </button>
-                            <button type="button" onclick="railOrderOperator('UNLOAD', '<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', [], true, this)" class="px-2.5 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[11px] cursor-pointer">
-                                <i class="fa-solid fa-bolt mr-1"></i>Bongkar Langsung
+                            <button type="button" disabled class="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-400 font-bold text-[11px] cursor-not-allowed">
+                                <i class="fa-solid fa-paper-plane mr-1"></i>Berangkatkan Kereta
                             </button>
                         </div>
-                    <?php elseif ($inArrivedAtTrack): ?>
-                        <span class="text-[11px] text-emerald-800 font-semibold">Seluruh gerbong <?= htmlspecialchars($train_in_short) ?> sudah kosong terbungkar ke Yard.</span>
-                        <button type="button" onclick="railDepartTrain('<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', 0, <?= (int)$inCapWagons ?>, true, this)" class="px-3 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-bold text-[11px] cursor-pointer">
-                            <i class="fa-solid fa-arrow-right-from-bracket mr-1"></i>Keluarkan Rangkaian Kosong
+                    <?php elseif ($inOnTrack): ?>
+                        <span class="text-[11px] text-emerald-800 font-semibold"><?= htmlspecialchars($train_in_short) ?> siap berangkat kosong</span>
+                        <button type="button" id="btnRailDepartInbound" onclick="railDepartTrain('<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', 0, <?= (int)$inCapWagons ?>, true, this)" class="px-3.5 py-1.5 rounded-lg bg-slate-700 hover:bg-slate-800 text-white font-extrabold text-[11px] cursor-pointer">
+                            <i class="fa-solid fa-paper-plane mr-1"></i>Berangkatkan Kereta (Kosong)
                         </button>
                     <?php else: ?>
-                        <span class="text-[11px] text-slate-600">Klik <strong>Kereta Datang Bawa Barang</strong> untuk mendatangkan kereta impor ke Track-01.</span>
-                        <span class="text-[10px] font-mono text-slate-500">Siap Tiba: <?= $expected_rail_total ?> Box</span>
+                        <span class="text-[11px] text-slate-600">Rel Track-01 Standby (Kosong)</span>
+                        <button type="button" disabled class="px-3 py-1.5 rounded-lg bg-slate-200 text-slate-400 font-bold text-[11px] cursor-not-allowed">
+                            <i class="fa-solid fa-paper-plane mr-1"></i>Berangkatkan Kereta (Rel Kosong)
+                        </button>
                     <?php endif; ?>
                 </div>
             </div>
         </div>
     </div>
 
-    <!-- LANGKAH 2: ALOKASI KONTAINER DI LAPANGAN & PERINTAH OPERATOR -->
+    <!-- LANGKAH 2: TABEL EKSEKUSI LANGSUNG OUTBOUND & INBOUND -->
     <div class="grid grid-cols-1 xl:grid-cols-2 gap-3.5 text-xs">
-        <!-- 2A. KONTAINER DI YARD YANG SUDAH DIATUR KE JADWAL KERETA KELUAR -->
+        <!-- 2A. TABEL KONTAINER SIAP MUAT (AUTO-SELECTION OUTBOUND -> TRACK-02) -->
         <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
                         <i class="fa-solid fa-dolly text-emerald-600"></i>
-                        <span>2A. Kontainer Lapangan &rarr; Jadwal Kereta Keluar</span>
+                        <span>2A. Kontainer Siap Muat &rarr; <?= htmlspecialchars($train_out_short) ?></span>
                     </h3>
-                    <p class="text-[10.5px] text-slate-500">Tiap kontainer sudah diatur jadwal keretanya — tinggal pilih kereta tujuan &amp; perintahkan operator untuk muat ke gerbong.</p>
+                    <p class="text-[10px] text-slate-500 mt-0.5">Menampilkan seluruh kontainer Ekspor &amp; Empty di lapangan (moda Rel maupun alih-muat ke Kereta).</p>
                 </div>
                 <div class="flex flex-wrap items-center gap-1.5">
-                    <button type="button" onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($train_out_short, ENT_QUOTES) ?>', [], false, this)" class="px-2.5 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-extrabold text-[10.5px] cursor-pointer" title="Kirim Work Order LOAD_YARD_TO_RAIL ke Operator Alat Berat">
-                        <i class="fa-solid fa-paper-plane mr-1"></i>Perintahkan Muat Semua (<?= htmlspecialchars($train_out_short) ?>)
+                    <button type="button" id="btnAutoLoadCapacity"
+                        <?= (!$outOnTrack || $outRemainingCap <= 0) ? 'disabled' : '' ?>
+                        onclick="railAutoLoadCapacity('<?= htmlspecialchars($train_out_short, ENT_QUOTES) ?>', this)"
+                        class="px-2.5 py-1.5 rounded-lg font-extrabold text-[10.5px] inline-flex items-center gap-1 <?= (!$outOnTrack || $outRemainingCap <= 0) ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs' ?>"
+                        title="Muat otomatis kontainer prioritas teratas hingga gerbong Track-02 penuh">
+                        <i class="fa-solid fa-wand-magic-sparkles"></i>
+                        <span>Muat Otomatis Sesuai Kapasitas Gerbong</span>
                     </button>
-                    <button type="button" onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($train_out_short, ENT_QUOTES) ?>', [], true, this)" class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer" title="Eksekusi langsung pemuatan kontainer siap ke atas gerbong kereta">
-                        <i class="fa-solid fa-bolt mr-1"></i>Muat Langsung
+                    <button type="button" id="btnLoadSelectedRail"
+                        <?= (!$outOnTrack || $outRemainingCap <= 0) ? 'disabled' : '' ?>
+                        onclick="railLoadSelected('<?= htmlspecialchars($train_out_short, ENT_QUOTES) ?>', this)"
+                        class="px-2.5 py-1.5 rounded-lg font-extrabold text-[10.5px] inline-flex items-center gap-1 <?= (!$outOnTrack || $outRemainingCap <= 0) ? 'bg-slate-200 text-slate-400 cursor-not-allowed' : 'bg-[#004b87] hover:bg-[#0170b9] text-white cursor-pointer shadow-2xs' ?>"
+                        title="Muat hanya kontainer yang dicentang pada tabel di bawah">
+                        <i class="fa-solid fa-check-double"></i>
+                        <span>Muat Kontainer Tercentang (<span id="railSelectedCountLabel">0</span>)</span>
                     </button>
                 </div>
             </div>
 
-            <!-- Filter Pill per Jadwal Kereta -->
-            <div class="flex flex-wrap items-center gap-1.5">
-                <button type="button" onclick="filterOutRailTable('ALL')" data-rail-flt="ALL" class="rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-[#004b87] text-white border border-[#004b87] cursor-pointer">
-                    Semua (<?= count($rail_yard_out_rows) ?>)
-                </button>
-                <?php foreach ($outbound_schedules as $os):
-                    $osCode = strtoupper($os['train_code']);
-                    $osC = $rail_out_counts_by_train[$osCode] ?? ['total' => 0, 'on_rail' => 0, 'yard_ready' => 0];
-                ?>
-                <button type="button" onclick="filterOutRailTable('<?= htmlspecialchars($osCode, ENT_QUOTES) ?>')" data-rail-flt="<?= htmlspecialchars($osCode) ?>" class="rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 text-slate-700 border border-slate-200 hover:bg-blue-50 cursor-pointer">
-                    <?= htmlspecialchars($osCode) ?> (Yard: <?= $osC['total'] - $osC['on_rail'] ?> &bull; Rel: <?= $osC['on_rail'] ?>)
-                </button>
-                <?php endforeach; ?>
+            <!-- Filter Pill per Jadwal Kereta + Info Auto-Select -->
+            <div class="flex flex-wrap items-center justify-between gap-2">
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <button type="button" onclick="filterOutRailTable('ALL')" data-rail-flt="ALL" class="rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-[#004b87] text-white border border-[#004b87] cursor-pointer">
+                        Semua (<?= count($rail_yard_out_rows) ?>)
+                    </button>
+                    <?php foreach ($outbound_schedules as $os):
+                        $osCode = strtoupper($os['train_code']);
+                        $osC = $rail_out_counts_by_train[$osCode] ?? ['total' => 0, 'on_rail' => 0, 'yard_ready' => 0];
+                    ?>
+                    <button type="button" onclick="filterOutRailTable('<?= htmlspecialchars($osCode, ENT_QUOTES) ?>')" data-rail-flt="<?= htmlspecialchars($osCode) ?>" class="rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 text-slate-700 border border-slate-200 hover:bg-blue-50 cursor-pointer">
+                        <?= htmlspecialchars($osCode) ?> (Siap: <?= (int)($osC['yard_ready'] + ($osC['wo_sent'] ?? 0)) ?> &bull; Rel: <?= $osC['on_rail'] ?>)
+                    </button>
+                    <?php endforeach; ?>
+                </div>
+                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= $outOnTrack ? 'bg-blue-50 text-[#004b87] border border-blue-200' : 'bg-slate-100 text-slate-500 border border-slate-200' ?>">
+                    <?= $outOnTrack ? "Sisa Gerbong: {$outRemainingCap}" : 'Track-02 Kosong' ?>
+                </span>
             </div>
 
-            <div class="overflow-x-auto max-h-72 border border-slate-200 rounded-xl">
+            <div class="overflow-x-auto max-h-80 border border-slate-200 rounded-xl">
                 <table class="w-full text-left border-collapse" id="railOutAllocTable">
-                    <thead class="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
+                    <thead class="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0 z-10">
                         <tr>
-                            <th class="py-1.5 px-2.5">Kontainer &amp; Posisi</th>
-                            <th class="py-1.5 px-2.5">Jadwal Kereta &amp; Status</th>
-                            <th class="py-1.5 px-2.5 text-right">Perintah Operator</th>
+                            <th class="py-1.5 px-2 w-8 text-center">
+                                <input type="checkbox" id="railChkSelectAll" onchange="toggleAllRailOutCheckboxes(this.checked)" class="rounded border-slate-300 cursor-pointer" title="Centang / Lepas semua kontainer siap muat">
+                            </th>
+                            <th class="py-1.5 px-2">No. Kontainer &amp; Ukuran</th>
+                            <th class="py-1.5 px-2">Posisi Slot Asal (Blok-Bay-Row-Tier)</th>
+                            <th class="py-1.5 px-2">Prioritas / Status Dokumen</th>
+                            <th class="py-1.5 px-2 text-right">Aksi Langsung</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
                         <?php if (empty($rail_yard_out_rows)): ?>
                             <tr>
-                                <td colspan="3" class="py-5 px-3 text-center text-slate-400">
-                                    Belum ada kontainer Ekspor / Reposisi di Yard atau di Gerbong.<br>
-                                    <a href="dashboard.php?page=gate" class="text-[#0170b9] font-bold underline">Masukkan truk pengantar di Gate-In &rarr;</a> lalu selesaikan Lift-Off di Alat Berat.
+                                <td colspan="5" class="py-5 px-3 text-center text-slate-400">
+                                    Belum ada kontainer siap muat di lapangan.
                                 </td>
                             </tr>
                         <?php else: foreach ($rail_yard_out_rows as $ry):
                             $effTr = $ry['effective_train'];
                             $slotPos = ($ry['status'] === 'on_rail')
-                                ? "Di Atas Gerbong {$effTr}"
+                                ? "Di Gerbong {$effTr} ({$ry['bay']})"
                                 : ($ry['status'] === 'in_transit'
-                                    ? 'Baru Gate-In (Perlu Bongkar di Alat Berat)'
-                                    : sprintf('%s-B%02d-R%02d-T%02d', $ry['block'] ?: 'C', (int)($ry['bay'] ?: 1), (int)($ry['row'] ?: 1), (int)($ry['tier'] ?: 1)));
+                                    ? 'Baru Gate-In (Bongkar di Alat Berat)'
+                                    : sprintf('Blok %s - B%02d - R%02d - T%02d', $ry['block'] ?: 'C', (int)($ry['bay'] ?: 1), (int)($ry['row'] ?: 1), (int)($ry['tier'] ?: 1)));
+                            $closeTs = !empty($ry['vessel_closing_time']) ? strtotime((string)$ry['vessel_closing_time']) : null;
+                            $closeStr = $closeTs ? date('d M H:i', $closeTs) : 'Reguler FIFO';
+                            $isUrgent = ($closeTs && ($closeTs - time()) <= 86400 * 2);
+                            $canClickLoad = ($outOnTrack && $outRemainingCap > 0 && $ry['rail_ready']);
+                            $loadTargetTrain = $outOnTrack ? strtoupper($train_out_short) : $effTr;
                         ?>
-                        <tr class="rail-out-row hover:bg-blue-50/30" data-train="<?= htmlspecialchars($effTr) ?>">
-                            <td class="py-1.5 px-2.5 font-mono">
-                                <div class="font-black text-slate-900"><?= htmlspecialchars($ry['container_number']) ?> <span class="text-[9.5px] font-sans text-slate-400">(<?= htmlspecialchars($ry['size_type']) ?>)</span></div>
-                                <div class="text-[10px] <?= $ry['status'] === 'on_rail' ? 'text-emerald-700 font-bold' : 'text-slate-600' ?>">
-                                    <i class="fa-solid <?= $ry['status'] === 'on_rail' ? 'fa-train' : 'fa-location-dot' ?> mr-0.5"></i><?= htmlspecialchars($slotPos) ?>
-                                </div>
+                        <tr class="rail-out-row hover:bg-blue-50/30 <?= $ry['auto_checked'] ? 'bg-emerald-50/25' : '' ?>" data-train="<?= htmlspecialchars($effTr) ?>" data-ctr="<?= htmlspecialchars($ry['container_number']) ?>">
+                            <td class="py-1.5 px-2 text-center">
+                                <input type="checkbox"
+                                    class="rail-out-chk rounded border-slate-300 cursor-pointer disabled:opacity-40"
+                                    value="<?= htmlspecialchars($ry['container_number']) ?>"
+                                    data-train="<?= htmlspecialchars($effTr) ?>"
+                                    onchange="updateRailSelCount()"
+                                    <?= $ry['auto_checked'] ? 'checked' : '' ?>
+                                    <?= !$ry['rail_ready'] ? 'disabled' : '' ?>>
                             </td>
-                            <td class="py-1.5 px-2.5 space-y-1">
-                                <select onchange="railAssignContainerTrain('<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>', this.value)" <?= $ry['status'] === 'on_rail' ? 'disabled' : '' ?> class="px-1.5 py-0.5 rounded border border-slate-300 bg-white font-mono font-bold text-[10.5px] text-[#004b87]">
+                            <td class="py-1.5 px-2 font-mono">
+                                <div class="font-black text-slate-900"><?= htmlspecialchars($ry['container_number']) ?></div>
+                                <div class="text-[9.5px] font-sans text-slate-500">
+                                    <?= htmlspecialchars(($ry['size_type'] ?? '40FT') . ' • ' . ($ry['flow_direction'] ?? 'EXPORT_FULL')) ?>
+                                    <?php if (strtoupper((string)($ry['block'] ?? '')) === 'D'): ?>
+                                        <span class="ml-1 px-1 py-0.2 rounded bg-orange-50 text-orange-700 border border-orange-200 text-[8.5px] font-bold">Buffer Rel D</span>
+                                    <?php elseif (strtoupper((string)($ry['departure_mode'] ?? 'RAIL')) !== 'RAIL'): ?>
+                                        <span class="ml-1 px-1 py-0.2 rounded bg-sky-50 text-sky-700 border border-sky-200 text-[8.5px] font-bold">Alih Rel</span>
+                                    <?php endif; ?>
+                                </div>
+                                <select onchange="railAssignContainerTrain('<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>', this.value)" <?= $ry['status'] === 'on_rail' ? 'disabled' : '' ?> class="mt-0.5 px-1 py-0.2 rounded border border-slate-200 bg-white font-mono font-bold text-[9.5px] text-[#004b87]">
                                     <?php foreach ($outbound_schedules as $os):
                                         $osCode = strtoupper($os['train_code']);
                                     ?>
                                     <option value="<?= htmlspecialchars($osCode) ?>" <?= $effTr === $osCode ? 'selected' : '' ?>><?= htmlspecialchars($osCode) ?></option>
                                     <?php endforeach; ?>
                                 </select>
-                                <div class="flex flex-wrap items-center gap-1">
-                                    <?php if ($ry['reefer_plugged']): ?>
-                                        <a href="dashboard.php?page=reefer&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-cyan-100 text-cyan-800 border border-cyan-300 text-[9.5px] font-bold">Cabut Steker 380V &rarr;</a>
-                                    <?php elseif (!$ry['npe_ok']): ?>
-                                        <a href="dashboard.php?page=customs&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9.5px] font-bold">Tunggu NPE/SPPB &rarr;</a>
-                                    <?php else: ?>
-                                        <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 text-[9.5px] font-bold">NPE/SPPB OK &check;</span>
-                                    <?php endif; ?>
+                            </td>
+                            <td class="py-1.5 px-2 font-mono">
+                                <div class="text-[10.5px] font-bold <?= $ry['status'] === 'on_rail' ? 'text-emerald-700' : 'text-slate-800' ?>">
+                                    <i class="fa-solid <?= $ry['status'] === 'on_rail' ? 'fa-train' : 'fa-location-dot' ?> mr-1 text-[#0170b9]"></i><?= htmlspecialchars($slotPos) ?>
                                 </div>
                             </td>
-                            <td class="py-1.5 px-2.5 text-right whitespace-nowrap">
+                            <td class="py-1.5 px-2 space-y-0.5">
+                                <div class="flex flex-wrap items-center gap-1">
+                                    <?php if ($ry['hold_cust']): ?>
+                                        <a href="dashboard.php?page=customs&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-rose-100 text-rose-800 border border-rose-300 text-[9.5px] font-bold">HOLD: <?= htmlspecialchars($ry['customs_status']) ?> &rarr;</a>
+                                    <?php elseif (!$ry['npe_ok']): ?>
+                                        <a href="dashboard.php?page=customs&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-amber-100 text-amber-800 border border-amber-300 text-[9.5px] font-bold">Tunggu <?= htmlspecialchars($ry['customs_status'] ?: 'NPE/SPPB') ?> &rarr;</a>
+                                    <?php else: ?>
+                                        <span class="px-1.5 py-0.2 rounded bg-emerald-100 text-emerald-800 border border-emerald-200 text-[9.5px] font-extrabold"><?= htmlspecialchars(($ry['load_status'] ?? '') === 'EMPTY' ? 'EMPTY SIAP' : ($ry['customs_status'] ?: 'NPE/SPPB')) ?> &check;</span>
+                                    <?php endif; ?>
+
+                                    <?php if (!empty($ry['is_reefer'])): ?>
+                                        <?php if ($ry['reefer_plugged']): ?>
+                                            <a href="dashboard.php?page=reefer&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-cyan-100 text-cyan-800 border border-cyan-300 text-[9.5px] font-bold">Cabut Steker 380V &rarr;</a>
+                                        <?php else: ?>
+                                            <span class="px-1.5 py-0.2 rounded bg-cyan-50 text-cyan-800 border border-cyan-200 text-[9.5px] font-extrabold">Steker: UNPLUGGED &check;</span>
+                                        <?php endif; ?>
+                                    <?php endif; ?>
+
+                                    <?php if (!empty($ry['open_wo_no'])): ?>
+                                        <a href="dashboard.php?page=alat&amp;mode=lifton#alatWorkOrderPanel" class="px-1.5 py-0.2 rounded bg-indigo-50 text-indigo-800 border border-indigo-200 text-[9.5px] font-bold">WO: <?= htmlspecialchars($ry['open_wo_no']) ?></a>
+                                    <?php endif; ?>
+
+                                    <?php if ((int)($ry['unpaid_cnt'] ?? 0) > 0): ?>
+                                        <a href="dashboard.php?page=billing&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-1.5 py-0.2 rounded bg-rose-50 text-rose-700 border border-rose-200 text-[9.5px] font-bold">Tagihan: <?= (int)$ry['unpaid_cnt'] ?></a>
+                                    <?php endif; ?>
+                                </div>
+                                <div class="text-[9.5px] font-mono <?= $isUrgent ? 'text-rose-700 font-extrabold' : 'text-slate-500' ?>">
+                                    Closing: <?= htmlspecialchars($closeStr) ?>
+                                </div>
+                            </td>
+                            <td class="py-1.5 px-2 text-right whitespace-nowrap">
                                 <?php if ($ry['status'] === 'on_rail'): ?>
                                     <span class="px-2 py-0.5 rounded-full bg-emerald-600 text-white font-extrabold text-[10px] inline-flex items-center gap-1">
-                                        <i class="fa-solid fa-check"></i>Di Atas <?= htmlspecialchars($effTr) ?>
+                                        <i class="fa-solid fa-check"></i>Di <?= htmlspecialchars($effTr) ?>
                                     </span>
                                 <?php elseif ($ry['status'] === 'in_transit'): ?>
-                                    <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px]">Bongkar Truk di Alat &rarr;</a>
-                                <?php elseif (!empty($ry['open_wo_no'])): ?>
-                                    <div class="inline-flex items-center gap-1">
-                                        <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold text-[10px]" title="<?= htmlspecialchars($ry['open_wo_no']) ?>">WO Terkirim &rarr;</a>
-                                        <?php if ($ry['rail_ready']): ?>
-                                        <button type="button" onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($effTr, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>'], true, this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10px] cursor-pointer">
-                                            Jalankan
-                                        </button>
-                                        <?php endif; ?>
-                                    </div>
+                                    <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 border border-amber-300 font-bold text-[10px]">Bongkar Truk &rarr;</a>
                                 <?php elseif (!$ry['rail_ready']): ?>
-                                    <span class="px-2 py-1 rounded-lg bg-slate-100 text-slate-500 font-bold text-[10px]">Selesaikan NPE/Reefer</span>
+                                    <?php if ($ry['hold_cust']): ?>
+                                        <a href="dashboard.php?page=customs&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-2 py-1 rounded-lg bg-rose-100 text-rose-800 font-bold text-[10px]">Hold Pabean &rarr;</a>
+                                    <?php elseif ($ry['reefer_plugged']): ?>
+                                        <a href="dashboard.php?page=reefer&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-2 py-1 rounded-lg bg-cyan-100 text-cyan-800 font-bold text-[10px]">Cabut Steker &rarr;</a>
+                                    <?php else: ?>
+                                        <a href="dashboard.php?page=customs&amp;search=<?= urlencode($ry['container_number']) ?>" class="px-2 py-1 rounded-lg bg-amber-100 text-amber-900 font-bold text-[10px]">Tunggu NPE/SPPB &rarr;</a>
+                                    <?php endif; ?>
                                 <?php else: ?>
-                                    <div class="inline-flex items-center gap-1">
-                                        <button type="button" onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($effTr, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>'], false, this)" class="px-2 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-bold text-[10px] cursor-pointer" title="Terbitkan Work Order Operator Alat Berat">
-                                            Perintahkan Muat
-                                        </button>
-                                        <button type="button" onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($effTr, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>'], true, this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer" title="Eksekusi muat langsung sekarang">
-                                            Muat
-                                        </button>
-                                    </div>
+                                    <button type="button"
+                                        <?= !$canClickLoad ? 'disabled' : '' ?>
+                                        onclick="railOrderOperator('LOAD', '<?= htmlspecialchars($loadTargetTrain, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ry['container_number'], ENT_QUOTES) ?>'], true, this)"
+                                        class="px-2.5 py-1 rounded-lg font-extrabold text-[10.5px] inline-flex items-center gap-1 <?= $canClickLoad ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs' : 'bg-slate-200 text-slate-400 cursor-not-allowed' ?>"
+                                        title="<?= $outOnTrack ? ("Muat langsung ke gerbong {$loadTargetTrain} di Track-02") : 'Datangkan Kereta Kosong terlebih dahulu' ?>">
+                                        <i class="fa-solid fa-bolt text-[9px]"></i>
+                                        <span><?= $outOnTrack ? ("Muat ke " . htmlspecialchars($loadTargetTrain)) : 'Muat Sekarang' ?></span>
+                                    </button>
                                 <?php endif; ?>
                             </td>
                         </tr>
@@ -818,36 +947,44 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
             </div>
         </div>
 
-        <!-- 2B. MUATAN KERETA DATANG (BONGKAR DARI GERBONG -> TARUH YARD) -->
+        <!-- 2B. TABEL MUATAN KERETA DATANG (AUTO-SLOTTING -> YARD) -->
         <div class="bg-white rounded-2xl p-4 border border-slate-200 shadow-2xs space-y-2.5">
-            <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 pb-2.5">
+            <div class="flex flex-wrap items-start justify-between gap-2 border-b border-slate-100 pb-2.5">
                 <div>
                     <h3 class="text-sm font-extrabold text-slate-900 flex items-center gap-1.5">
                         <i class="fa-solid fa-boxes-packing text-amber-600"></i>
-                        <span>2B. Kontainer di Atas Gerbong Datang &rarr; Bongkar ke Yard</span>
+                        <span>2B. Muatan Kereta Datang &rarr; Yard</span>
                     </h3>
-                    <p class="text-[10.5px] text-slate-500">Kontainer yang tiba lewat kereta impor dibongkar dari gerbong oleh operator menuju slot Yard.</p>
                 </div>
-                <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= count($rail_in_onboard_rows) > 0 ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-slate-100 text-slate-600' ?>">
-                    <?= count($rail_in_onboard_rows) ?> Di Atas Gerbong
-                </span>
+                <div class="flex flex-wrap items-center gap-1.5">
+                    <span class="px-2 py-0.5 rounded-full text-[10px] font-bold <?= ($inOnTrack && count($rail_in_onboard_rows) > 0) ? 'bg-amber-100 text-amber-900 border border-amber-300' : 'bg-slate-100 text-slate-600' ?>">
+                        <?= count($rail_in_onboard_rows) ?> Di Atas Gerbong
+                    </span>
+                    <button type="button" id="btnUnloadAllAuto"
+                        <?= (!$inOnTrack || empty($rail_in_onboard_rows)) ? 'disabled' : '' ?>
+                        onclick="railUnloadAllAuto('<?= htmlspecialchars($train_in_short, ENT_QUOTES) ?>', this)"
+                        class="px-2.5 py-1.5 rounded-lg font-extrabold text-[10.5px] inline-flex items-center gap-1 <?= ($inOnTrack && !empty($rail_in_onboard_rows)) ? 'bg-emerald-600 hover:bg-emerald-700 text-white cursor-pointer shadow-2xs' : 'bg-slate-200 text-slate-400 cursor-not-allowed' ?>">
+                        <i class="fa-solid fa-bolt"></i>
+                        <span>Bongkar Semua Otomatis</span>
+                    </button>
+                </div>
             </div>
 
-            <div class="overflow-x-auto max-h-72 border border-slate-200 rounded-xl">
+            <div class="overflow-x-auto max-h-80 border border-slate-200 rounded-xl">
                 <table class="w-full text-left border-collapse">
-                    <thead class="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0">
+                    <thead class="bg-slate-50 text-[10px] uppercase text-slate-500 border-b border-slate-200 sticky top-0 z-10">
                         <tr>
-                            <th class="py-1.5 px-2.5">Kontainer &amp; Gerbong</th>
-                            <th class="py-1.5 px-2.5">Tujuan Yard &amp; WO</th>
-                            <th class="py-1.5 px-2.5 text-right">Perintah Operator</th>
+                            <th class="py-1.5 px-2.5">No. Gerbong</th>
+                            <th class="py-1.5 px-2.5">No. Kontainer</th>
+                            <th class="py-1.5 px-2.5">Target Blok &amp; Slot Kosong Otomatis</th>
+                            <th class="py-1.5 px-2.5 text-right">Aksi Langsung</th>
                         </tr>
                     </thead>
                     <tbody class="divide-y divide-slate-100">
-                        <?php if (empty($rail_in_onboard_rows)): ?>
+                        <?php if (!$inOnTrack || empty($rail_in_onboard_rows)): ?>
                             <tr>
-                                <td colspan="3" class="py-6 px-3 text-center text-slate-400">
-                                    Belum ada kontainer di atas gerbong kereta masuk.<br>
-                                    Klik tombol <strong>Kereta Datang Bawa Barang</strong> pada panel <strong>1B</strong> di atas untuk mendatangkan kereta.
+                                <td colspan="4" class="py-6 px-3 text-center text-slate-400">
+                                    <?= !$inOnTrack ? 'Rel Track-01 kosong.' : 'Seluruh muatan kereta sudah dibongkar ke Yard.' ?>
                                 </td>
                             </tr>
                         <?php else: foreach ($rail_in_onboard_rows as $ob):
@@ -855,26 +992,24 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                         ?>
                         <tr class="hover:bg-amber-50/40">
                             <td class="py-1.5 px-2.5 font-mono">
+                                <span class="px-2 py-0.5 rounded bg-amber-100 text-amber-900 border border-amber-300 font-black text-[10.5px]"><?= htmlspecialchars($ob['bay'] ?: 'G01') ?></span>
+                                <div class="text-[9.5px] text-slate-500 mt-0.5"><?= htmlspecialchars($obTrain) ?></div>
+                            </td>
+                            <td class="py-1.5 px-2.5 font-mono">
                                 <div class="font-black text-slate-900"><?= htmlspecialchars($ob['container_number']) ?></div>
-                                <div class="text-[10px] text-amber-800 font-bold"><?= htmlspecialchars($obTrain . ' • Gerbong ' . ($ob['bay'] ?: 'G01')) ?></div>
+                                <div class="text-[9.5px] font-sans text-slate-500"><?= htmlspecialchars(($ob['size_type'] ?? '40FT') . ' • ' . ($ob['cargo_type'] ?? 'dry') . ' • ' . ($ob['booking_bl_number'] ?: '-')) ?></div>
                             </td>
                             <td class="py-1.5 px-2.5">
-                                <div class="font-mono font-bold text-[#004b87]">Menuju <?= htmlspecialchars($ob['rec_code']) ?></div>
-                                <div class="text-[10px] text-slate-500"><?= htmlspecialchars(($ob['booking_bl_number'] ?: '-') . ' • ' . ($ob['cargo_type'] ?? 'dry')) ?></div>
+                                <div class="font-mono font-extrabold text-[#004b87]"><?= htmlspecialchars($ob['rec_human']) ?></div>
+                                <div class="text-[9.5px] text-slate-500 font-mono font-bold"><?= htmlspecialchars($ob['rec_code'] . ' • ' . $ob['rec_eq']) ?></div>
                             </td>
                             <td class="py-1.5 px-2.5 text-right whitespace-nowrap">
-                                <div class="inline-flex items-center gap-1">
-                                    <?php if (!empty($ob['open_wo_no'])): ?>
-                                        <a href="dashboard.php?page=alat#alatWorkOrderPanel" class="px-2 py-1 rounded-lg bg-indigo-50 text-indigo-800 border border-indigo-200 font-bold text-[10px]">WO: <?= htmlspecialchars($ob['open_wo_no']) ?> &rarr;</a>
-                                    <?php else: ?>
-                                        <button type="button" onclick="railOrderOperator('UNLOAD', '<?= htmlspecialchars($obTrain, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ob['container_number'], ENT_QUOTES) ?>'], false, this)" class="px-2 py-1 rounded-lg bg-[#004b87] hover:bg-[#0170b9] text-white font-bold text-[10px] cursor-pointer">
-                                            Perintahkan Bongkar
-                                        </button>
-                                    <?php endif; ?>
-                                    <button type="button" onclick="railOrderOperator('UNLOAD', '<?= htmlspecialchars($obTrain, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ob['container_number'], ENT_QUOTES) ?>'], true, this)" class="px-2 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-bold text-[10px] cursor-pointer">
-                                        Bongkar Yard
-                                    </button>
-                                </div>
+                                <button type="button"
+                                    onclick="railOrderOperator('UNLOAD', '<?= htmlspecialchars($obTrain, ENT_QUOTES) ?>', ['<?= htmlspecialchars($ob['container_number'], ENT_QUOTES) ?>'], true, this)"
+                                    class="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-700 text-white font-extrabold text-[10.5px] cursor-pointer inline-flex items-center gap-1 shadow-2xs">
+                                    <i class="fa-solid fa-bolt text-[9px]"></i>
+                                    <span>Bongkar Sekarang</span>
+                                </button>
                             </td>
                         </tr>
                         <?php endforeach; endif; ?>
@@ -905,7 +1040,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                 </thead>
                 <tbody class="divide-y divide-slate-100">
                     <?php if (empty($manifests_list)): ?>
-                        <tr><td colspan="4" class="py-4 text-center text-slate-400">Belum ada kereta yang diberangkatkan. Setelah muat &amp; klik Berangkatkan Kereta, manifest akan tampil di sini.</td></tr>
+                        <tr><td colspan="4" class="py-4 text-center text-slate-400">Belum ada manifest kereta berangkat.</td></tr>
                     <?php else: foreach ($manifests_list as $mn): ?>
                     <tr class="hover:bg-slate-50">
                         <td class="py-1.5 px-2.5 font-mono font-bold text-[#004b87]"><?= htmlspecialchars($mn['manifest_number']) ?></td>
@@ -1002,34 +1137,97 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
     };
     window.railDepartTrain = function(trainCode, loaded, total, forcePartial, btn) {
         const isFull = (loaded >= total && loaded > 0);
-        const allowPartial = Boolean(forcePartial) || isFull;
+        const allowPartial = true; // Setelah user klik "Ya, Berangkatkan Kereta" pada modal konfirmasi parsial/penuh, izinkan keberangkatan
         const msgTxt = loaded <= 0
-            ? ('Keluarkan rangkaian kosong ' + trainCode + ' dari jalur Siding?')
+            ? ('Rangkaian ' + trainCode + ' belum terisi kontainer. Keluarkan rangkaian kosong dari rel sekarang?')
             : (isFull
                 ? ('Muatan ' + trainCode + ' sudah FULL (' + loaded + '/' + total + ' gerbong)! Berangkatkan kereta menuju Pelabuhan Tanjung Priok sekarang?')
                 : ('Muatan ' + trainCode + ' baru ' + loaded + '/' + total + ' gerbong (belum penuh). Tetap berangkatkan kereta sekarang secara parsial menuju Pelabuhan?'));
         return window.cidpTriggerAction({
-            title: isFull ? ('Berangkatkan Kereta Full (' + trainCode + ')') : ('Berangkatkan Kereta (' + trainCode + ')'),
+            title: loaded <= 0 ? ('Keluarkan Kereta Kosong (' + trainCode + ')') : (isFull ? ('Berangkatkan Kereta Full (' + trainCode + ')') : ('Berangkatkan Kereta (' + trainCode + ')')),
             target: trainCode + ' • ' + loaded + '/' + total + ' Gerbong Terisi',
             message: msgTxt,
             confirmText: 'Ya, Berangkatkan Kereta',
             cancelText: 'Batal',
             btn: btn,
-            payload: { action: 'rail_depart_train', train_code: trainCode, allow_partial: allowPartial }
+            payload: { action: 'rail_depart_train', train_code: trainCode, allow_partial: allowPartial, allow_empty_return: loaded <= 0 }
         });
     };
+    window.railAutoLoadCapacity = function(trainCode, btn) {
+        return window.railOrderOperator('LOAD', trainCode, [], true, btn);
+    };
+    window.railLoadSelected = function(trainCode, btn) {
+        const checked = Array.from(document.querySelectorAll('#railOutAllocTable tbody tr.rail-out-row'))
+            .filter(tr => tr.style.display !== 'none')
+            .map(tr => tr.querySelector('.rail-out-chk'))
+            .filter(chk => chk && chk.checked && !chk.disabled)
+            .map(chk => chk.value);
+        if (!checked.length) {
+            if (typeof window.showRailToast === 'function') {
+                window.showRailToast('Centang minimal 1 kontainer siap muat pada tabel 2A terlebih dahulu.', 'warning');
+            }
+            return Promise.resolve();
+        }
+        return window.railOrderOperator('LOAD', trainCode, checked, true, btn);
+    };
+    window.railUnloadAllAuto = function(trainCode, btn) {
+        return window.railOrderOperator('UNLOAD', trainCode, [], true, btn);
+    };
+    window._cidpIntermodalSync = window._cidpIntermodalSync || {
+        outFilter: 'ALL',
+        wagonTrack: 'track1',
+        baplieTab: 'inbound',
+        refreshing: false,
+        started: false,
+        knownSig: ''
+    };
+    window.updateRailSelCount = function() {
+        const badge = document.getElementById('railSelectedCountLabel');
+        const allChks = Array.from(document.querySelectorAll('.rail-out-chk:not(:disabled)'));
+        const cnt = allChks.filter(c => c.checked).length;
+        if (badge) badge.textContent = String(cnt);
+        const master = document.getElementById('railChkSelectAll');
+        if (master && allChks.length > 0) {
+            master.checked = (cnt === allChks.length);
+            master.indeterminate = (cnt > 0 && cnt < allChks.length);
+        }
+    };
+    window.toggleAllRailOutCheckboxes = function(state) {
+        document.querySelectorAll('#railOutAllocTable tbody tr.rail-out-row').forEach(tr => {
+            if (tr.style.display === 'none') return;
+            const chk = tr.querySelector('.rail-out-chk');
+            if (chk && !chk.disabled) chk.checked = Boolean(state);
+        });
+        window.updateRailSelCount();
+    };
     window.filterOutRailTable = function(trainCode) {
+        const tgt = trainCode || 'ALL';
+        if (window._cidpIntermodalSync) window._cidpIntermodalSync.outFilter = tgt;
         document.querySelectorAll('.rail-flt-btn').forEach(b => {
-            const act = (b.getAttribute('data-rail-flt') === trainCode);
+            const act = (b.getAttribute('data-rail-flt') === tgt);
             b.className = act
                 ? 'rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-[#004b87] text-white border border-[#004b87] cursor-pointer'
                 : 'rail-flt-btn px-2.5 py-1 rounded-lg text-[10.5px] font-bold bg-slate-100 text-slate-700 border border-slate-200 hover:bg-blue-50 cursor-pointer';
         });
         document.querySelectorAll('#railOutAllocTable tbody tr.rail-out-row').forEach(tr => {
             const trn = tr.getAttribute('data-train') || '';
-            tr.style.display = (trainCode === 'ALL' || trn === trainCode) ? '' : 'none';
+            tr.style.display = (tgt === 'ALL' || trn === tgt) ? '' : 'none';
         });
     };
+    setTimeout(function() {
+        window.updateRailSelCount();
+        try {
+            const sp = new URLSearchParams(window.location.search).get('search');
+            if (sp) {
+                const norm = sp.trim().toUpperCase();
+                const hit = document.querySelector('#railOutAllocTable tbody tr.rail-out-row[data-ctr="' + norm + '"]');
+                if (hit) {
+                    hit.classList.add('ring-2', 'ring-amber-400', 'bg-amber-50/60');
+                    hit.scrollIntoView({ behavior: 'smooth', block: 'center' });
+                }
+            }
+        } catch (e) {}
+    }, 30);
     </script>
     <div class="bg-white rounded-xl px-3.5 py-2.5 shadow-2xs border border-slate-200/80 flex flex-col sm:flex-row sm:items-center justify-between gap-2.5">
         <div class="flex items-center space-x-2.5">
@@ -1053,10 +1251,13 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
             </div>
         </div>
         <div class="flex flex-wrap items-center gap-1.5 flex-shrink-0">
+            <button type="button" onclick="refreshIntermodalSilent(true)" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-700 text-[11px] font-bold rounded-lg transition inline-flex items-center gap-1 whitespace-nowrap cursor-pointer" title="Sinkronkan status kereta &amp; muatan tanpa refresh halaman">
+                <i class="fa-solid fa-rotate text-[10px]"></i><span>Sync</span>
+            </button>
             <a href="#corridorGisPanel" class="px-2.5 py-1 bg-slate-100 hover:bg-slate-200 text-slate-800 border border-slate-200 text-[11px] font-bold rounded-lg shadow-2xs transition inline-flex items-center gap-1 whitespace-nowrap">
                 <i class="fa-solid fa-map-location-dot text-[10px] text-[#0170b9]"></i><span>Peta GIS Koridor</span>
             </a>
-            <a href="dashboard.php?page=twin&view=rail" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition inline-flex items-center gap-1 whitespace-nowrap" title="Pantau Rail Siding & RMGC di Digital Twin 3D">
+            <a href="dashboard.php?page=twin&view=rail" class="px-2.5 py-1 bg-[#0170b9] hover:bg-blue-700 text-white text-[11px] font-bold rounded-lg shadow-2xs transition inline-flex items-center gap-1 whitespace-nowrap" title="Pantau Rail Siding &amp; RMGC di Digital Twin 3D">
                 <i class="fa-solid fa-cube text-[10px] text-amber-400"></i><span>Digital Twin 3D</span>
             </a>
         </div>
@@ -1069,13 +1270,13 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
             <div class="min-w-0 pr-1">
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Rangkaian KA 2-Arah</p>
                 <div class="mt-0.5 space-y-0.5">
-                    <div class="text-xs font-extrabold text-slate-900 truncate flex items-center space-x-1" title="<?= htmlspecialchars($train_inbound['train_code']) ?>">
-                        <span class="w-1.5 h-1.5 rounded-full bg-emerald-500 animate-pulse shrink-0"></span>
-                        <span class="truncate"><?= htmlspecialchars($train_in_short) ?> (In)</span>
+                    <div class="text-xs font-extrabold <?= $inOnTrack ? 'text-slate-900' : 'text-slate-400' ?> truncate flex items-center space-x-1" title="<?= $inOnTrack ? htmlspecialchars($train_inbound['train_code']) : 'Track-01 Kosong' ?>">
+                        <span class="w-1.5 h-1.5 rounded-full <?= $inOnTrack ? 'bg-emerald-500 animate-pulse' : 'bg-slate-300' ?> shrink-0"></span>
+                        <span class="truncate"><?= $inOnTrack ? htmlspecialchars($train_in_short) . ' (In)' : 'Track-01: KOSONG' ?></span>
                     </div>
-                    <div class="text-xs font-extrabold text-blue-700 truncate flex items-center space-x-1" title="<?= htmlspecialchars($train_outbound['train_code']) ?>">
-                        <span class="w-1.5 h-1.5 rounded-full bg-blue-500 animate-pulse shrink-0"></span>
-                        <span class="truncate"><?= htmlspecialchars($train_out_short) ?> (Out)</span>
+                    <div class="text-xs font-extrabold <?= $outOnTrack ? 'text-blue-700' : 'text-slate-400' ?> truncate flex items-center space-x-1" title="<?= $outOnTrack ? htmlspecialchars($train_outbound['train_code']) : 'Track-02 Kosong' ?>">
+                        <span class="w-1.5 h-1.5 rounded-full <?= $outOnTrack ? 'bg-blue-500 animate-pulse' : 'bg-slate-300' ?> shrink-0"></span>
+                        <span class="truncate"><?= $outOnTrack ? htmlspecialchars($train_out_short) . ' (Out)' : 'Track-02: KOSONG' ?></span>
                     </div>
                 </div>
             </div>
@@ -1104,7 +1305,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
             <div class="min-w-0 pr-1">
                 <p class="text-[9px] font-bold uppercase text-slate-400 tracking-wider">Axle Counter Frauscher</p>
                 <h3 id="axle-count-display" class="text-[13.5px] font-extrabold text-slate-900 tracking-tight leading-tight mt-0.5 font-mono">
-                    252 <span class="text-[10px] font-medium text-slate-400">As Roda</span>
+                    <?= ($inOnTrack || $outOnTrack) ? ((($inCapWagons + $outCapWagons) * 4) + ($inOnTrack ? 6 : 0) + ($outOnTrack ? 6 : 0)) : 0 ?> <span class="text-[10px] font-medium text-slate-400">As Roda</span>
                 </h3>
                 <div class="text-[9px] text-indigo-600 font-bold">SIL 4 • Trk-01 &amp; Trk-02</div>
             </div>
@@ -1195,7 +1396,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                         <th class="py-1.5 px-2.5">Nomor KA</th>
                         <th class="py-1.5 px-2.5">Arah Relasi</th>
                         <th class="py-1.5 px-2.5">Asal &rarr; Tujuan</th>
-                        <th class="py-1.5 px-2.5">Jadwal (WIB)</th>
+                        <th class="py-1.5 px-2.5">Waktu Aksi (WIB)</th>
                         <th class="py-1.5 px-2.5">Kapasitas</th>
                         <th class="py-1.5 px-2.5">Lokomotif</th>
                         <th class="py-1.5 px-2.5">Manifest Kargo</th>
@@ -1220,7 +1421,13 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                             <?php endif; ?>
                         </td>
                         <td class="py-1.5 px-2.5 font-semibold text-slate-800 whitespace-nowrap"><?= $tt['origin'] ?> &rarr; <?= $tt['dest'] ?></td>
-                        <td class="py-1.5 px-2.5 font-mono font-semibold text-slate-700 whitespace-nowrap"><?= $tt['dep'] ?> - <?= $tt['arr'] ?></td>
+                        <td class="py-1.5 px-2.5 font-mono font-semibold whitespace-nowrap">
+                            <?php if (!empty($tt['has_time'])): ?>
+                                <span class="px-2 py-0.5 rounded bg-blue-50 text-[#004b87] border border-blue-200 font-bold text-[10.5px]"><?= htmlspecialchars($tt['action_time']) ?></span>
+                            <?php else: ?>
+                                <span class="text-slate-400 text-[10.5px]">- (Menunggu Aksi)</span>
+                            <?php endif; ?>
+                        </td>
                         <td class="py-1.5 px-2.5 font-bold text-slate-900 whitespace-nowrap"><?= $tt['teu'] ?></td>
                         <td class="py-1.5 px-2.5 font-mono text-slate-600 whitespace-nowrap"><?= $tt['loco'] ?></td>
                         <td class="py-1.5 px-2.5 text-slate-600 max-w-[180px] truncate" title="<?= $tt['cargo'] ?>"><?= $tt['cargo'] ?></td>
@@ -1388,12 +1595,12 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
             <div class="flex flex-wrap items-center gap-2">
                 <div class="inline-flex flex-wrap items-center bg-slate-100 p-1 rounded-xl text-xs gap-1">
                     <button type="button" onclick="switchWagonTrack('track1')" id="btnWagonTrk1" class="px-3 py-1.5 rounded-lg text-xs font-bold transition inline-flex items-center gap-1.5 bg-[#0170b9] text-white shadow-xs whitespace-nowrap cursor-pointer">
-                        <span class="w-2 h-2 rounded-full bg-emerald-400"></span>
-                        <span>Track-01: <?= htmlspecialchars($train_in_short) ?> (<?= $train_inbound_teu ?> TEU)</span>
+                        <span class="w-2 h-2 rounded-full <?= $inOnTrack ? 'bg-emerald-400' : 'bg-slate-400' ?>"></span>
+                        <span>Track-01: <?= $inOnTrack ? htmlspecialchars($train_in_short) . " ({$train_inbound_teu} TEU)" : 'KOSONG (Standby)' ?></span>
                     </button>
                     <button type="button" onclick="switchWagonTrack('track2')" id="btnWagonTrk2" class="px-3 py-1.5 rounded-lg text-xs font-semibold transition inline-flex items-center gap-1.5 text-slate-700 hover:text-gray-900 whitespace-nowrap cursor-pointer">
-                        <span class="w-2 h-2 rounded-full bg-blue-400"></span>
-                        <span>Track-02: <?= htmlspecialchars($train_out_short) ?> (<?= $train_outbound_teu ?> TEU)</span>
+                        <span class="w-2 h-2 rounded-full <?= $outOnTrack ? 'bg-blue-400' : 'bg-slate-400' ?>"></span>
+                        <span>Track-02: <?= $outOnTrack ? htmlspecialchars($train_out_short) . " ({$train_outbound_teu} TEU)" : 'KOSONG (Standby)' ?></span>
                     </button>
                 </div>
 
@@ -1407,8 +1614,8 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
         <!-- TRACK 1 VISUAL CONTAINER (INBOUND) -->
         <div id="wagonTrack1View" class="space-y-2">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-1 text-gray-600">
-                <span class="font-bold flex items-center text-emerald-700">
-                    <i class="fa-solid fa-circle-down mr-1.5"></i> Sepur Utara Track-01: <?= htmlspecialchars($train_in_short) ?> &bull; Bongkar Impor ex-Pasoso (Priok) &bull; <?= $train_inbound_teu ?> TEU Loaded
+                <span class="font-bold flex items-center <?= $inOnTrack ? 'text-emerald-700' : 'text-slate-500' ?>">
+                    <i class="fa-solid fa-circle-down mr-1.5"></i> <?= $inOnTrack ? ("Sepur Utara Track-01: " . htmlspecialchars($train_in_short) . " &bull; Bongkar Impor ex-Pasoso (Priok) &bull; {$train_inbound_teu} TEU Loaded") : 'Sepur Utara Track-01: REL KOSONG (0 Kereta di Rel)' ?>
                 </span>
                 <span class="font-mono text-slate-600 font-semibold text-[11px]">Alat: Reach Stacker RS-05 &amp; RMGC 01</span>
             </div>
@@ -1436,6 +1643,11 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                 </div>
 
                 <!-- Train Visual Composition Track-01 -->
+                <?php if (!$inOnTrack): ?>
+                <div class="rounded-xl border border-dashed border-slate-300 bg-white/80 px-6 py-8 text-center">
+                    <div class="text-xs font-extrabold text-slate-500 uppercase tracking-wider"><i class="fa-solid fa-road-barrier text-slate-400 mr-1.5"></i>Track-01 Kosong</div>
+                </div>
+                <?php else: ?>
                 <div class="flex items-center space-x-3 min-w-[900px] pt-2 pb-5">
                     <!-- Locomotive CC 206 13 42 -->
                     <div class="flex-shrink-0 w-44 bg-gradient-to-r from-amber-600 via-orange-600 to-amber-500 rounded-xl p-3 text-white border-2 border-amber-400 shadow-lg relative flex flex-col justify-between min-h-[132px]">
@@ -1512,6 +1724,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                     <?php endif; ?>
                     <?php endforeach; ?>
                 </div>
+                <?php endif; ?>
 
                 <div class="w-full h-3 border-t-2 border-b-2 border-slate-300 bg-slate-200 flex items-center justify-around opacity-60">
                     <?php for ($i = 0; $i < 30; $i++): ?>
@@ -1524,8 +1737,8 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
         <!-- TRACK 2 VISUAL CONTAINER (OUTBOUND) -->
         <div id="wagonTrack2View" class="space-y-2 hidden">
             <div class="flex flex-wrap items-center justify-between gap-2 text-xs px-1 text-gray-600">
-                <span class="font-bold flex items-center text-blue-700">
-                    <i class="fa-solid fa-circle-up mr-1.5"></i> Sepur Selatan Track-02: <?= htmlspecialchars($train_out_short) ?> &bull; Muat Ekspor Menuju Pasoso (Priok) &bull; <?= $train_outbound_teu ?> TEU Loaded (SOLAS VGM)
+                <span class="font-bold flex items-center <?= $outOnTrack ? 'text-blue-700' : 'text-slate-500' ?>">
+                    <i class="fa-solid fa-circle-up mr-1.5"></i> <?= $outOnTrack ? ("Sepur Selatan Track-02: " . htmlspecialchars($train_out_short) . " &bull; Muat Ekspor Menuju Pasoso (Priok) &bull; {$train_outbound_teu} TEU Loaded (SOLAS VGM)") : 'Sepur Selatan Track-02: REL KOSONG (0 Kereta di Rel)' ?>
                 </span>
                 <span class="font-mono text-slate-600 font-semibold text-[11px]">Alat: Reach Stacker RS-02 &amp; RMGC 02</span>
             </div>
@@ -1553,6 +1766,11 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                 </div>
 
                 <!-- Train Visual Composition Track-02 -->
+                <?php if (!$outOnTrack): ?>
+                <div class="rounded-xl border border-dashed border-slate-300 bg-white/80 px-6 py-8 text-center">
+                    <div class="text-xs font-extrabold text-slate-500 uppercase tracking-wider"><i class="fa-solid fa-road-barrier text-slate-400 mr-1.5"></i>Track-02 Kosong</div>
+                </div>
+                <?php else: ?>
                 <div class="flex items-center space-x-3 min-w-[900px] pt-2 pb-5">
                     <!-- Locomotive CC 206 13 55 -->
                     <div class="flex-shrink-0 w-44 bg-gradient-to-r from-blue-700 via-sky-600 to-blue-600 rounded-xl p-3 text-white border-2 border-blue-400 shadow-lg relative flex flex-col justify-between min-h-[132px]">
@@ -1629,6 +1847,7 @@ $expected_rail_total = array_sum($rail_in_expected_by_train);
                     <?php endif; ?>
                     <?php endforeach; ?>
                 </div>
+                <?php endif; ?>
 
                 <div class="w-full h-3 border-t-2 border-b-2 border-slate-300 bg-slate-200 flex items-center justify-around opacity-60">
                     <?php for ($i = 0; $i < 30; $i++): ?>
@@ -1824,6 +2043,7 @@ UNZ+1+BAP251801'</pre>
 <script>
 var wagonsInbound = <?= json_encode($wagons_inbound) ?>;
 var wagonsOutbound = <?= json_encode($wagons_outbound) ?>;
+var railLiveState = <?= json_encode(['inOnTrack' => $inOnTrack, 'outOnTrack' => $outOnTrack, 'inCode' => $train_in_short, 'outCode' => $train_out_short, 'inTeu' => $train_inbound_teu, 'outTeu' => $train_outbound_teu]) ?>;
 
 const baplieInboundData = `UNA:+.? '
 UNB+UNOA:2+TANJUNG_PRIOK_TOS+CIDP_RAIL_YMS+20261001:0815+BAP251801'
@@ -1889,6 +2109,7 @@ let activeBaplieTab = 'inbound';
 
 // Switch Wagon View between Track 1 (Inbound) and Track 2 (Outbound)
 function switchWagonTrack(track) {
+    if (window._cidpIntermodalSync) window._cidpIntermodalSync.wagonTrack = track || 'track1';
     const v1 = document.getElementById('wagonTrack1View');
     const v2 = document.getElementById('wagonTrack2View');
     const btn1 = document.getElementById('btnWagonTrk1');
@@ -1934,7 +2155,7 @@ function inspectWagon(track, idx) {
         html = `
             <div class="bg-slate-50 border border-slate-200 p-4 rounded-xl text-center space-y-1">
                 <div class="font-mono font-bold text-sm text-slate-700">${wg.wagon_no} &bull; ${wg.status}</div>
-                <div class="text-xs text-slate-500">Gerbong datar saat ini kosong. Gunakan Work Order <b>LOAD_YARD_TO_RAIL</b> atau form Muat di atas untuk mengisi muatan.</div>
+                <div class="text-xs text-slate-500">Gerbong datar kosong (siap muat).</div>
             </div>
         `;
     } else if (wg.is_40ft) {
@@ -1988,7 +2209,7 @@ function closeWagonModal() {
 
 function showRailToast(msg, type = 'info') {
     if (typeof window.cidpToast === 'function') {
-        window.cidpToast(msg, type);
+        window.cidpToast('Info Rel Intermodal', msg, type || 'info');
     } else {
         console.info('[RailSiding]', type, msg);
     }
@@ -1997,6 +2218,7 @@ function showRailToast(msg, type = 'info') {
 // BAPLIE Functions
 function switchBaplieTab(mode) {
     activeBaplieTab = mode;
+    if (window._cidpIntermodalSync) window._cidpIntermodalSync.baplieTab = mode || 'inbound';
     const btnIn = document.getElementById('btnBaplieInbound');
     const btnOut = document.getElementById('btnBaplieOutbound');
     const preText = document.getElementById('baplie-raw-text');
@@ -2068,6 +2290,7 @@ function openBaplieModal() {
 // GIS CORRIDOR TRACKER LOGIC (LEAFLET.JS) — 2-ARAH SHUTTLE SIMULATOR
 // =======================================================================
 let corridorMap = null;
+let corridorMapResizeObserver = null;
 let railLayerGroup = null;
 let roadLayerGroup = null;
 let trainMarkerInbound = null;
@@ -2283,9 +2506,46 @@ function attachResilientTileLayer(map) {
 }
 
 // Inisialisasi Peta GIS Intermodal Leaflet
+function destroyCorridorGisMap() {
+    if (trainAnimInterval) {
+        clearInterval(trainAnimInterval);
+        trainAnimInterval = null;
+    }
+    isTrainPlaying = false;
+    if (corridorMapResizeObserver) {
+        try { corridorMapResizeObserver.disconnect(); } catch (_) {}
+        corridorMapResizeObserver = null;
+    }
+    if (corridorMap) {
+        try { corridorMap.remove(); } catch (_) {}
+        corridorMap = null;
+    }
+    railLayerGroup = null;
+    roadLayerGroup = null;
+    trainMarkerInbound = null;
+    trainMarkerOutbound = null;
+}
+
+function getRailLiveStateSafe() {
+    return window.railLiveState || {
+        inOnTrack: <?= json_encode($inOnTrack) ?>,
+        outOnTrack: <?= json_encode($outOnTrack) ?>,
+        inCode: <?= json_encode($train_in_short) ?>,
+        outCode: <?= json_encode($train_out_short) ?>,
+        inTeu: <?= (int)$train_inbound_teu ?>,
+        outTeu: <?= (int)$train_outbound_teu ?>
+    };
+}
+
 function initCorridorGisMap() {
     const mapContainer = document.getElementById('corridorGisMap');
-    if (!mapContainer || corridorMap) return;
+    if (!mapContainer) return;
+    if (corridorMap) {
+        try {
+            if (corridorMap.getContainer() === mapContainer) return;
+        } catch (_) {}
+        destroyCorridorGisMap();
+    }
     if (typeof L === 'undefined' || typeof L.map !== 'function') {
         setTimeout(initCorridorGisMap, 120);
         return;
@@ -2495,37 +2755,46 @@ function initCorridorGisMap() {
         `)
         .addTo(roadLayerGroup);
 
-    // Initial Position KA 2518 Marker (Inbound - starts at Priok)
-    const startIn = interpolatedStepsInbound[0];
+    // Status nyata keberadaan kereta di siding Track-01 & Track-02
+    const RAIL_LIVE_STATE = getRailLiveStateSafe();
+
+    // Position KA 2518 Marker (Inbound): tampil di CIDP hanya jika sudah Datang (Track-01 aktif)
+    const startIn = RAIL_LIVE_STATE.inOnTrack
+        ? interpolatedStepsInbound[interpolatedStepsInbound.length - 1]
+        : interpolatedStepsInbound[0];
     trainMarkerInbound = L.marker([startIn.lat, startIn.lng], { icon: trainInboundIcon })
         .bindPopup(`
             <div class="p-1 space-y-1 text-xs font-sans">
                 <div class="flex items-center space-x-1.5">
                     <span class="w-2 h-2 rounded-full bg-emerald-500 animate-pulse"></span>
-                    <span class="font-mono font-bold text-gray-900">KA 2518 (Inbound Impor ex-Priok)</span>
+                    <span class="font-mono font-bold text-gray-900">${RAIL_LIVE_STATE.inCode} (Inbound Impor ex-Priok)</span>
                 </div>
                 <div class="text-[11px] text-gray-600">
-                    CC 206 13 42 &bull; 30 Gerbong PPCW &bull; Menuju Siding Track-01 CIDP Hub
+                    ${RAIL_LIVE_STATE.inOnTrack ? 'Sudah tiba & terparkir di Siding Track-01 CIDP Hub' : 'Simulasi rute dari Stasiun Pasoso (Priok) ke Track-01 CIDP'}
                 </div>
             </div>
-        `)
-        .addTo(corridorMap);
+        `);
+    if (RAIL_LIVE_STATE.inOnTrack) {
+        trainMarkerInbound.addTo(corridorMap);
+    }
 
-    // Initial Position KA 2519 Marker (Outbound - starts at CIDP)
+    // Position KA 2519 Marker (Outbound): tampil di CIDP hanya jika sudah klik 'Datangkan Kereta Kosong'
     const startOut = interpolatedStepsOutbound[0];
     trainMarkerOutbound = L.marker([startOut.lat, startOut.lng], { icon: trainOutboundIcon })
         .bindPopup(`
             <div class="p-1 space-y-1 text-xs font-sans">
                 <div class="flex items-center space-x-1.5">
                     <span class="w-2 h-2 rounded-full bg-blue-500 animate-pulse"></span>
-                    <span class="font-mono font-bold text-gray-900">KA 2519 (Outbound Ekspor to-Priok)</span>
+                    <span class="font-mono font-bold text-gray-900">${RAIL_LIVE_STATE.outCode} (Outbound Ekspor to-Priok)</span>
                 </div>
                 <div class="text-[11px] text-gray-600">
-                    CC 206 13 55 &bull; 30 Gerbong PPCW &bull; Menuju Stasiun Pasoso / Dermaga JICT
+                    ${RAIL_LIVE_STATE.outOnTrack ? 'Standby di Siding Track-02 CIDP Hub menuju Pelabuhan Tanjung Priok' : 'Simulasi rute Siding Track-02 CIDP menuju Stasiun Pasoso / Dermaga JICT'}
                 </div>
             </div>
-        `)
-        .addTo(corridorMap);
+        `);
+    if (RAIL_LIVE_STATE.outOnTrack) {
+        trainMarkerOutbound.addTo(corridorMap);
+    }
 
     // Set Initial HUD Telemetry
     updateTelemetryHUD();
@@ -2545,10 +2814,10 @@ function initCorridorGisMap() {
 
     if (typeof ResizeObserver !== 'undefined' && mapContainer) {
         try {
-            const ro = new ResizeObserver(() => {
+            corridorMapResizeObserver = new ResizeObserver(() => {
                 if (corridorMap) corridorMap.invalidateSize(false);
             });
-            ro.observe(mapContainer);
+            corridorMapResizeObserver.observe(mapContainer);
         } catch (_) {}
     }
     } catch (gisErr) {
@@ -2573,15 +2842,18 @@ function setCorridorDirection(dir) {
     if (btnOut) btnOut.className = dir === 'outbound' ? activeCls : idleCls;
 
     if (corridorMap && trainMarkerInbound && trainMarkerOutbound) {
+        const liveState = getRailLiveStateSafe();
+        const showIn  = liveState.inOnTrack || isTrainPlaying;
+        const showOut = liveState.outOnTrack || isTrainPlaying;
         if (dir === 'inbound') {
-            if (!corridorMap.hasLayer(trainMarkerInbound)) trainMarkerInbound.addTo(corridorMap);
+            if (showIn && !corridorMap.hasLayer(trainMarkerInbound)) trainMarkerInbound.addTo(corridorMap);
             if (corridorMap.hasLayer(trainMarkerOutbound)) corridorMap.removeLayer(trainMarkerOutbound);
         } else if (dir === 'outbound') {
             if (corridorMap.hasLayer(trainMarkerInbound)) corridorMap.removeLayer(trainMarkerInbound);
-            if (!corridorMap.hasLayer(trainMarkerOutbound)) trainMarkerOutbound.addTo(corridorMap);
+            if (showOut && !corridorMap.hasLayer(trainMarkerOutbound)) trainMarkerOutbound.addTo(corridorMap);
         } else {
-            if (!corridorMap.hasLayer(trainMarkerInbound)) trainMarkerInbound.addTo(corridorMap);
-            if (!corridorMap.hasLayer(trainMarkerOutbound)) trainMarkerOutbound.addTo(corridorMap);
+            if (showIn && !corridorMap.hasLayer(trainMarkerInbound)) trainMarkerInbound.addTo(corridorMap);
+            if (showOut && !corridorMap.hasLayer(trainMarkerOutbound)) trainMarkerOutbound.addTo(corridorMap);
         }
     }
 
@@ -2674,6 +2946,14 @@ function startTrainAnimation() {
         currentStepInbound = 0;
         currentStepOutbound = 0;
     }
+    if (corridorMap) {
+        if ((corridorMode === 'both' || corridorMode === 'inbound') && !corridorMap.hasLayer(trainMarkerInbound)) {
+            trainMarkerInbound.addTo(corridorMap);
+        }
+        if ((corridorMode === 'both' || corridorMode === 'outbound') && !corridorMap.hasLayer(trainMarkerOutbound)) {
+            trainMarkerOutbound.addTo(corridorMap);
+        }
+    }
     isTrainPlaying = true;
     const btnText = document.getElementById('playTrainText');
     const btnIcon = document.getElementById('playTrainIcon');
@@ -2710,7 +2990,8 @@ function startTrainAnimation() {
             pauseTrainAnimation();
             const btnText = document.getElementById('playTrainText');
             if (btnText) btnText.textContent = "Simulasikan Ulang";
-            showRailToast("Simulasi 2-Arah Selesai: KA 2518 tiba di Track-01 CIDP (<?= $train_inbound_teu ?> TEU) & KA 2519 tiba di Pasoso Priok (<?= $train_outbound_teu ?> TEU).", "success");
+            const liveState = getRailLiveStateSafe();
+            showRailToast(`Simulasi 2-Arah Selesai: ${liveState.inCode || 'KA 2518'} tiba di Track-01 CIDP (${liveState.inTeu || 0} TEU) & ${liveState.outCode || 'KA 2519'} tiba di Pasoso Priok (${liveState.outTeu || 0} TEU).`, "success");
         }
     }, 90);
 }
@@ -2739,13 +3020,22 @@ function resetTrainPosition() {
     pauseTrainAnimation();
     currentStepInbound = 0;
     currentStepOutbound = 0;
+    const liveState = getRailLiveStateSafe();
     if (interpolatedStepsInbound.length > 0 && trainMarkerInbound) {
-        const step0 = interpolatedStepsInbound[0];
+        const step0 = liveState.inOnTrack
+            ? interpolatedStepsInbound[interpolatedStepsInbound.length - 1]
+            : interpolatedStepsInbound[0];
         trainMarkerInbound.setLatLng([step0.lat, step0.lng]);
+        if (corridorMap && !liveState.inOnTrack && corridorMap.hasLayer(trainMarkerInbound)) {
+            corridorMap.removeLayer(trainMarkerInbound);
+        }
     }
     if (interpolatedStepsOutbound.length > 0 && trainMarkerOutbound) {
         const step0Out = interpolatedStepsOutbound[0];
         trainMarkerOutbound.setLatLng([step0Out.lat, step0Out.lng]);
+        if (corridorMap && !liveState.outOnTrack && corridorMap.hasLayer(trainMarkerOutbound)) {
+            corridorMap.removeLayer(trainMarkerOutbound);
+        }
     }
     updateTelemetryHUD();
     const btnText = document.getElementById('playTrainText');
@@ -2797,14 +3087,116 @@ function toggleMapLayer(layerType) {
     }
 }
 
-// Inisialisasi onload
+window.refreshIntermodalSilent = async function(showToast) {
+    const st = window._cidpIntermodalSync || (window._cidpIntermodalSync = { outFilter: 'ALL', wagonTrack: 'track1', baplieTab: 'inbound', refreshing: false, started: false, knownSig: '' });
+    if (st.refreshing || !document.getElementById('intermodalPageRoot')) return;
+    const confirmModal = document.getElementById('cidpActionConfirmModal');
+    const wagModal = document.getElementById('wagonModal');
+    if ((confirmModal && !confirmModal.classList.contains('hidden')) || (wagModal && !wagModal.classList.contains('hidden'))) {
+        return;
+    }
+    st.refreshing = true;
+    try {
+        // Simpan pilihan checkbox aktif sebelum snapshot mengganti DOM
+        st.savedChecked = Array.from(document.querySelectorAll('.rail-out-chk:checked:not(:disabled)')).map(c => c.value);
+        const res = await fetch(window.location.href, {
+            method: 'GET',
+            credentials: 'same-origin',
+            headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+        });
+        if (res.ok && typeof window.cidpApplyHtmlSnapshot === 'function') {
+            const htmlTxt = await res.text();
+            window.cidpApplyHtmlSnapshot(htmlTxt, { silentToast: true });
+            if (showToast && window.cidpToast) {
+                window.cidpToast('Data Kereta Tersinkron', 'Status rel, rangkaian & manifest diperbarui tanpa reload halaman.', 'info');
+            }
+        }
+    } catch (e) {
+        console.warn('Intermodal live sync skipped:', e);
+    } finally {
+        st.refreshing = false;
+    }
+};
+
+window.cidpOnSoftRefresh = function() {
+    if (!document.getElementById('intermodalPageRoot')) return;
+    const st = window._cidpIntermodalSync || {};
+    if (st.outFilter && typeof window.filterOutRailTable === 'function') {
+        window.filterOutRailTable(st.outFilter);
+    }
+    if (st.wagonTrack && typeof window.switchWagonTrack === 'function') {
+        window.switchWagonTrack(st.wagonTrack);
+    }
+    if (st.baplieTab && typeof window.switchBaplieTab === 'function') {
+        window.switchBaplieTab(st.baplieTab);
+    }
+    if (Array.isArray(st.savedChecked) && st.savedChecked.length > 0) {
+        const savedSet = new Set(st.savedChecked);
+        document.querySelectorAll('.rail-out-chk:not(:disabled)').forEach(chk => {
+            chk.checked = savedSet.has(chk.value);
+        });
+        st.savedChecked = null;
+    }
+    if (typeof window.updateRailSelCount === 'function') {
+        window.updateRailSelCount();
+    }
+    destroyCorridorGisMap();
+    setTimeout(initCorridorGisMap, 40);
+};
+
+// Inisialisasi onload & Sinkronisasi Real-Time Multi-Tab / Server
 window.addEventListener('load', () => {
     initCorridorGisMap();
 });
 if (document.readyState === 'complete' || document.readyState === 'interactive') {
-    setTimeout(initCorridorGisMap, 200);
+    setTimeout(initCorridorGisMap, 120);
 }
 window.addEventListener('resize', () => {
     if (corridorMap) corridorMap.invalidateSize();
 });
+(function initIntermodalLiveSync() {
+    const st = window._cidpIntermodalSync || (window._cidpIntermodalSync = { outFilter: 'ALL', wagonTrack: 'track1', baplieTab: 'inbound', refreshing: false, started: false, knownSig: '' });
+    if (st.started) return;
+    st.started = true;
+
+    async function pollDbSig(triggerRefresh) {
+        if (document.hidden || !document.getElementById('intermodalPageRoot')) return;
+        const cModal = document.getElementById('cidpActionConfirmModal');
+        const wModal = document.getElementById('wagonModal');
+        if ((cModal && !cModal.classList.contains('hidden')) || (wModal && !wModal.classList.contains('hidden'))) return;
+        try {
+            const url = 'api/stream_twin.php?poll=1&known_sig=' + encodeURIComponent(st.knownSig || '');
+            const r = await fetch(url, { credentials: 'same-origin', headers: { 'Cache-Control': 'no-cache' } });
+            if (!r.ok) return;
+            const d = await r.json();
+            const liveSig = d ? (d.db_signature || (d.system && d.system.db_signature) || '') : '';
+            if (liveSig) {
+                if (!st.knownSig) {
+                    st.knownSig = liveSig;
+                } else if (triggerRefresh && !d.unchanged && liveSig !== st.knownSig) {
+                    st.knownSig = liveSig;
+                    await window.refreshIntermodalSilent(false);
+                }
+            }
+        } catch (_) {}
+    }
+
+    try {
+        if (typeof BroadcastChannel !== 'undefined') {
+            const bc = new BroadcastChannel('cidp_twin_sync');
+            bc.onmessage = () => {
+                pollDbSig(true);
+            };
+        }
+    } catch (_) {}
+
+    window.addEventListener('storage', function(ev) {
+        if (ev && ev.key === 'cidp_twin_sync_pulse') {
+            pollDbSig(true);
+        }
+    });
+
+    pollDbSig(false);
+    setInterval(() => pollDbSig(true), 3500);
+})();
 </script>

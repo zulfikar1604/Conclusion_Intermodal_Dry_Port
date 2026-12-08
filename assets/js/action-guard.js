@@ -17,7 +17,7 @@
 
     function getMainInner() {
         const main = getMainEl();
-        return main ? main.querySelector(':scope > div') : null;
+        return main ? (main.querySelector('#cidpMainContentWrap') || main.querySelector(':scope > div:not(#cidpPrintGlobalLetterhead)')) : null;
     }
 
     function escHtml(str) {
@@ -368,7 +368,7 @@
     }
 
     function syncPageJsonGlobalsFromDoc(parsedDoc) {
-        const tracked = ['activeReefersData', 'customsData', 'wagonsInbound', 'wagonsOutbound', 'cfsPalletsData', 'EXPECTED_GATE_MAP'];
+        const tracked = ['activeReefersData', 'customsData', 'wagonsInbound', 'wagonsOutbound', 'railLiveState', 'cfsPalletsData', 'cfsDockStatus', 'EXPECTED_GATE_MAP'];
         const scripts = parsedDoc.querySelectorAll('#appFrame > main script');
         scripts.forEach(function (sc) {
             if (sc.src) return;
@@ -414,6 +414,7 @@
     function captureActiveTabs(mainWrap) {
         const active = {};
         const groups = [
+            { fn: 'switchIntegrationTab', sel: '.int-tab-pane:not(.hidden)' },
             { fn: 'switchGateTab', sel: '.gate-tab-content:not(.hidden), .tab-content:not(.hidden)' },
             { fn: 'switchBillingTab', sel: '.tab-content:not(.hidden)' },
             { fn: 'switchCustomsTab', sel: '.customs-tab-content:not(.hidden)' },
@@ -451,13 +452,14 @@
 
         const parser = new DOMParser();
         const parsedDoc = parser.parseFromString(htmlText, 'text/html');
-        const newInner = parsedDoc.querySelector(MAIN_SELECTOR + ' > div');
+        const newInner = parsedDoc.querySelector('#cidpMainContentWrap') || parsedDoc.querySelector(MAIN_SELECTOR + ' > div:not(#cidpPrintGlobalLetterhead)');
 
         if (!newInner) {
             return false;
         }
 
         const savedScrollTop = mainEl.scrollTop;
+        const savedWinScrollY = window.scrollY || window.pageYOffset || 0;
         const activeTabs = captureActiveTabs(curInner);
         const savedFilters = captureFilterInputs(curInner);
 
@@ -524,9 +526,10 @@
 
         normalizeLegacyConfirmForms(curInner);
 
-        // Kunci posisi scroll <main> persis di tempat terakhir
+        // Kunci posisi scroll <main> & window persis di tempat terakhir
         const restoreScroll = function () {
             mainEl.scrollTop = savedScrollTop;
+            if (savedWinScrollY > 0) window.scrollTo(window.scrollX || 0, savedWinScrollY);
         };
         restoreScroll();
         requestAnimationFrame(restoreScroll);
@@ -611,15 +614,56 @@
                 fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' }).catch(() => {});
             }
             notifyTwinSync('api_action');
+            const isBuffered = Boolean(data.buffered);
             await window.cidpSoftRefreshContent({
-                title: cfg.successTitle || 'Sinyal Berhasil Diproses',
+                title: isBuffered ? 'Mode Offline — Masuk Edge Buffer (RPO=0)' : (cfg.successTitle || 'Sinyal Berhasil Diproses'),
                 message: data.message || 'Status diperbarui tanpa refresh halaman.',
-                type: 'success'
+                type: isBuffered ? 'warning' : 'success'
             });
             return { success: true, data: data };
         } catch (err) {
             window.cidpToast('Gangguan Koneksi', err.message || 'Gagal menghubungi server.', 'error');
             return { success: false, error: err };
+        } finally {
+            if (btn) setButtonBusy(btn, false);
+        }
+    };
+
+    window.cidpRefreshGlobalNetworkBanner = async function () {
+        const slot = document.getElementById('cidpGlobalNetworkBannerSlot');
+        if (!slot) return;
+        try {
+            const res = await fetch(window.location.href, {
+                method: 'GET',
+                credentials: 'same-origin',
+                headers: { 'X-Requested-With': 'CIDP-Soft-Refresh', 'Cache-Control': 'no-cache' }
+            });
+            if (!res.ok) return;
+            const html = await res.text();
+            const doc = new DOMParser().parseFromString(html, 'text/html');
+            const freshSlot = doc.getElementById('cidpGlobalNetworkBannerSlot');
+            if (freshSlot) {
+                slot.innerHTML = freshSlot.innerHTML;
+            }
+        } catch (_) {}
+    };
+
+    window.cidpRestoreOnlineFromBanner = async function (btn) {
+        if (btn) setButtonBusy(btn, true);
+        try {
+            const res = await fetch('api/demo_control.php?action=bcp_flush', {
+                method: 'GET',
+                credentials: 'same-origin'
+            });
+            const d = await res.json();
+            notifyTwinSync('bcp_restore_online');
+            await window.cidpSoftRefreshContent({
+                title: d.success ? 'Koneksi Dipulihkan (Normal Online)' : 'Pemulihan Selesai Sebagian',
+                message: d.message || 'Mode jaringan dikembalikan ke ONLINE & Edge Buffer diputar ulang.',
+                type: d.success ? 'success' : 'warning'
+            });
+        } catch (err) {
+            window.cidpToast('Gagal Memulihkan Koneksi', err.message || 'Periksa server lokal.', 'error');
         } finally {
             if (btn) setButtonBusy(btn, false);
         }

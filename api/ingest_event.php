@@ -5,8 +5,10 @@
  * File: api/ingest_event.php
  */
 
-header('Content-Type: application/json; charset=utf-8');
-header('Cache-Control: no-cache, no-store, must-revalidate');
+if (!headers_sent()) {
+    header('Content-Type: application/json; charset=utf-8');
+    header('Cache-Control: no-cache, no-store, must-revalidate');
+}
 
 require_once __DIR__ . '/twin_state_helper.php';
 require_once __DIR__ . '/preadvice_helper.php';
@@ -1145,14 +1147,23 @@ try {
         // =====================================================================
         case 'ESEAL_TELEMETRY':
             $container_no = $p['container_number'];
-            $sealId = trim((string)($p['seal_id'] ?? 'JT701-ID-8821'));
+            $sealId = preg_replace('/^(TAMPER|UNLOCKED)-/i', '', trim((string)($p['seal_id'] ?? 'JT701-ID-8821'))) ?: 'JT701-ID-8821';
             $wireStatus = strtoupper(trim((string)($p['wire_status'] ?? 'INTACT')));
             $geofenceOk = isset($p['geofence_ok']) ? (bool)$p['geofence_ok'] : true;
             $isBreach = ($wireStatus === 'BROKEN_TAMPERED' || !$geofenceOk);
 
+            $curEsQ = $pdo->prepare("SELECT customs_status, load_status, seal_number FROM containers WHERE container_number = ? LIMIT 1");
+            $curEsQ->execute([$container_no]);
+            $curEs = $curEsQ->fetch(PDO::FETCH_ASSOC) ?: [];
+            $curCustomsEs = strtoupper(trim((string)($curEs['customs_status'] ?? '')));
+            $curSealEs    = (string)($curEs['seal_number'] ?? '');
+
             if ($isBreach) {
-                $pdo->prepare("UPDATE containers SET customs_status = 'RED_LANE_CHECK', seal_number = ? WHERE container_number = ?")
+                $pdo->prepare("UPDATE containers SET customs_status = 'RED_LANE_CHECK', customs_lane = 'RED', seal_number = ? WHERE container_number = ?")
                     ->execute(["TAMPER-{$sealId}", $container_no]);
+                if (function_exists('cidp_recompute_container_holds')) {
+                    cidp_recompute_container_holds($pdo, $container_no);
+                }
                 $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('ESEAL_TAMPER_ALARM', ?, ?, ?, 0)")
                     ->execute([$container_no, $sealId, "ALARM E-SEAL {$sealId}: wire={$wireStatus}, geofence=" . ($geofenceOk ? 'OK' : 'DEVIATION') . " -> Auto Lock RED_LANE_CHECK!"]);
                 $tri_flow_log['physical'] = "Segel elektronik {$sealId} pada {$container_no} memicu alarm tampering koridor";
@@ -1166,24 +1177,39 @@ try {
                 ];
             } else {
                 $resetTamper = !empty($p['reset_tamper']);
+                $evKind = 'ESEAL_OK';
                 if ($resetTamper && $container_no !== '') {
                     $pdo->prepare("UPDATE containers SET seal_number = ?, customs_status = IF(customs_status = 'RED_LANE_CHECK', 'AWAITING_CLEARANCE', customs_status) WHERE container_number = ?")
                         ->execute([$sealId, $container_no]);
                     cidp_recompute_container_holds($pdo, $container_no);
+                    $actionNote = "Reseal E-Seal {$sealId} selesai; alarm TAMPER dicabut & segel aktif (LOCKED_GPS).";
+                } elseif ($wireStatus === 'UNLOCKED') {
+                    if (stripos($curSealEs, 'TAMPER') === 0) {
+                        throw new IngestRejection("Segel {$sealId} pada {$container_no} masih berstatus TAMPER — lakukan reset/reseal terlebih dahulu.");
+                    }
+                    if (($curEs['load_status'] ?? 'FULL') === 'FULL' && !in_array($curCustomsEs, ['SPPB_CLEARED', 'NPE_ISSUED'], true)) {
+                        throw new IngestRejection("Remote Unlock {$sealId} ditolak untuk {$container_no}: dokumen pabean masih {$curCustomsEs} (wajib SPPB/NPE).");
+                    }
+                    $pdo->prepare("UPDATE containers SET seal_number = ? WHERE container_number = ?")->execute(["UNLOCKED-{$sealId}", $container_no]);
+                    $evKind = 'ESEAL_UNLOCKED';
+                    $actionNote = "Remote Unlock sah dalam geofence CIDP ({$curCustomsEs} verified).";
+                } elseif ($wireStatus === 'LOCKED' || $wireStatus === 'LOCKED_GPS') {
+                    $pdo->prepare("UPDATE containers SET seal_number = ? WHERE container_number = ?")->execute([$sealId, $container_no]);
+                    $evKind = 'ESEAL_LOCKED';
+                    $actionNote = "Segel elektronik {$sealId} dikunci (LOCKED_GPS) dalam koridor Geofence CIDP.";
+                } else {
+                    $actionNote = "Ping GPS koridor aman; kawat segel {$sealId} utuh (INTACT).";
                 }
-                $actionNote = ($wireStatus === 'UNLOCKED')
-                    ? "Remote Unlock sah dalam geofence CIDP (SPPB verified)."
-                    : "Ping GPS koridor aman; kawat segel {$sealId} utuh (INTACT).";
-                $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES ('ESEAL_OK', ?, ?, ?, 0)")
-                    ->execute([$container_no, $sealId, $actionNote]);
+                $pdo->prepare("INSERT INTO yard_events (event_type, container_number, equipment_id, notes, billable_amount) VALUES (?, ?, ?, ?, 0)")
+                    ->execute([$evKind, $container_no, $sealId, $actionNote]);
                 $tri_flow_log['physical'] = "Kontainer {$container_no} ({$sealId}) terverifikasi di geofence CIDP";
                 $tri_flow_log['information'] = $actionNote;
                 $tri_flow_log['financial'] = "Kepatuhan transit PLP terjaga (tanpa penalti pelanggaran segel)";
                 $decision_summary = [
-                    'verdict' => 'ESEAL_GEOFENCE_VERIFIED',
+                    'verdict' => ($evKind === 'ESEAL_UNLOCKED' ? 'ESEAL_UNLOCKED_AUTHORIZED' : 'ESEAL_GEOFENCE_VERIFIED'),
                     'rule'    => 'Jointech JT701 Tamper-Proof Telemetry Check',
                     'reason'  => $actionNote,
-                    'next_action' => "Izinkan proses bongkar / penumpukan reguler."
+                    'next_action' => ($evKind === 'ESEAL_UNLOCKED' ? 'Siap Lift-On / pengambilan kargo.' : 'Izinkan proses bongkar / penumpukan reguler.')
                 ];
             }
             break;

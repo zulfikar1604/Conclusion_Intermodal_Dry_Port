@@ -14,15 +14,16 @@ $sb_badges = [
     'pending_inv'  => 0,
     'gate_trucks'  => (int)($db_stats['total_gate_trucks'] ?? 0),
     'total_box'    => (int)($db_stats['total_containers'] ?? 0),
-    'cfs_jobs'     => (int)($db_stats['cfs_active_jobs'] ?? 0),
-    'reefer_alert' => 0,
-    'dlq_open'     => 0,
+    'cfs_jobs'         => (int)($db_stats['cfs_active_jobs'] ?? 0),
+    'trucks_ready_out' => 0,
+    'reefer_alert'     => 0,
+    'dlq_open'         => 0,
 ];
 
 if (isset($pdo) && $pdo instanceof PDO) {
     try {
         $sb_badges['customs_hold'] = (int)$pdo->query(
-            "SELECT COUNT(*) FROM containers WHERE status='in_yard' AND customs_status IN ('DOC_HOLD','RED_LANE_CHECK','RED_LANE','HOLD')"
+            "SELECT COUNT(*) FROM containers WHERE status IN ('in_yard','in_transit','on_rail') AND customs_status IN ('DOC_HOLD','RED_LANE_CHECK','RED_LANE','HOLD')"
         )->fetchColumn();
         $sb_badges['eseal_tamper'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM containers WHERE status <> 'gate_out' AND UPPER(COALESCE(seal_number,'')) LIKE 'TAMPER%'"
@@ -30,8 +31,13 @@ if (isset($pdo) && $pdo instanceof PDO) {
         $sb_badges['demurrage'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM containers WHERE status='in_yard' AND gate_in_time IS NOT NULL AND DATEDIFF(NOW(), gate_in_time) > 5"
         )->fetchColumn();
-        $sb_badges['dlq_open'] = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status='QUARANTINED'")->fetchColumn();
-        $sb_badges['reefer_alert'] = (int)$pdo->query("SELECT COUNT(DISTINCT container_number) FROM reefer_telemetry WHERE status='ALARM'")->fetchColumn();
+        $sb_badges['dlq_open'] = (int)$pdo->query("SELECT COUNT(*) FROM integration_dlq WHERE status IN ('QUARANTINED','BUFFERED')")->fetchColumn();
+        $sb_badges['reefer_alert'] = function_exists('cidp_get_latest_active_reefer_alerts')
+            ? count(cidp_get_latest_active_reefer_alerts($pdo, 100))
+            : (int)$pdo->query("SELECT COUNT(DISTINCT container_number) FROM reefer_telemetry WHERE status='ALARM'")->fetchColumn();
+        $sb_badges['trucks_ready_out'] = function_exists('cidp_fetch_ready_gate_out_trucks')
+            ? count(cidp_fetch_ready_gate_out_trucks($pdo, 200))
+            : 0;
         $sb_badges['pending_inv'] = (int)$pdo->query(
             "SELECT COUNT(*) FROM billing_invoices WHERE payment_status IN ('PENDING','OVERDUE','UNPAID')"
         )->fetchColumn();
@@ -91,7 +97,6 @@ $cidp_ti_icons = [
     'kontainer'   => 'ti-route',
     'reefer'      => 'ti-snowflake',
     'cfs'         => 'ti-building-warehouse',
-    'scanner'     => 'ti-qrcode',
     'customs'     => 'ti-shield-check',
     'billing'     => 'ti-receipt',
     'simulator'   => 'ti-compass',
@@ -130,6 +135,15 @@ $menu_status_badges = [
         'class' => 'bg-sky-50 text-[#0170b9] border-sky-200',
         'dot' => 'bg-[#0170b9]',
     ] : null,
+    'trucking' => ($sb_badges['trucks_ready_out'] ?? 0) > 0 ? [
+        'text' => $sb_badges['trucks_ready_out'] . ' Siap Out',
+        'class' => 'bg-emerald-50 text-emerald-700 border-emerald-200',
+        'dot' => 'bg-emerald-500 animate-pulse',
+    ] : ($sb_badges['gate_trucks'] > 0 ? [
+        'text' => $sb_badges['gate_trucks'] . ' Aktif',
+        'class' => 'bg-sky-50 text-[#0170b9] border-sky-200',
+        'dot' => 'bg-[#0170b9]',
+    ] : null),
     'yard' => $sb_badges['demurrage'] > 0 ? [
         'text' => $sb_badges['demurrage'] . ' Inap',
         'class' => 'bg-amber-50 text-amber-800 border-amber-300',
