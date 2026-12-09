@@ -12,6 +12,7 @@ const cidpTranslations = {
         nav_perf: "Kinerja 35 Ha",
         nav_facilities: "Fasilitas & NOC",
         nav_network: "Mitra Ekosistem",
+        nav_team: "Our Team",
         nav_cta: "Masuk Portal DPMS",
         nav_dashboard: "Buka Dashboard",
         nav_3d: "3D Digital Twin",
@@ -47,6 +48,7 @@ const cidpTranslations = {
         mobile_link_perf: "Kinerja & Reduksi Emisi",
         mobile_link_facilities: "Fasilitas NOC & Gatehouse",
         mobile_link_network: "Jejak Modul & Kemitraan",
+        mobile_link_team: "Our Team & Konsultan",
         mobile_link_3d: "Simulasi 3D Digital Twin",
 
         // HERO CAROUSEL
@@ -299,7 +301,25 @@ const cidpTranslations = {
         // FLOATING NAV
         float_updates: "Pembaruan Terkini",
         float_search: "Cari di Situs",
-        float_social: "Bagikan & Media Sosial"
+        float_social: "Bagikan & Media Sosial",
+
+        // SECTION: OUR TEAM (GEN-Z LOGISTICS ARCHITECTS)
+        team_badge: "OUR TEAM • KELOMPOK 3 ITL TRISAKTI • TOPIK 7",
+        team_title: "Di Balik Layar <span class=\"text-transparent bg-clip-text bg-gradient-to-r from-orange-500 via-amber-500 to-[#0170b9]\">CIDP 35 Ha</span>: Konsultan Gen-Z Logistik",
+        team_desc: "Lima konsultan muda S1 Logistik ITL Trisakti yang merancang arsitektur, perangkat keras IoT, kepabeanan CEISA 4.0, yard 35 Ha, hingga mesin billing Odoo ERP terintegrasi.",
+        team_order_hint: "Urutan Kiri → Kanan:",
+        team_photo_loc: "CORRIDOR CIKARANG – TANJUNG PRIOK • KELOMPOK 3",
+        team_photo_tag: "GEN-Z TECH CREW • 5 SPECIALISTS",
+        team_m1_role: "Billing, Tariff Engine & Cloud ERP Odoo 17 Specialist",
+        team_m1_job: "Smart Billing [SRV-GATE-IN] & Gate-Out Rp 0, sinkronisasi Odoo 17 account.move, model finansial 10 tahun (NPV/IRR/PBP) & Tour Simulator 3D.",
+        team_m2_role: "Lead System Architect & Full-Stack Lead",
+        team_m2_job: "Arsitektur 4-Layer, Engine SSoT 32 tabel, AI Agent Otonom 16 tools + HITL, keamanan OAuth 2.0/HMAC/BCP & 3D Digital Twin SSE real-time.",
+        team_m3_role: "Business Analyst, Bea Cukai CEISA 4.0, AIDC & QA Specialist",
+        team_m3_job: "Kliring CEISA 4.0, X-Ray 6 MeV & E-Seal, validasi barcode ISO 6346/SSCC-18, dokumen SRS & matriks pengujian QA-TC-01..15 (Zero Leakage).",
+        team_m4_role: "Hardware, Gate Automation, VMT Alat Berat & Reefer Specialist",
+        team_m4_job: "Spesifikasi 26 hardware IoT (1.099 unit), Plaza Gate 10 lajur ANPR/RFID/VGM, VMT MHE lapangan, 300 soket Reefer 380V & panel ATS.",
+        team_m5_role: "Yard Planning, Gudang CFS (LCL), Rel KA & API Specialist",
+        team_m5_job: "Masterplan yard 35 Ha (8 Blok CY & rel KA 2519), 50 SOP operasional, Gudang CFS 5 Rampa D1-D5, Empty Depot & integrasi Node-RED API."
     },
 
     en: {
@@ -309,6 +329,7 @@ const cidpTranslations = {
         nav_perf: "35-Ha Performance",
         nav_facilities: "Facilities & NOC",
         nav_network: "Ecosystem Partners",
+        nav_team: "Our Team",
         nav_cta: "Access DPMS Portal",
         nav_dashboard: "Open Dashboard",
         nav_3d: "3D Digital Twin",
@@ -344,6 +365,7 @@ const cidpTranslations = {
         mobile_link_perf: "Performance & Carbon Reduction",
         mobile_link_facilities: "NOC Facilities & Gatehouse",
         mobile_link_network: "System Modules & Partners",
+        mobile_link_team: "Our Team & Consultants",
         mobile_link_3d: "3D Digital Twin Simulation",
 
         // HERO CAROUSEL
@@ -596,7 +618,25 @@ const cidpTranslations = {
         // FLOATING NAV
         float_updates: "Latest Updates",
         float_search: "Search Site",
-        float_social: "Share & Social Media"
+        float_social: "Share & Social Media",
+
+        // SECTION: OUR TEAM (GEN-Z LOGISTICS ARCHITECTS)
+        team_badge: "OUR TEAM • GROUP 3 ITL TRISAKTI • TOPIC 7",
+        team_title: "Behind <span class=\"text-transparent bg-clip-text bg-gradient-to-r from-orange-500 via-amber-500 to-[#0170b9]\">CIDP 35-Ha</span>: Gen-Z Logistics Architects",
+        team_desc: "Five ITL Trisakti Logistics Engineering consultants architecting the 4-layer digital port ecosystem — from IoT gates & customs to AI orchestration and ERP finance.",
+        team_order_hint: "Left → Right:",
+        team_photo_loc: "CIKARANG – TANJUNG PRIOK CORRIDOR • GROUP 3",
+        team_photo_tag: "GEN-Z TECH CREW • 5 SPECIALISTS",
+        team_m1_role: "Billing, Tariff Engine & Cloud ERP Odoo 17 Specialist",
+        team_m1_job: "Smart Billing [SRV-GATE-IN] vs Gate-Out Rp 0, 2-way Odoo 17 account.move sync, 10-year financial model (NPV/IRR/PBP) & 3D Tour Simulator.",
+        team_m2_role: "Lead System Architect & Full-Stack Lead",
+        team_m2_job: "4-Layer architecture, 32-table SSoT engine, Autonomous AI Agent (16 tools + HITL), OAuth 2.0/HMAC/BCP security & live 3D Digital Twin SSE.",
+        team_m3_role: "Business Analyst, CEISA 4.0 Customs, AIDC & QA Specialist",
+        team_m3_job: "CEISA 4.0 clearance, X-Ray 6 MeV & E-Seal inspection, ISO 6346/SSCC-18 AIDC validation, SRS spec & QA-TC-01..15 Zero-Leakage verification.",
+        team_m4_role: "Hardware, Gate Automation, MHE VMT & Reefer Specialist",
+        team_m4_job: "26 IoT hardware specs (1,099 units), 10-lane ANPR/RFID/VGM smart gatehouse, MHE VMT terminals, 300 380V Reefer sockets & ATS power.",
+        team_m5_role: "Yard Planning, CFS Warehouse (LCL), Freight Rail & API Specialist",
+        team_m5_job: "35-Ha masterplan (8 CY Blocks & KA 2519 rail siding), 50 operational SOPs, 5-Bay CFS D1-D5 warehouse, Empty Depot & Node-RED API pipelines."
     }
 };
 

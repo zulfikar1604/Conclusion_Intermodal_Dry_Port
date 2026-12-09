@@ -637,36 +637,21 @@ $billing_info = [
                                 </tr>
                             </thead>
                             <tbody id="odoo-products-tbody" class="divide-y divide-slate-100 text-slate-700">
-                                <tr class="bg-emerald-50/40">
-                                    <td class="px-2.5 py-1.5 font-mono font-extrabold text-emerald-700">SRV-GATE-IN</td>
-                                    <td class="px-2.5 py-1.5 font-bold text-slate-900">Jasa Gate-In Terminal</td>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 50.000</td>
-                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[9.5px]">AUTO-PAID SAAT GATE-IN (OUT RP 0)</span></td>
+                                <?php
+                                $masterOdooCatalog = function_exists('cidp_odoo_master_product_catalog') ? cidp_odoo_master_product_catalog($pdo ?? null) : [];
+                                $odooCatalogMetaMap = [];
+                                foreach ($masterOdooCatalog as $mc):
+                                    $skuCode = (string)$mc['default_code'];
+                                    $odooCatalogMetaMap[$skuCode] = (string)$mc['badge'];
+                                    $isGateInRow = ($skuCode === 'SRV-GATE-IN');
+                                ?>
+                                <tr class="<?= $isGateInRow ? 'bg-emerald-50/40' : 'hover:bg-slate-50' ?>">
+                                    <td class="px-2.5 py-1.5 font-mono <?= $isGateInRow ? 'font-extrabold text-emerald-700' : 'font-bold text-slate-600' ?>"><?= htmlspecialchars($skuCode) ?></td>
+                                    <td class="px-2.5 py-1.5 <?= $isGateInRow ? 'font-bold text-slate-900' : 'font-semibold text-slate-800' ?>"><?= htmlspecialchars((string)$mc['name']) ?></td>
+                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp <?= number_format((float)$mc['list_price'], 0, ',', '.') ?></td>
+                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded <?= $isGateInRow ? 'bg-emerald-100 text-emerald-800 font-extrabold' : 'bg-blue-50 text-blue-700 font-bold' ?> text-[9.5px]"><?= htmlspecialchars((string)$mc['badge']) ?></span></td>
                                 </tr>
-                                <tr>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-LOLO-20</td>
-                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">Jasa Lift-Off Peti Kemas 20ft</td>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 275.000</td>
-                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">HANDLING LOLO 20FT</span></td>
-                                </tr>
-                                <tr>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-LOLO-40</td>
-                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">Jasa Lift-Off Peti Kemas 40ft</td>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 425.000</td>
-                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">HANDLING LOLO 40FT</span></td>
-                                </tr>
-                                <tr>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-REEFER-DAY</td>
-                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">SRV-REEFER-DAY</td>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 450.000</td>
-                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-cyan-50 text-cyan-800 font-bold text-[9.5px]">LISTRIK REEFER 380V</span></td>
-                                </tr>
-                                <tr>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-slate-600">SRV-STORAGE-DAY</td>
-                                    <td class="px-2.5 py-1.5 font-semibold text-slate-800">SRV-STORAGE-DAY</td>
-                                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">Rp 75.000</td>
-                                    <td class="px-2.5 py-1.5 text-center"><span class="px-2 py-0.5 rounded bg-amber-50 text-amber-800 font-bold text-[9.5px]">SEWA PENUMPUKAN (&gt;FREE)</span></td>
-                                </tr>
+                                <?php endforeach; ?>
                             </tbody>
                         </table>
                     </div>
@@ -1027,6 +1012,29 @@ $billing_info = [
         }
     }
 
+    const CIDP_ODOO_SKU_BADGES = <?= json_encode($odooCatalogMetaMap ?? [], JSON_UNESCAPED_UNICODE) ?>;
+
+    function renderOdooProductsTable(products) {
+        const prodTbody = document.getElementById('odoo-products-tbody');
+        if (!prodTbody || !Array.isArray(products) || products.length === 0) return;
+        prodTbody.innerHTML = products
+            .filter(p => !/timbang|vgm/i.test(String(p.name || '')))
+            .map(p => {
+                const isGateIn = /gate-in|srv-gate-in/i.test(String(p.name || '') + ' ' + String(p.default_code || ''));
+                const sku = p.default_code || (isGateIn ? 'SRV-GATE-IN' : ('PROD-' + p.id));
+                const badgeText = CIDP_ODOO_SKU_BADGES[sku] || (isGateIn ? 'AUTO-PAID SAAT GATE-IN (OUT RP 0)' : 'LAYANAN AKTIF ODOO');
+                const ruleBadge = isGateIn
+                    ? `<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[9.5px]">${badgeText}</span>`
+                    : `<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">${badgeText}</span>`;
+                return `<tr class="${isGateIn ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}">
+                    <td class="px-2.5 py-1.5 font-mono font-bold ${isGateIn ? 'text-emerald-700' : 'text-slate-600'}">${sku}</td>
+                    <td class="px-2.5 py-1.5 font-bold text-slate-900">${p.name}</td>
+                    <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">${formatIDR(p.list_price || 0)}</td>
+                    <td class="px-2.5 py-1.5 text-center">${ruleBadge}</td>
+                </tr>`;
+            }).join('');
+    }
+
     async function syncOdooLiveInvoices() {
         const btn = document.getElementById('btn-sync-odoo');
         const btnText = document.getElementById('btn-sync-odoo-text');
@@ -1054,24 +1062,7 @@ $billing_info = [
                 reqPayload.textContent = JSON.stringify(data.request_payload || {}, null, 2);
                 resPayload.textContent = JSON.stringify(data.response_payload || data, null, 2);
 
-                const prodTbody = document.getElementById('odoo-products-tbody');
-                if (prodTbody && Array.isArray(data.products) && data.products.length > 0) {
-                    prodTbody.innerHTML = data.products
-                        .filter(p => !/timbang|vgm/i.test(String(p.name || '')))
-                        .map(p => {
-                            const isGateIn = /gate-in|srv-gate-in/i.test(String(p.name || '') + ' ' + String(p.default_code || ''));
-                            const sku = p.default_code || (isGateIn ? 'SRV-GATE-IN' : ('PROD-' + p.id));
-                            const ruleBadge = isGateIn
-                                ? '<span class="px-2 py-0.5 rounded bg-emerald-100 text-emerald-800 font-extrabold text-[9.5px]">AUTO-PAID SAAT GATE-IN (OUT RP 0)</span>'
-                                : '<span class="px-2 py-0.5 rounded bg-blue-50 text-blue-700 font-bold text-[9.5px]">LAYANAN AKTIF ODOO</span>';
-                            return `<tr class="${isGateIn ? 'bg-emerald-50/40' : 'hover:bg-slate-50'}">
-                                <td class="px-2.5 py-1.5 font-mono font-bold ${isGateIn ? 'text-emerald-700' : 'text-slate-600'}">${sku}</td>
-                                <td class="px-2.5 py-1.5 font-bold text-slate-900">${p.name}</td>
-                                <td class="px-2.5 py-1.5 font-mono font-bold text-right text-slate-900">${formatIDR(p.list_price || 0)}</td>
-                                <td class="px-2.5 py-1.5 text-center">${ruleBadge}</td>
-                            </tr>`;
-                        }).join('');
-                }
+                renderOdooProductsTable(data.products);
 
                 if (data.invoices && data.invoices.length > 0) {
                     tbody.innerHTML = data.invoices.map((inv, idx) => {
@@ -1152,6 +1143,9 @@ $billing_info = [
                 }
             }
         } catch(e) {}
-        fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' }).catch(() => {});
+        fetch('api/odoo_client.php?action=sync_invoices', { credentials: 'same-origin' })
+            .then(r => r.json())
+            .then(d => { if (d && Array.isArray(d.products)) renderOdooProductsTable(d.products); })
+            .catch(() => {});
     }, 350);
 </script>

@@ -225,7 +225,8 @@ try {
         case 'sync_all_invoices':
         case 'retry_sync':
             if (isset($pdo) && $pdo instanceof PDO) {
-                cidp_odoo_ensure_gate_in_product();
+                $forceProdSync = ($action === 'sync_invoices' || $action === 'sync_all_invoices');
+                $prodSync = cidp_odoo_sync_products_catalog($pdo, $forceProdSync, true);
                 $syncRes = cidp_odoo_sync_pending_queue($pdo, 20);
                 $local_invoices = $pdo->query("SELECT * FROM billing_invoices ORDER BY id DESC LIMIT 30")->fetchAll(PDO::FETCH_ASSOC);
                 $invoicesOut = !empty($syncRes['invoices']) ? $syncRes['invoices'] : [];
@@ -247,19 +248,26 @@ try {
                     }
                 }
 
-                $prodRes = cidp_odoo_call_kw('product.product', 'search_read', [
-                    [['active', '=', true]]
-                ], ['fields' => ['id', 'name', 'default_code', 'list_price', 'type'], 'limit' => 25]);
-                $rawProds = ($prodRes['ok'] && is_array($prodRes['result']))
-                    ? array_values(array_filter($prodRes['result'], fn($p) => ($p['type'] ?? '') === 'service' || (float)($p['list_price'] ?? 0) > 0))
-                    : [];
-                $productsOut = !empty($rawProds) ? $rawProds : [
-                    ['id' => 4, 'name' => 'Jasa Gate-In Terminal', 'default_code' => 'SRV-GATE-IN', 'list_price' => 50000, 'type' => 'service'],
-                    ['id' => 3, 'name' => 'Jasa Lift-Off Peti Kemas 20ft', 'default_code' => 'SRV-LOLO-20', 'list_price' => 275000, 'type' => 'service'],
-                    ['id' => 2, 'name' => 'Jasa Lift-Off Peti Kemas 40ft', 'default_code' => 'SRV-LOLO-40', 'list_price' => 425000, 'type' => 'service'],
-                    ['id' => 7, 'name' => 'SRV-REEFER-DAY', 'default_code' => 'SRV-REEFER-DAY', 'list_price' => 450000, 'type' => 'service'],
-                    ['id' => 8, 'name' => 'SRV-STORAGE-DAY', 'default_code' => 'SRV-STORAGE-DAY', 'list_price' => 75000, 'type' => 'service'],
-                ];
+                $productsOut = !empty($prodSync['products']) ? $prodSync['products'] : [];
+                if (empty($productsOut)) {
+                    $prodRes = cidp_odoo_call_kw('product.product', 'search_read', [
+                        [['active', '=', true], ['sale_ok', '=', true]]
+                    ], ['fields' => ['id', 'name', 'default_code', 'list_price', 'type'], 'order' => 'default_code asc, id asc', 'limit' => 100]);
+                    $productsOut = ($prodRes['ok'] && is_array($prodRes['result']))
+                        ? array_values(array_filter($prodRes['result'], fn($p) => ($p['type'] ?? '') === 'service' || (float)($p['list_price'] ?? 0) > 0))
+                        : [];
+                }
+                if (empty($productsOut)) {
+                    foreach (cidp_odoo_master_product_catalog($pdo) as $idx => $item) {
+                        $productsOut[] = [
+                            'id'           => $idx + 1,
+                            'name'         => $item['name'],
+                            'default_code' => $item['default_code'],
+                            'list_price'   => $item['list_price'],
+                            'type'         => 'service',
+                        ];
+                    }
+                }
 
                 echo json_encode([
                     'success'          => true,
@@ -275,11 +283,17 @@ try {
                     'synced_count'     => count($invoicesOut),
                     'invoices'         => $invoicesOut,
                     'products'         => $productsOut,
+                    'product_sync'     => [
+                        'created'  => (int)($prodSync['created'] ?? 0),
+                        'updated'  => (int)($prodSync['updated'] ?? 0),
+                        'archived' => (int)($prodSync['archived'] ?? 0),
+                        'total'    => count($productsOut),
+                    ],
                     'local_invoices'   => $local_invoices,
                     'timestamp'        => date('Y-m-d H:i:s') . ' WIB',
                     'error'            => $syncRes['error'] ?? '',
                     'message'          => $syncRes['ok']
-                        ? ("Sinkronisasi 2 arah selesai: {$syncRes['pushed']} faktur didorong ke Odoo, {$syncRes['pulled']} ditarik ke YMS, {$syncRes['updated_paid']} pelunasan diperbarui.")
+                        ? ("Sinkronisasi 2 arah selesai: {$syncRes['pushed']} faktur didorong ke Odoo, {$syncRes['pulled']} ditarik ke YMS, {$syncRes['updated_paid']} pelunasan diperbarui, " . count($productsOut) . " produk jasa tersinkron.")
                         : ("Menampilkan data lokal YMS; sinkronisasi tertunda ({$syncRes['error']}). Masuk antrean Retry.")
                 ], JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE);
                 break;
@@ -382,12 +396,13 @@ try {
                 }
             }
 
-            // Step 3: search_read product.product (Katalog Jasa)
+            // Step 3: search_read product.product (Katalog Jasa Penjualan Lengkap)
             $prod = odooCallKw($odoo_host, 'product.product', 'search_read',
-                [[]],
+                [[['active', '=', true], ['sale_ok', '=', true]]],
                 [
-                    'fields' => ['name', 'list_price', 'type'],
-                    'limit'  => 20
+                    'fields' => ['id', 'name', 'default_code', 'list_price', 'type'],
+                    'order'  => 'default_code asc, id asc',
+                    'limit'  => 100
                 ],
                 $sid
             );
@@ -447,29 +462,46 @@ try {
             break;
 
         // =====================================================================
-        // 3. GET PRODUCTS — Katalog Jasa Terminal (product.product)
+        // 3. GET / SYNC PRODUCTS — Katalog Jasa Terminal Lengkap (product.product)
         // =====================================================================
+        case 'sync_products':
         case 'get_products':
-            cidp_odoo_ensure_gate_in_product();
-            $prod = cidp_odoo_call_kw('product.product', 'search_read',
-                [[['active', '=', true]]],
-                ['fields' => ['id','name','list_price','type','default_code'], 'limit' => 50]
-            );
-            $rawList = ($prod['ok'] && is_array($prod['result']))
-                ? array_values(array_filter($prod['result'], fn($p) => ($p['type'] ?? '') === 'service' || (float)($p['list_price'] ?? 0) > 0))
-                : [];
-            $prodList = !empty($rawList) ? $rawList : [
-                ['id' => 4, 'name' => 'Jasa Gate-In Terminal', 'default_code' => 'SRV-GATE-IN', 'list_price' => 50000, 'type' => 'service'],
-                ['id' => 3, 'name' => 'Jasa Lift-Off Peti Kemas 20ft', 'default_code' => 'SRV-LOLO-20', 'list_price' => 275000, 'type' => 'service'],
-                ['id' => 2, 'name' => 'Jasa Lift-Off Peti Kemas 40ft', 'default_code' => 'SRV-LOLO-40', 'list_price' => 425000, 'type' => 'service'],
-                ['id' => 7, 'name' => 'SRV-REEFER-DAY', 'default_code' => 'SRV-REEFER-DAY', 'list_price' => 450000, 'type' => 'service'],
-                ['id' => 8, 'name' => 'SRV-STORAGE-DAY', 'default_code' => 'SRV-STORAGE-DAY', 'list_price' => 75000, 'type' => 'service'],
-            ];
+            $syncCat = cidp_odoo_sync_products_catalog($pdo ?? null, $action === 'sync_products', true);
+            $prodList = !empty($syncCat['products']) ? $syncCat['products'] : [];
+            $prodLatency = 0;
+            if (empty($prodList)) {
+                $prod = cidp_odoo_call_kw('product.product', 'search_read',
+                    [[['active', '=', true], ['sale_ok', '=', true]]],
+                    ['fields' => ['id', 'name', 'list_price', 'type', 'default_code'], 'order' => 'default_code asc, id asc', 'limit' => 100]
+                );
+                $prodLatency = $prod['latency_ms'] ?? 0;
+                $prodList = ($prod['ok'] && is_array($prod['result']))
+                    ? array_values(array_filter($prod['result'], fn($p) => ($p['type'] ?? '') === 'service' || (float)($p['list_price'] ?? 0) > 0))
+                    : [];
+            }
+            if (empty($prodList)) {
+                foreach (cidp_odoo_master_product_catalog($pdo ?? null) as $idx => $item) {
+                    $prodList[] = [
+                        'id'           => $idx + 1,
+                        'name'         => $item['name'],
+                        'default_code' => $item['default_code'],
+                        'list_price'   => $item['list_price'],
+                        'type'         => 'service',
+                    ];
+                }
+            }
 
             echo json_encode([
                 'success'    => true,
                 'products'   => $prodList,
-                'latency_ms' => $prod['latency_ms'] ?? 0
+                'sync_stats' => [
+                    'ok'       => !empty($syncCat['ok']),
+                    'created'  => (int)($syncCat['created'] ?? 0),
+                    'updated'  => (int)($syncCat['updated'] ?? 0),
+                    'archived' => (int)($syncCat['archived'] ?? 0),
+                    'total'    => count($prodList),
+                ],
+                'latency_ms' => $prodLatency,
             ], JSON_PRETTY_PRINT | JSON_UNESCAPED_UNICODE);
             break;
 

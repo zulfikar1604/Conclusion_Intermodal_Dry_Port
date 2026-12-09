@@ -470,6 +470,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                     <a href="#performance" class="hover:text-orange-600 transition-colors" data-i18n="nav_perf">Kinerja 35 Ha</a>
                     <a href="#highlights" class="hover:text-orange-600 transition-colors" data-i18n="nav_facilities">Fasilitas &amp; NOC</a>
                     <a href="#network" class="hover:text-orange-600 transition-colors" data-i18n="nav_network">Mitra Ekosistem</a>
+                    <a href="#team" class="hover:text-orange-600 transition-colors font-bold text-cdp-navy" data-i18n="nav_team">Our Team</a>
                     
                     <span class="text-slate-200">|</span>
                     
@@ -639,6 +640,7 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 <a href="#performance" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_perf">Kinerja & Reduksi Emisi</a>
                 <a href="#highlights" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_facilities">Fasilitas NOC & Gatehouse</a>
                 <a href="#network" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100" data-i18n="mobile_link_network">Jejak Modul & Kemitraan</a>
+                <a href="#team" onclick="toggleMobileMenu()" class="py-2 hover:text-orange-600 border-b border-slate-100 font-bold text-cdp-navy" data-i18n="mobile_link_team">Our Team &amp; Konsultan</a>
                 <a href="dashboard.php?page=twin" class="py-2 text-cdp-blue hover:text-blue-700 border-b border-slate-100 flex items-center gap-2">
                     <i class="fa-solid fa-vr-cardboard"></i>
                     <span data-i18n="mobile_link_3d">Simulasi 3D Digital Twin</span>
@@ -1700,6 +1702,261 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
     </section>
 
     <!-- =================================================================== -->
+    <!-- 8B. OUR TEAM (GEN-Z EDITORIAL SHOWCASE & 5 KONSULTAN KELOMPOK 3)     -->
+    <!-- =================================================================== -->
+    <?php
+    // Disusun berurutan persis dari kiri ke kanan pada foto assets/img/Foto bersama.jpeg
+    $cidpTeamMembers = [
+        [
+            'no'       => '01',
+            'name'     => 'Afriansyah Ayubi',
+            'nim'      => '24D507001026',
+            'short'    => 'Afriansyah',
+            'pin_x'    => '34.5%',
+            'badge'    => 'FINTECH & ERP',
+            'role_key' => 'team_m1_role',
+            'role_def' => 'Billing, Tariff Engine & Cloud ERP Odoo 17 Specialist',
+            'job_key'  => 'team_m1_job',
+            'job_def'  => 'Smart Billing [SRV-GATE-IN] & Gate-Out Rp 0, sinkronisasi Odoo 17 account.move, model finansial 10 tahun (NPV/IRR/PBP) & Tour Simulator 3D.',
+            'icon'     => 'fa-file-invoice-dollar',
+            'accent'   => 'from-amber-500 to-orange-500',
+            'ring'     => 'ring-orange-400 border-orange-500',
+            'pill_bg'  => 'bg-orange-50 text-orange-700 border-orange-200',
+            'tags'     => ['Smart Billing', 'Odoo 17 ERP', 'NPV / IRR'],
+        ],
+        [
+            'no'       => '02',
+            'name'     => 'Zulfikar Jafarudin Fatah',
+            'nim'      => '24D507001001',
+            'short'    => 'Zulfikar',
+            'pin_x'    => '42.2%',
+            'badge'    => 'SYSTEM ARCH',
+            'role_key' => 'team_m2_role',
+            'role_def' => 'Lead System Architect & Full-Stack Lead',
+            'job_key'  => 'team_m2_job',
+            'job_def'  => 'Arsitektur 4-Layer, Engine SSoT 32 tabel, AI Agent Otonom 16 tools + HITL, keamanan OAuth 2.0/HMAC/BCP & 3D Digital Twin SSE real-time.',
+            'icon'     => 'fa-layer-group',
+            'accent'   => 'from-[#0170b9] to-[#002f5e]',
+            'ring'     => 'ring-sky-400 border-[#0170b9]',
+            'pill_bg'  => 'bg-sky-50 text-[#002f5e] border-sky-200',
+            'tags'     => ['4-Layer SSoT', 'AI 16 Tools', '3D Twin SSE'],
+        ],
+        [
+            'no'       => '03',
+            'name'     => 'Naufal Andika Heditya',
+            'nim'      => '24D507001012',
+            'short'    => 'Naufal',
+            'pin_x'    => '50.0%',
+            'badge'    => 'CEISA & QA',
+            'role_key' => 'team_m3_role',
+            'role_def' => 'Business Analyst, Bea Cukai CEISA 4.0, AIDC & QA Specialist',
+            'job_key'  => 'team_m3_job',
+            'job_def'  => 'Kliring CEISA 4.0, X-Ray 6 MeV & E-Seal, validasi barcode ISO 6346/SSCC-18, dokumen SRS & matriks pengujian QA-TC-01..15 (Zero Leakage).',
+            'icon'     => 'fa-shield-halved',
+            'accent'   => 'from-cyan-500 to-blue-600',
+            'ring'     => 'ring-cyan-400 border-cyan-500',
+            'pill_bg'  => 'bg-cyan-50 text-cyan-800 border-cyan-200',
+            'tags'     => ['CEISA 4.0', 'X-Ray 6 MeV', 'Audit QA'],
+        ],
+        [
+            'no'       => '04',
+            'name'     => 'Armansyah Muchtarrom',
+            'nim'      => '24D507001010',
+            'short'    => 'Armansyah',
+            'pin_x'    => '57.0%',
+            'badge'    => 'IOT & HARDWARE',
+            'role_key' => 'team_m4_role',
+            'role_def' => 'Hardware, Gate Automation, VMT Alat Berat & Reefer Specialist',
+            'job_key'  => 'team_m4_job',
+            'job_def'  => 'Spesifikasi 26 hardware IoT (1.099 unit), Plaza Gate 10 lajur ANPR/RFID/VGM, VMT MHE lapangan, 300 soket Reefer 380V & panel ATS.',
+            'icon'     => 'fa-microchip',
+            'accent'   => 'from-emerald-500 to-teal-600',
+            'ring'     => 'ring-emerald-400 border-emerald-500',
+            'pill_bg'  => 'bg-emerald-50 text-emerald-800 border-emerald-200',
+            'tags'     => ['Gate 10 Lajur', '26 IoT Spec', 'Reefer 380V'],
+        ],
+        [
+            'no'       => '05',
+            'name'     => 'Juan Gamaliel Kudamassa',
+            'nim'      => '24D507001015',
+            'short'    => 'Juan',
+            'pin_x'    => '64.2%',
+            'badge'    => 'YARD & API',
+            'role_key' => 'team_m5_role',
+            'role_def' => 'Yard Planning, Gudang CFS (LCL), Rel KA & API Specialist',
+            'job_key'  => 'team_m5_job',
+            'job_def'  => 'Masterplan yard 35 Ha (8 Blok CY & rel KA 2519), 50 SOP operasional, Gudang CFS 5 Rampa D1-D5, Empty Depot & integrasi Node-RED API.',
+            'icon'     => 'fa-diagram-project',
+            'accent'   => 'from-violet-500 to-fuchsia-600',
+            'ring'     => 'ring-violet-400 border-violet-500',
+            'pill_bg'  => 'bg-violet-50 text-violet-800 border-violet-200',
+            'tags'     => ['Yard 35 Ha', 'CFS 5 Rampa', 'Node-RED API'],
+        ],
+    ];
+    ?>
+    <section id="team" class="scroll-mt-20 lg:scroll-mt-28 py-14 sm:py-16 bg-gradient-to-b from-white via-slate-50 to-slate-100/90 border-t border-slate-200 relative overflow-hidden">
+        <!-- Unified Phase-Synchronized Batik Kawung Maritim Layer (Light Theme) -->
+        <div class="cidp-batik-layer" aria-hidden="true"></div>
+        <div class="pointer-events-none absolute -top-24 -left-24 w-80 h-80 rounded-full bg-orange-400/10 blur-3xl" aria-hidden="true"></div>
+        <div class="pointer-events-none absolute -bottom-24 -right-24 w-96 h-96 rounded-full bg-sky-500/10 blur-3xl" aria-hidden="true"></div>
+
+        <div class="relative z-10 w-full max-w-[1840px] mx-auto px-4 sm:px-6 lg:px-8 xl:px-10 2xl:px-14">
+
+            <!-- Header Section -->
+            <div class="flex flex-col lg:flex-row lg:items-end justify-between gap-4 mb-7">
+                <div>
+                    <span class="inline-flex items-center gap-2 px-3.5 py-1 rounded-full bg-[#002f5e] text-white text-[10px] font-mono font-bold uppercase tracking-widest shadow-sm mb-3">
+                        <span class="w-2 h-2 rounded-full bg-orange-400 animate-pulse"></span>
+                        <span data-i18n="team_badge">OUR TEAM • KELOMPOK 3 ITL TRISAKTI • TOPIK 7</span>
+                    </span>
+                    <h2 class="text-2xl sm:text-3xl lg:text-4xl font-black tracking-tight text-cdp-navy leading-tight" data-i18n-html="team_title">
+                        Di Balik Layar <span class="text-transparent bg-clip-text bg-gradient-to-r from-orange-500 via-amber-500 to-[#0170b9]">CIDP 35 Ha</span>: Konsultan Gen-Z Logistik
+                    </h2>
+                    <p class="text-xs sm:text-sm text-slate-600 mt-2 max-w-3xl leading-relaxed" data-i18n="team_desc">
+                        Lima konsultan muda S1 Logistik ITL Trisakti yang merancang arsitektur, perangkat keras IoT, kepabeanan CEISA 4.0, yard 35 Ha, hingga mesin billing Odoo ERP terintegrasi.
+                    </p>
+                </div>
+
+                <div class="flex flex-wrap items-center gap-2 shrink-0">
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-white border border-slate-200 text-[11px] font-bold text-slate-700 shadow-2xs">
+                        <i class="fa-solid fa-graduation-cap text-orange-600"></i>
+                        <span>ITL Trisakti Jakarta • S1 Logistik</span>
+                    </span>
+                    <span class="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-xl bg-slate-900 text-white text-[11px] font-mono font-bold shadow-sm">
+                        <i class="fa-solid fa-users text-amber-400"></i>
+                        <span>KIRI &rarr; KANAN (01–05)</span>
+                    </span>
+                </div>
+            </div>
+
+            <!-- Gen-Z Editorial Visual Frame + Interactive Photo Pins -->
+            <div class="max-w-[1140px] mx-auto rounded-3xl bg-[#041223] p-2 sm:p-3 shadow-2xl border border-slate-200/80 ring-1 ring-slate-900/5">
+                <div class="relative rounded-2xl overflow-hidden aspect-[16/9] w-full bg-slate-950">
+                    <img
+                        src="assets/img/Foto%20bersama.jpeg"
+                        alt="Our Team Kelompok 3 CIDP — Dari kiri ke kanan: Afriansyah Ayubi, Zulfikar Jafarudin Fatah, Naufal Andika Heditya, Armansyah Muchtarrom, Juan Gamaliel Kudamassa"
+                        loading="lazy"
+                        class="w-full h-full object-cover object-center select-none"
+                    >
+
+                    <!-- Subtle Editorial Vignette (never covers faces) -->
+                    <div class="hidden sm:block pointer-events-none absolute inset-x-0 top-0 h-20 bg-gradient-to-b from-[#041223]/65 via-[#041223]/15 to-transparent"></div>
+                    <div class="pointer-events-none absolute inset-x-0 bottom-0 h-24 sm:h-28 bg-gradient-to-t from-[#041223]/90 via-[#041223]/30 to-transparent"></div>
+
+                    <!-- Top Editorial Metadata Strip (Desktop & Tablet only — mobile unobstructed!) -->
+                    <div class="hidden sm:flex absolute inset-x-0 top-0 flex-wrap items-center justify-between gap-2 px-5 pt-4 pointer-events-none">
+                        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-slate-950/70 backdrop-blur-md border border-white/15 text-white text-[10px] font-mono tracking-wider shadow-sm">
+                            <i class="fa-solid fa-location-dot text-orange-400"></i>
+                            <span data-i18n="team_photo_loc">CIKARANG – TANJUNG PRIOK CORRIDOR • KELOMPOK 3</span>
+                        </span>
+                        <span class="inline-flex items-center gap-1.5 px-3 py-1 rounded-full bg-gradient-to-r from-orange-500 to-amber-500 text-white text-[10px] font-black tracking-wider shadow-lg">
+                            <i class="fa-solid fa-bolt"></i>
+                            <span data-i18n="team_photo_tag">GEN-Z TECH CREW • 5 SPECIALISTS</span>
+                        </span>
+                    </div>
+
+                    <!-- 5 Interactive Bottom-Edge Member Pins Aligned Strictly Left-to-Right -->
+                    <div class="hidden md:block absolute inset-x-0 bottom-3 h-9 z-10 pointer-events-none">
+                        <?php foreach ($cidpTeamMembers as $idx => $tm): ?>
+                        <button
+                            type="button"
+                            data-team-pin="<?= $idx ?>"
+                            onmouseenter="highlightTeamMember(<?= $idx ?>)"
+                            onclick="highlightTeamMember(<?= $idx ?>, true)"
+                            style="left: <?= $tm['pin_x'] ?>; transform: translateX(-50%);"
+                            title="<?= htmlspecialchars($tm['no'] . ' ' . $tm['name']) ?>"
+                            class="team-photo-pin pointer-events-auto absolute bottom-0 inline-flex items-center gap-1 px-2 py-1 rounded-full bg-slate-950/85 hover:bg-orange-600 text-white border border-white/30 backdrop-blur-md shadow-xl transition-all duration-200 cursor-pointer whitespace-nowrap"
+                        >
+                            <span class="w-4 h-4 rounded-full bg-gradient-to-r <?= $tm['accent'] ?> text-[9px] font-black flex items-center justify-center text-white shrink-0"><?= $tm['no'] ?></span>
+                        </button>
+                        <?php endforeach; ?>
+                    </div>
+                </div>
+
+                <!-- Helper Caption & Quick Switcher Bar Inside Showcase Frame -->
+                <div class="flex flex-col lg:flex-row lg:items-center justify-between gap-2 px-3 sm:px-4 pt-2.5 pb-1 text-[11px] text-slate-300">
+                    <div class="flex flex-wrap items-center gap-1.5">
+                        <span class="inline-flex items-center gap-1.5 mr-1 text-slate-400">
+                            <i class="fa-solid fa-hand-pointer text-orange-400"></i>
+                            <span data-i18n="team_order_hint">Urutan Kiri &rarr; Kanan:</span>
+                        </span>
+                        <?php foreach ($cidpTeamMembers as $idx => $tm): ?>
+                        <button
+                            type="button"
+                            data-team-chip="<?= $idx ?>"
+                            onmouseenter="highlightTeamMember(<?= $idx ?>)"
+                            onclick="highlightTeamMember(<?= $idx ?>, true)"
+                            class="inline-flex items-center gap-1 px-2.5 py-0.5 rounded-full bg-white/10 hover:bg-orange-600 text-slate-100 text-[10.5px] font-bold transition cursor-pointer"
+                        >
+                            <span class="text-amber-300 font-mono"><?= $tm['no'] ?></span>
+                            <span><?= htmlspecialchars($tm['short']) ?></span>
+                        </button>
+                        <?php endforeach; ?>
+                    </div>
+                    <div id="activeTeamSpotlightLabel" class="font-mono text-[10.5px] font-bold text-amber-300 truncate">
+                        01 Afriansyah &bull; 02 Zulfikar &bull; 03 Naufal &bull; 04 Armansyah &bull; 05 Juan
+                    </div>
+                </div>
+            </div>
+
+            <!-- 5-Column Bento Member Cards Strictly Aligned Left-to-Right -->
+            <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-3.5 mt-5" id="ourTeamCardsGrid">
+                <?php foreach ($cidpTeamMembers as $idx => $tm): ?>
+                <article
+                    data-team-card="<?= $idx ?>"
+                    data-active-ring="<?= htmlspecialchars($tm['ring']) ?>"
+                    onmouseenter="highlightTeamMember(<?= $idx ?>)"
+                    onclick="highlightTeamMember(<?= $idx ?>)"
+                    class="team-member-card relative rounded-2xl bg-white border border-slate-200 hover:shadow-xl hover:-translate-y-1 transition-all duration-200 overflow-hidden flex flex-col justify-between cursor-pointer group shadow-2xs"
+                >
+                    <!-- Top Gen-Z Gradient Strip -->
+                    <div class="h-1.5 w-full bg-gradient-to-r <?= $tm['accent'] ?>"></div>
+
+                    <div class="p-4 flex-1 flex flex-col">
+                        <!-- Top Index + Badge Row -->
+                        <div class="flex items-center justify-between gap-1.5 mb-2.5">
+                            <div class="flex items-center gap-1.5">
+                                <span class="w-6 h-6 rounded-lg bg-gradient-to-br <?= $tm['accent'] ?> text-white text-[10px] font-mono font-black flex items-center justify-center shadow-xs">
+                                    <?= $tm['no'] ?>
+                                </span>
+                                <span class="text-[10px] font-mono font-bold text-slate-500"><?= htmlspecialchars($tm['nim']) ?></span>
+                            </div>
+                            <span class="px-2 py-0.5 rounded-full border text-[9px] font-black tracking-wider uppercase <?= $tm['pill_bg'] ?>">
+                                <?= htmlspecialchars($tm['badge']) ?>
+                            </span>
+                        </div>
+
+                        <!-- Name & Functional Title -->
+                        <h3 class="text-sm font-black text-cdp-navy leading-snug group-hover:text-orange-600 transition-colors">
+                            <?= htmlspecialchars($tm['name']) ?>
+                        </h3>
+                        <div class="mt-1 flex items-start gap-1.5 text-[11px] font-bold text-orange-600 leading-snug">
+                            <i class="fa-solid <?= $tm['icon'] ?> mt-0.5 text-[10px] shrink-0"></i>
+                            <span data-i18n="<?= htmlspecialchars($tm['role_key']) ?>"><?= htmlspecialchars($tm['role_def']) ?></span>
+                        </div>
+
+                        <!-- Job Desk Description -->
+                        <p class="mt-2.5 pt-2.5 border-t border-slate-100 text-[11px] text-slate-600 leading-relaxed flex-1" data-i18n="<?= htmlspecialchars($tm['job_key']) ?>">
+                            <?= htmlspecialchars($tm['job_def']) ?>
+                        </p>
+
+                        <!-- Tech / Scope Chips -->
+                        <div class="mt-3 pt-2.5 border-t border-slate-100 flex flex-wrap gap-1">
+                            <?php foreach ($tm['tags'] as $tg): ?>
+                            <span class="px-2 py-0.5 rounded-md bg-slate-100 group-hover:bg-slate-900 group-hover:text-white text-slate-700 text-[9.5px] font-mono font-semibold transition-colors">
+                                <?= htmlspecialchars($tg) ?>
+                            </span>
+                            <?php endforeach; ?>
+                        </div>
+                    </div>
+                </article>
+                <?php endforeach; ?>
+            </div>
+
+        </div>
+    </section>
+
+    <!-- =================================================================== -->
     <!-- 9. ABOUT / CALL TO ACTION (Vibrant Orange & Blue Corporate Banner)  -->
     <!-- =================================================================== -->
     <section id="about" class="py-12 sm:py-14 bg-gradient-to-r from-orange-600 via-orange-500 to-[#0170b9] text-white relative overflow-hidden shadow-inner">
@@ -2201,6 +2458,12 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 title: { id: '3D Digital Twin Simulation', en: '3D Digital Twin Simulation' },
                 desc: { id: 'Simulasi spasial visualisasi interaktif denah terminal Three.js 1:1 ISO scale', en: 'Interactive Three.js 1:1 ISO scale spatial terminal layout twin simulator' },
                 link: 'dashboard.php?page=twin'
+            },
+            {
+                title: { id: 'Our Team Kelompok 3 CIDP (Afriansyah, Zulfikar, Naufal, Armansyah, Juan)', en: 'Our Team Group 3 CIDP (Afriansyah, Zulfikar, Naufal, Armansyah, Juan)' },
+                desc: { id: 'Profil lengkap 5 konsultan S1 Logistik ITL Trisakti & pembagian job desk teknis sistem CIDP', en: 'Full profile of the 5 ITL Trisakti Logistics consultants & technical job descriptions' },
+                link: '#team',
+                action: "toggleSearchModal(false); document.getElementById('team').scrollIntoView({behavior:'smooth'});"
             }
         ];
 
@@ -2311,6 +2574,57 @@ $userRole   = $_SESSION['role'] ?? 'Tamu';
                 hiddenInput.value = '1';
                 form.appendChild(hiddenInput);
                 form.submit();
+            }
+        }
+
+        // 7. OUR TEAM INTERACTIVE SPOTLIGHT
+        const cidpTeamSummary = [
+            '01 Afriansyah Ayubi — Billing, Tariff Engine & Odoo 17 ERP',
+            '02 Zulfikar Jafarudin Fatah — Lead System Architect & AI / 3D Twin',
+            '03 Naufal Andika Heditya — Business Analyst, CEISA 4.0, AIDC & QA',
+            '04 Armansyah Muchtarrom — Hardware IoT, Smart Gate 10 Lajur & Reefer 380V',
+            '05 Juan Gamaliel Kudamassa — Yard 35 Ha, CFS LCL, Rail KA 2519 & API'
+        ];
+        let cidpTeamScrollLockUntil = 0;
+        function highlightTeamMember(idx, fromClick = false) {
+            if (!fromClick && Date.now() < cidpTeamScrollLockUntil) return;
+            if (fromClick) cidpTeamScrollLockUntil = Date.now() + 650;
+
+            const pins  = document.querySelectorAll('[data-team-pin]');
+            const chips = document.querySelectorAll('[data-team-chip]');
+            const cards = document.querySelectorAll('[data-team-card]');
+            pins.forEach(p => {
+                const isCur = Number(p.dataset.teamPin) === idx;
+                p.classList.toggle('bg-orange-600', isCur);
+                p.classList.toggle('scale-110', isCur);
+                p.classList.toggle('ring-2', isCur);
+                p.classList.toggle('ring-amber-300', isCur);
+                p.classList.toggle('bg-slate-950/85', !isCur);
+            });
+            chips.forEach(ch => {
+                const isCur = Number(ch.dataset.teamChip) === idx;
+                ch.classList.toggle('bg-orange-600', isCur);
+                ch.classList.toggle('text-white', isCur);
+                ch.classList.toggle('bg-white/10', !isCur);
+            });
+            cards.forEach(c => {
+                const isCur = Number(c.dataset.teamCard) === idx;
+                const ringClasses = (c.dataset.activeRing || 'ring-orange-400 border-orange-500').split(/\s+/);
+                c.classList.toggle('ring-2', isCur);
+                c.classList.toggle('shadow-xl', isCur);
+                c.classList.toggle('-translate-y-1', isCur);
+                ringClasses.forEach(cls => { if (cls) c.classList.toggle(cls, isCur); });
+                c.classList.toggle('border-slate-200', !isCur);
+                if (isCur && fromClick) {
+                    const r = c.getBoundingClientRect();
+                    if (r.top < 80 || r.bottom > window.innerHeight) {
+                        c.scrollIntoView({ behavior: 'smooth', block: 'nearest' });
+                    }
+                }
+            });
+            const lbl = document.getElementById('activeTeamSpotlightLabel');
+            if (lbl && cidpTeamSummary[idx]) {
+                lbl.textContent = cidpTeamSummary[idx];
             }
         }
     </script>

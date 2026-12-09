@@ -490,6 +490,9 @@ function cidp_execute_gate_in_core(PDO $pdo, array $in, string $lagSuffix = ''):
         cidp_accrue_smart_invoice($pdo, $cn, [
             'billable_party' => $billTo,
             'category'       => 'DETENTION_AND_EOR',
+            'service_type'   => ($emptyGrade === 'NEEDS_REPAIR')
+                ? "Perbaikan Struktur Kontainer Kosong ({$repNo} • STRUCTURAL_REPAIR)"
+                : "Pencucian & Deodorizing Kontainer Kosong ({$repNo} • CLEANING)",
             'column'         => 'cleaning_repair_amount',
             'amount'         => $estRepair,
         ]);
@@ -2533,7 +2536,10 @@ try {
             $pdo->prepare("UPDATE work_orders SET status = 'COMPLETED', completed_at = NOW() WHERE container_number = ? AND wo_type = 'MOVE_TO_REPAIR' AND status IN ('QUEUED', 'IN_PROGRESS')")->execute([$cn]);
             $pdo->prepare("UPDATE containers SET empty_grade = 'CLEAN_AVAILABLE', lifecycle_state = 'AVAILABLE' WHERE container_number = ?")->execute([$cn]);
 
-            $invEor = accrue_billing($pdo, $cn, "Cleaning & Repair EIR ({$repNo} • {$repSvc})", 'cleaning_repair_amount', $repCost);
+            $invEorSvc = ($repSvc === 'CLEANING')
+                ? "Pencucian & Deodorizing Kontainer Kosong ({$repNo} • CLEANING)"
+                : "Perbaikan & Cleaning EIR ({$repNo} • {$repSvc})";
+            $invEor = accrue_billing($pdo, $cn, $invEorSvc, 'cleaning_repair_amount', $repCost);
             cidp_recompute_container_holds($pdo, $cn);
             $matched = cidp_auto_match_street_turns($pdo, $cn);
 

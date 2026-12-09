@@ -294,101 +294,476 @@ if (!function_exists('cidp_odoo_find_or_create_partner')) {
     }
 }
 
+if (!function_exists('cidp_odoo_master_product_catalog')) {
+    /**
+     * Katalog Master Produk Jasa Odoo CIDP (SSoT antara billing_tariffs YMS & product.template Odoo).
+     * Mengembalikan daftar SKU layanan standar beserta harga, badge aturan, dan alias pencocokan.
+     */
+    function cidp_odoo_master_product_catalog(?PDO $pdo = null): array {
+        $tariffPrices = [];
+        if ($pdo instanceof PDO) {
+            try {
+                foreach ($pdo->query("SELECT tariff_code, rate_20ft, rate_40ft FROM billing_tariffs")->fetchAll(PDO::FETCH_ASSOC) as $tf) {
+                    $tariffPrices[(string)$tf['tariff_code']] = [
+                        '20' => (float)$tf['rate_20ft'],
+                        '40' => (float)$tf['rate_40ft'],
+                    ];
+                }
+            } catch (Throwable $e) {}
+        }
+
+        $p = static function (string $code, string $sizeKey, float $fallback) use ($tariffPrices): float {
+            $v = (float)($tariffPrices[$code][$sizeKey] ?? 0);
+            return $v > 0 ? $v : $fallback;
+        };
+
+        return [
+            [
+                'default_code' => 'SRV-GATE-IN',
+                'name'         => 'Jasa Gate-In Terminal',
+                'list_price'   => $p('GATE_IN_PASS', '20', 50000.0),
+                'badge'        => 'AUTO-PAID SAAT GATE-IN (OUT RP 0)',
+                'description'  => 'Biaya akses masuk gerbang otomatis (e-Gate Pass Inbound CIDP) — otomatis lunas saat Gate-In; Gate-Out Rp 0.',
+                'aliases'      => ['Gate In', 'Jasa Gate-In Terminal'],
+            ],
+            [
+                'default_code' => 'SRV-LOLO-20',
+                'name'         => 'Jasa Lift-Off Peti Kemas 20ft',
+                'list_price'   => $p('LOLO_HANDLING', '20', 275000.0),
+                'badge'        => 'HANDLING LOLO 20FT',
+                'description'  => 'Jasa angkat muat/bongkar (Lift-On / Lift-Off) peti kemas ukuran 20ft di yard terminal CIDP.',
+                'aliases'      => ['Jasa Lift-Off Peti Kemas 20ft', 'Jasa Lift-On / Lift-Off Peti Kemas 20ft'],
+            ],
+            [
+                'default_code' => 'SRV-LOLO-40',
+                'name'         => 'Jasa Lift-Off Peti Kemas 40ft',
+                'list_price'   => $p('LOLO_HANDLING', '40', 425000.0),
+                'badge'        => 'HANDLING LOLO 40FT',
+                'description'  => 'Jasa angkat muat/bongkar (Lift-On / Lift-Off) peti kemas ukuran 40ft/HC di yard terminal CIDP.',
+                'aliases'      => ['Jasa Lift-Off Peti Kemas 40ft', 'Jasa Lift-On / Lift-Off Peti Kemas 40ft'],
+            ],
+            [
+                'default_code' => 'SRV-STORAGE-DAY',
+                'name'         => 'Penumpukan Yard / Storage (Per Hari > Free)',
+                'list_price'   => $p('YARD_STORAGE', '40', 75000.0),
+                'badge'        => 'SEWA PENUMPUKAN (>FREE)',
+                'description'  => 'Sewa lapangan penumpukan kontainer melewati masa bebas penumpukan (Free Time 5 hari).',
+                'aliases'      => ['SRV-STORAGE-DAY', 'Penumpukan Yard (Masa I s/d Masa II)', 'Penumpukan Yard / Storage (Per Hari > Free)'],
+            ],
+            [
+                'default_code' => 'SRV-REEFER-DAY',
+                'name'         => 'Listrik 380V & Monitoring Reefer Cold Chain',
+                'list_price'   => 450000.0,
+                'badge'        => 'LISTRIK REEFER 380V',
+                'description'  => 'Suplai daya listrik 380V, plug-in socket, dan pemantauan suhu real-time kontainer Reefer.',
+                'aliases'      => ['SRV-REEFER-DAY', 'Listrik 380V & Monitoring Reefer Cold Chain'],
+            ],
+            [
+                'default_code' => 'SRV-CLEANING',
+                'name'         => 'Pencucian & Deodorizing Kontainer Kosong (Cleaning EIR)',
+                'list_price'   => $p('EMPTY_CLEANING', '40', 350000.0),
+                'badge'        => 'EMPTY CLEANING (EIR)',
+                'description'  => 'Pencucian interior, sweeping, steam wash, dan deodorizing kontainer kosong standar IICL-6.',
+                'aliases'      => ['Pencucian & Deodorizing Kontainer Kosong (Cleaning EIR)', 'Jasa Cleaning Kontainer Kosong', 'Cleaning & Deodorizing Kontainer'],
+            ],
+            [
+                'default_code' => 'SRV-REPAIR-EOR',
+                'name'         => 'Perbaikan Struktur Kontainer Kosong (Repair EIR/EOR)',
+                'list_price'   => 850000.0,
+                'badge'        => 'EMPTY REPAIR (EOR)',
+                'description'  => 'Perbaikan struktur rangka/dinding/pintu/lantai peti kemas kosong berdasarkan Estimate of Repair (EOR).',
+                'aliases'      => ['Perbaikan Struktur Kontainer Kosong (Repair EIR/EOR)', 'Perbaikan Struktur Ringan/Sedang (EOR)'],
+            ],
+            [
+                'default_code' => 'SRV-DEMURRAGE',
+                'name'         => 'Demurrage Kontainer Isi Melewati Free Time',
+                'list_price'   => $p('DEMURRAGE_IMPORT', '40', 550000.0),
+                'badge'        => 'DEMURRAGE (>5 HARI)',
+                'description'  => 'Denda penumpukan kontainer isi melebihi batas hari bebas (Free Time) di area terminal.',
+                'aliases'      => ['Demurrage Kontainer Isi Melewati Free Time'],
+            ],
+            [
+                'default_code' => 'SRV-DETENTION',
+                'name'         => 'Detention Kontainer Kosong Melewati Free Time',
+                'list_price'   => $p('DETENTION_BOX', '40', 475000.0),
+                'badge'        => 'DETENTION EMPTY BOX',
+                'description'  => 'Biaya keterlambatan pengembalian peti kemas kosong dari consignee ke depo melebihi masa bebas.',
+                'aliases'      => ['Detention Kontainer Kosong Melewati Free Time', 'Detention Kontainer di Luar Melewati Free'],
+            ],
+            [
+                'default_code' => 'SRV-RAIL-HAUL',
+                'name'         => 'Angkutan Kereta Intermodal (CIDP <-> Priok)',
+                'list_price'   => $p('RAIL_INTERMODAL', '40', 1850000.0),
+                'badge'        => 'ANGKUTAN KERETA KA',
+                'description'  => 'Layanan angkutan kereta api barang intermodal antara Cikarang Dry Port dan Pelabuhan Tanjung Priok.',
+                'aliases'      => ['Angkutan Kereta Intermodal (CIDP <-> Priok)'],
+            ],
+            [
+                'default_code' => 'SRV-RAIL-LOLO',
+                'name'         => 'Lift-On / Lift-Off Muat & Bongkar Gerbong KA',
+                'list_price'   => 375000.0,
+                'badge'        => 'SIDING KERETA API',
+                'description'  => 'Penanganan Reach Stacker / RTG untuk muat (Lift-On) dan bongkar (Lift-Off) gerbong datar KA di siding.',
+                'aliases'      => ['Lift-On / Lift-Off Muat & Bongkar Gerbong KA'],
+            ],
+            [
+                'default_code' => 'SRV-CFS-LCL',
+                'name'         => 'Jasa Gudang CFS Stripping, Consolidation & Palet LCL',
+                'list_price'   => 650000.0,
+                'badge'        => 'GUDANG CFS / LCL',
+                'description'  => 'Layanan gudang Container Freight Station (CFS): stripping/stuffing LCL, putaway palet SSCC, dan rampa.',
+                'aliases'      => ['Jasa Gudang CFS Stripping, Consolidation & Palet LCL'],
+            ],
+            [
+                'default_code' => 'SRV-CUSTOMS-SPJM',
+                'name'         => 'Pemeriksaan Fisik Bea Cukai (Behandle SPJM)',
+                'list_price'   => 350000.0,
+                'badge'        => 'BEHANDLE / KARANTINA',
+                'description'  => 'Penanganan pembongkaran dan penyiapan kontainer jalur merah untuk pemeriksaan fisik Bea Cukai (SPJM).',
+                'aliases'      => ['Pemeriksaan Fisik Bea Cukai (Behandle SPJM)'],
+            ],
+            [
+                'default_code' => 'SRV-SHIFTING-YARD',
+                'name'         => 'Relokasi / Shifting & Handling Alat Berat Yard',
+                'list_price'   => 250000.0,
+                'badge'        => 'SHIFTING / REPOSISI',
+                'description'  => 'Biaya relokasi blok penumpukan, shifting lapangan, dan pergerakan alat berat internal terminal.',
+                'aliases'      => ['Relokasi / Shifting & Handling Alat Berat Yard'],
+            ],
+        ];
+    }
+}
+
+if (!function_exists('cidp_odoo_resolve_sku_for_invoice')) {
+    /**
+     * Petakan kategori invoice + deskripsi layanan YMS ke default_code produk Odoo yang tepat.
+     */
+    function cidp_odoo_resolve_sku_for_invoice(string $invoiceCategory, string $serviceDesc = '', float $amount = 0.0): string {
+        $cat = strtoupper(trim($invoiceCategory));
+        $low = strtolower(trim($serviceDesc));
+
+        if ($cat === 'GATE_IN_PASS' || strpos($low, 'gate-in') !== false || strpos($low, 'gate in') !== false || strpos($low, 'srv-gate-in') !== false) {
+            return 'SRV-GATE-IN';
+        }
+        if ($cat === 'REEFER_MONITORING' || strpos($low, 'reefer') !== false || strpos($low, 'plug-in') !== false || strpos($low, 'electricity') !== false || strpos($low, 'kwh') !== false || strpos($low, 'cold chain') !== false) {
+            return 'SRV-REEFER-DAY';
+        }
+
+        // Bedakan secara akurat antara Cleaning EIR vs Structural Repair EOR vs Detention
+        if (strpos($low, 'structural_repair') !== false || strpos($low, 'cleaning_and_repair') !== false || strpos($low, 'perbaikan struktur') !== false) {
+            return 'SRV-REPAIR-EOR';
+        }
+        if (strpos($low, 'cleaning') !== false || strpos($low, 'pencucian') !== false || strpos($low, 'cuci') !== false || strpos($low, 'deodoriz') !== false) {
+            return 'SRV-CLEANING';
+        }
+        if (strpos($low, 'detention') !== false) {
+            return 'SRV-DETENTION';
+        }
+        if (strpos($low, 'repair') !== false || strpos($low, 'perbaikan') !== false || strpos($low, 'eor') !== false || $cat === 'DETENTION_AND_EOR') {
+            return ($amount > 0 && $amount <= 450000.0 && strpos($low, 'repair') === false && strpos($low, 'perbaikan') === false)
+                ? 'SRV-CLEANING'
+                : 'SRV-REPAIR-EOR';
+        }
+
+        if ($cat === 'RAIL_HAULAGE' || $cat === 'EXPORT_INTERMODAL_CYCLE' || (strpos($low, 'angkutan kereta') !== false && strpos($low, 'gerbong') === false)) {
+            return 'SRV-RAIL-HAUL';
+        }
+        if ($cat === 'RAIL_LOADING' || $cat === 'RAIL_UNLOADING' || strpos($low, 'gerbong') !== false || strpos($low, 'siding') !== false || strpos($low, 'rail loading') !== false || strpos($low, 'rail unloading') !== false) {
+            return 'SRV-RAIL-LOLO';
+        }
+        if ($cat === 'CFS_HANDLING' || strpos($low, 'cfs') !== false || strpos($low, 'lcl') !== false || strpos($low, 'stripping') !== false || strpos($low, 'stuffing') !== false || strpos($low, 'putaway') !== false || strpos($low, 'palet') !== false) {
+            return 'SRV-CFS-LCL';
+        }
+        if ($cat === 'DEMURRAGE' || strpos($low, 'overstay') !== false || (strpos($low, 'demurrage') !== false && strpos($low, 'sewa lapangan') === false && strpos($low, 'penumpukan') === false)) {
+            return 'SRV-DEMURRAGE';
+        }
+        if ($cat === 'DEMURRAGE_STORAGE' || strpos($low, 'storage') !== false || strpos($low, 'penumpukan') !== false || strpos($low, 'sewa lapangan') !== false || strpos($low, 'stacking') !== false) {
+            return 'SRV-STORAGE-DAY';
+        }
+        if ((strpos($low, 'behandle') !== false || strpos($low, 'spjm') !== false || strpos($low, 'karantina') !== false) && strpos($low, 'lift-off') === false && strpos($low, 'lift-on') === false) {
+            return 'SRV-CUSTOMS-SPJM';
+        }
+        if (strpos($low, 'relokasi') !== false || strpos($low, 'shifting') !== false || strpos($low, 'alat berat') !== false || strpos($low, 'reposisi') !== false) {
+            return 'SRV-SHIFTING-YARD';
+        }
+
+        if (strpos($low, '20') !== false) {
+            return 'SRV-LOLO-20';
+        }
+        return 'SRV-LOLO-40';
+    }
+}
+
+if (!function_exists('cidp_odoo_sync_products_catalog')) {
+    /**
+     * Sinkronkan seluruh Master Katalog Produk Jasa CIDP ke Odoo product.template/product.product
+     * secara idempoten berdasarkan default_code sekaligus mengarsipkan produk duplikat.
+     */
+    function cidp_odoo_sync_products_catalog(?PDO $pdo = null, bool $force = false, bool $deduplicate = true): array {
+        static $cached = null;
+        if (!$force && is_array($cached) && !empty($cached['sku_map'])) {
+            return $cached;
+        }
+
+        $cfg = cidp_odoo_config();
+        if ($cfg['user'] === '' || $cfg['pass'] === '') {
+            return ['ok' => false, 'skipped' => true, 'sku_map' => [], 'products' => [], 'error' => 'Kredensial Odoo belum dikonfigurasi.'];
+        }
+
+        $cacheFile = rtrim(sys_get_temp_dir(), '/\\') . '/cidp_odoo_prod_catalog_v2_' . md5(__DIR__ . '|' . $cfg['host']) . '.json';
+        if (!$force && is_file($cacheFile) && (time() - (int)@filemtime($cacheFile)) < 300) {
+            $disk = @json_decode((string)@file_get_contents($cacheFile), true);
+            if (is_array($disk) && !empty($disk['sku_map']) && count($disk['sku_map']) >= 10) {
+                $cached = $disk;
+                return $disk;
+            }
+        }
+
+        $catalog = cidp_odoo_master_product_catalog($pdo);
+
+        // 1. Ambil category 'Services' di product.category jika ada
+        $serviceCatId = null;
+        $catRes = cidp_odoo_call_kw('product.category', 'search_read', [
+            ['|', ['name', '=', 'Services'], ['name', 'ilike', 'Service']]
+        ], ['fields' => ['id', 'name'], 'limit' => 5]);
+        if ($catRes['ok'] && !empty($catRes['result'][0]['id'])) {
+            $serviceCatId = (int)$catRes['result'][0]['id'];
+        }
+
+        // 2. Baca seluruh product.template (termasuk arsip agar bisa reaktivasi & deteksi duplikat)
+        $tmplRes = cidp_odoo_call_kw('product.template', 'search_read', [[]], [
+            'fields'  => ['id', 'name', 'default_code', 'list_price', 'type', 'sale_ok', 'purchase_ok', 'active', 'categ_id', 'product_variant_id', 'product_variant_ids'],
+            'order'   => 'id asc',
+            'limit'   => 200,
+            'context' => ['active_test' => false],
+        ]);
+        if (!$tmplRes['ok'] || !is_array($tmplRes['result'])) {
+            return ['ok' => false, 'sku_map' => [], 'products' => [], 'error' => $tmplRes['error'] ?? 'Gagal membaca product.template Odoo.'];
+        }
+
+        $existing = $tmplRes['result'];
+        $canonicalTmpls = []; // sku => ['tmpl_id' => int, 'prod_id' => int]
+        $aliasToSku = [];
+        $managedSkus = [];
+        foreach ($catalog as $item) {
+            $sku = $item['default_code'];
+            $managedSkus[$sku] = true;
+            $aliasToSku[strtolower($sku)] = $sku;
+            $aliasToSku[strtolower($item['name'])] = $sku;
+            foreach ($item['aliases'] as $al) {
+                $aliasToSku[strtolower(trim($al))] = $sku;
+            }
+        }
+
+        // Pilih 1 template kanonik untuk tiap SKU dalam katalog
+        $created = 0;
+        $updated = 0;
+        $archived = 0;
+
+        foreach ($catalog as $item) {
+            $sku       = $item['default_code'];
+            $wantName  = $item['name'];
+            $wantPrice = round((float)$item['list_price'], 2);
+            $aliasLow  = array_map(static fn($a) => strtolower(trim($a)), array_merge([$sku, $wantName], $item['aliases']));
+
+            $match = null;
+            // Prioritas 1: aktif + cocok default_code
+            foreach ($existing as $row) {
+                if (!empty($row['active']) && strtoupper(trim((string)($row['default_code'] ?? ''))) === $sku) {
+                    $match = $row;
+                    break;
+                }
+            }
+            // Prioritas 2: aktif + cocok alias nama & type=service (hindari consu sale_ok=false bila ada opsi lebih baik)
+            if (!$match) {
+                foreach ($existing as $row) {
+                    if (empty($row['active'])) continue;
+                    $rowNm = strtolower(trim((string)($row['name'] ?? '')));
+                    if (in_array($rowNm, $aliasLow, true) && ($row['type'] ?? '') === 'service') {
+                        $match = $row;
+                        break;
+                    }
+                }
+            }
+            // Prioritas 3: tidak aktif + cocok default_code / alias
+            if (!$match) {
+                foreach ($existing as $row) {
+                    $rowCode = strtoupper(trim((string)($row['default_code'] ?? '')));
+                    $rowNm   = strtolower(trim((string)($row['name'] ?? '')));
+                    if ($rowCode === $sku || in_array($rowNm, $aliasLow, true)) {
+                        $match = $row;
+                        break;
+                    }
+                }
+            }
+
+            if ($match) {
+                $tid = (int)$match['id'];
+                $pid = 0;
+                if (!empty($match['product_variant_ids'][0])) {
+                    $pid = (int)$match['product_variant_ids'][0];
+                } elseif (!empty($match['product_variant_id'][0])) {
+                    $pid = (int)$match['product_variant_id'][0];
+                }
+
+                $needsWrite = (
+                    trim((string)($match['name'] ?? '')) !== $wantName ||
+                    strtoupper(trim((string)($match['default_code'] ?? ''))) !== $sku ||
+                    abs((float)($match['list_price'] ?? 0) - $wantPrice) > 0.01 ||
+                    ($match['type'] ?? '') !== 'service' ||
+                    empty($match['sale_ok']) ||
+                    !empty($match['purchase_ok']) ||
+                    empty($match['active'])
+                );
+                if ($needsWrite) {
+                    $vals = [
+                        'name'             => $wantName,
+                        'default_code'     => $sku,
+                        'list_price'       => $wantPrice,
+                        'type'             => 'service',
+                        'sale_ok'          => true,
+                        'purchase_ok'      => false,
+                        'active'           => true,
+                        'taxes_id'         => [[6, 0, []]],
+                        'description_sale' => $item['description'],
+                    ];
+                    if ($serviceCatId) {
+                        $vals['categ_id'] = $serviceCatId;
+                    }
+                    $wr = cidp_odoo_call_kw('product.template', 'write', [[$tid], $vals]);
+                    if ($wr['ok']) $updated++;
+                }
+                $canonicalTmpls[$sku] = ['tmpl_id' => $tid, 'prod_id' => $pid > 0 ? $pid : $tid];
+            } else {
+                $vals = [
+                    'name'             => $wantName,
+                    'default_code'     => $sku,
+                    'list_price'       => $wantPrice,
+                    'type'             => 'service',
+                    'sale_ok'          => true,
+                    'purchase_ok'      => false,
+                    'active'           => true,
+                    'taxes_id'         => [[6, 0, []]],
+                    'description_sale' => $item['description'],
+                ];
+                if ($serviceCatId) {
+                    $vals['categ_id'] = $serviceCatId;
+                }
+                $cr = cidp_odoo_call_kw('product.template', 'create', [[$vals]]);
+                if ($cr['ok']) {
+                    $newTid = is_array($cr['result']) ? (int)($cr['result'][0] ?? 0) : (int)$cr['result'];
+                    if ($newTid > 0) {
+                        $created++;
+                        $canonicalTmpls[$sku] = ['tmpl_id' => $newTid, 'prod_id' => 0];
+                    }
+                }
+            }
+        }
+
+        // 3. Arsipkan duplikat untuk produk yang dikelola CIDP serta produk legacy Timbangan/VGM
+        if ($deduplicate) {
+            $keepIds = [];
+            foreach ($canonicalTmpls as $info) {
+                $keepIds[$info['tmpl_id']] = true;
+            }
+            $dupIds = [];
+            foreach ($existing as $row) {
+                $tid = (int)$row['id'];
+                if (isset($keepIds[$tid])) continue;
+                $code = strtoupper(trim((string)($row['default_code'] ?? '')));
+                $nm   = strtolower(trim((string)($row['name'] ?? '')));
+                $isManagedDup = isset($managedSkus[$code])
+                    || isset($aliasToSku[$nm])
+                    || strpos($nm, 'timbang') !== false
+                    || strpos($nm, 'vgm') !== false;
+                if ($isManagedDup && (!empty($row['active']) || $code !== '')) {
+                    $dupIds[] = $tid;
+                }
+            }
+            if (!empty($dupIds)) {
+                $ar = cidp_odoo_call_kw('product.template', 'write', [$dupIds, [
+                    'active'       => false,
+                    'sale_ok'      => false,
+                    'purchase_ok'  => false,
+                    'default_code' => false,
+                ]]);
+                if ($ar['ok']) $archived = count($dupIds);
+            }
+        }
+
+        // 4. Tarik ulang daftar product.product aktif (Penjualan) sebagai hasil final yang terjamin
+        $prodRes = cidp_odoo_call_kw('product.product', 'search_read', [
+            [['active', '=', true], ['sale_ok', '=', true]]
+        ], [
+            'fields' => ['id', 'name', 'default_code', 'list_price', 'type', 'product_tmpl_id'],
+            'order'  => 'default_code asc, id asc',
+            'limit'  => 100,
+        ]);
+
+        $skuMap = [];
+        $products = ($prodRes['ok'] && is_array($prodRes['result'])) ? $prodRes['result'] : [];
+        foreach ($products as $pr) {
+            $code = strtoupper(trim((string)($pr['default_code'] ?? '')));
+            $pid  = (int)($pr['id'] ?? 0);
+            if ($code !== '' && $pid > 0 && !isset($skuMap[$code])) {
+                $skuMap[$code] = $pid;
+            }
+        }
+        // Pastikan varian terisi apabila default_code belum muncul di query
+        foreach ($canonicalTmpls as $sku => $info) {
+            if (!isset($skuMap[$sku]) && $info['prod_id'] > 0) {
+                $skuMap[$sku] = (int)$info['prod_id'];
+            }
+        }
+
+        $out = [
+            'ok'       => !empty($skuMap),
+            'sku_map'  => $skuMap,
+            'products' => $products,
+            'created'  => $created,
+            'updated'  => $updated,
+            'archived' => $archived,
+        ];
+        if (!empty($skuMap)) {
+            $cached = $out;
+            @file_put_contents($cacheFile, json_encode($out, JSON_UNESCAPED_UNICODE));
+        }
+        return $out;
+    }
+}
+
 if (!function_exists('cidp_odoo_ensure_gate_in_product')) {
     /**
-     * Pastikan katalog produk di Odoo memiliki 'Jasa Gate-In Terminal' (SRV-GATE-IN)
-     * dan produk lama 'Timbangan VGM' diganti menjadi 'Jasa Gate-In Terminal'.
+     * Pastikan katalog produk lengkap CIDP tersinkron ke Odoo dan kembalikan ID product.product SRV-GATE-IN.
      */
-    function cidp_odoo_ensure_gate_in_product(): ?int {
-        static $cachedGateInProdId = null;
-        if ($cachedGateInProdId !== null) {
-            return $cachedGateInProdId > 0 ? $cachedGateInProdId : null;
-        }
-
-        // 1. Jika masih ada product.template bertuliskan Timbangan / VGM, ganti langsung jadi Jasa Gate-In Terminal
-        $legacy = cidp_odoo_call_kw('product.template', 'search_read', [
-            ['|', ['name', 'ilike', 'Timbangan'], ['name', 'ilike', 'VGM']]
-        ], ['fields' => ['id', 'name'], 'limit' => 5, 'context' => ['active_test' => false]]);
-        if ($legacy['ok'] && !empty($legacy['result'])) {
-            foreach ($legacy['result'] as $lt) {
-                cidp_odoo_call_kw('product.template', 'write', [[(int)$lt['id']], [
-                    'name'             => 'Jasa Gate-In Terminal',
-                    'default_code'     => 'SRV-GATE-IN',
-                    'list_price'       => 50000.0,
-                    'type'             => 'service',
-                    'active'           => true,
-                    'description_sale' => 'Biaya akses masuk gerbang otomatis (e-Gate Pass Inbound CIDP) — langsung ter-charge & lunas saat Gate-In (Gate-Out Rp 0).',
-                ]]);
-            }
-        }
-
-        // 2. Cari product.product SRV-GATE-IN / Jasa Gate-In Terminal
-        $sr = cidp_odoo_call_kw('product.product', 'search_read', [
-            ['|', ['default_code', '=', 'SRV-GATE-IN'], ['name', 'ilike', 'Gate-In']]
-        ], ['fields' => ['id', 'name', 'default_code'], 'limit' => 1]);
-        if ($sr['ok'] && !empty($sr['result'][0]['id'])) {
-            $cachedGateInProdId = (int)$sr['result'][0]['id'];
-            return $cachedGateInProdId;
-        }
-
-        // 3. Jika belum ada sama sekali, buat product.product baru di Odoo
-        $cr = cidp_odoo_call_kw('product.product', 'create', [[
-            'name'             => 'Jasa Gate-In Terminal',
-            'default_code'     => 'SRV-GATE-IN',
-            'list_price'       => 50000.0,
-            'type'             => 'service',
-            'description_sale' => 'Biaya akses masuk gerbang otomatis (e-Gate Pass Inbound CIDP) — langsung ter-charge & lunas saat Gate-In (Gate-Out Rp 0).',
-        ]]);
-        if ($cr['ok']) {
-            $newPid = is_array($cr['result']) ? (int)($cr['result'][0] ?? 0) : (int)$cr['result'];
-            if ($newPid > 0) {
-                $cachedGateInProdId = $newPid;
-                return $cachedGateInProdId;
-            }
-        }
-
-        $cachedGateInProdId = 0;
-        return null;
+    function cidp_odoo_ensure_gate_in_product(?PDO $pdo = null): ?int {
+        $sync = cidp_odoo_sync_products_catalog($pdo, false, true);
+        $id = (int)($sync['sku_map']['SRV-GATE-IN'] ?? 0);
+        return $id > 0 ? $id : null;
     }
 }
 
 if (!function_exists('cidp_odoo_resolve_product_id')) {
     /**
-     * Petakan kategori tagihan YMS ke ID product.product di Odoo Cloud
+     * Petakan kategori tagihan YMS ke ID product.product di Odoo Cloud secara presisi.
      */
-    function cidp_odoo_resolve_product_id(string $invoiceCategory, string $serviceDesc = ''): ?int {
-        static $prodMap = null;
-        $cat = strtoupper(trim($invoiceCategory));
-        $descLow = strtolower($serviceDesc);
-
-        if ($cat === 'GATE_IN_PASS' || strpos($descLow, 'gate-in') !== false || strpos($descLow, 'gate in') !== false) {
-            return cidp_odoo_ensure_gate_in_product();
+    function cidp_odoo_resolve_product_id(string $invoiceCategory, string $serviceDesc = '', ?PDO $pdo = null, float $amount = 0.0): ?int {
+        $sync = cidp_odoo_sync_products_catalog($pdo, false, true);
+        $skuMap = $sync['sku_map'] ?? [];
+        if (empty($skuMap)) {
+            return null;
         }
-
-        if ($prodMap === null) {
-            $prodMap = [];
-            $sr = cidp_odoo_call_kw('product.product', 'search_read', [
-                [['active', '=', true]]
-            ], ['fields' => ['id', 'name', 'default_code', 'list_price', 'type'], 'limit' => 30]);
-            if ($sr['ok'] && is_array($sr['result'])) {
-                foreach ($sr['result'] as $pr) {
-                    if (($pr['type'] ?? '') !== 'service' && (float)($pr['list_price'] ?? 0) <= 0) continue;
-                    $nm = strtolower((string)($pr['name'] ?? '') . ' ' . (string)($pr['default_code'] ?? ''));
-                    $pid = (int)($pr['id'] ?? 0);
-                    if ($pid <= 0) continue;
-                    if (strpos($nm, 'gate-in') !== false || strpos($nm, 'srv-gate-in') !== false) $prodMap['GATE_IN'] = $pid;
-                    elseif (strpos($nm, '20ft') !== false) $prodMap['LOLO_20'] = $pid;
-                    elseif (strpos($nm, '40ft') !== false && (float)($pr['list_price'] ?? 0) > 0) $prodMap['LOLO_40'] = $pid;
-                    elseif (strpos($nm, 'reefer') !== false) $prodMap['REEFER'] = $pid;
-                    elseif (strpos($nm, 'storage') !== false) $prodMap['STORAGE'] = $pid;
-                }
-            }
+        $targetSku = cidp_odoo_resolve_sku_for_invoice($invoiceCategory, $serviceDesc, $amount);
+        if (!empty($skuMap[$targetSku])) {
+            return (int)$skuMap[$targetSku];
         }
-
-        if ($cat === 'REEFER_MONITORING') return $prodMap['REEFER'] ?? null;
-        if ($cat === 'DEMURRAGE_STORAGE') return $prodMap['STORAGE'] ?? null;
-        if (strpos($descLow, '20') !== false && isset($prodMap['LOLO_20'])) return $prodMap['LOLO_20'];
-        return $prodMap['LOLO_40'] ?? ($prodMap['LOLO_20'] ?? null);
+        // Jika SKU baru belum ada di cache lokal, paksa sync ulang 1 kali
+        $fresh = cidp_odoo_sync_products_catalog($pdo, true, true);
+        $freshMap = $fresh['sku_map'] ?? [];
+        if (!empty($freshMap[$targetSku])) {
+            return (int)$freshMap[$targetSku];
+        }
+        return (int)($freshMap['SRV-LOLO-40'] ?? ($freshMap['SRV-LOLO-20'] ?? 0)) ?: null;
     }
 }
 
@@ -476,7 +851,7 @@ if (!function_exists('cidp_odoo_push_invoice')) {
                 $invDate = substr((string)($inv['issued_at'] ?? ($inv['created_at'] ?? date('Y-m-d'))), 0, 10);
                 if (!preg_match('/^\d{4}-\d{2}-\d{2}$/', $invDate)) $invDate = date('Y-m-d');
 
-                $odooProdId = cidp_odoo_resolve_product_id((string)($inv['invoice_category'] ?? ''), $serviceDesc);
+                $odooProdId = cidp_odoo_resolve_product_id((string)($inv['invoice_category'] ?? ''), $serviceDesc, $pdo, $totalAmt);
                 $lineVals = [
                     'name'       => "[{$containerNo}] {$serviceDesc}",
                     'quantity'   => 1.0,
@@ -663,6 +1038,9 @@ if (!function_exists('cidp_odoo_sync_pending_queue')) {
     function cidp_odoo_sync_pending_queue(PDO $pdo, int $limit = 10): array {
         cidp_ensure_odoo_billing_schema($pdo);
         $start = microtime(true);
+
+        // Pastikan seluruh katalog produk jasa YMS tersinkronisasi terlebih dahulu sebelum push faktur
+        $prodSync = cidp_odoo_sync_products_catalog($pdo, false, true);
 
         // 1. Push invoice lokal yang belum SYNCED ke Odoo
         $pushed = 0;
